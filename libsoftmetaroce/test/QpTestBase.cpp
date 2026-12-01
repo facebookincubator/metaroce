@@ -256,8 +256,8 @@ Wqe* QpTestBase::postWqeHelper(Qp* postQp, WqeData wqeData, bool doProcessWqe) {
 
   // Read only where they are used: each walks every Tag of the QP, taking two
   // locks per Tag, which a caller posting in bulk pays for nothing.
-  const auto prevNumWqes = doProcessWqe ? qp.getNumPendingWqes() : 0;
-  const auto prevNumRWqes = doProcessWqe ? qp.getNumPendingRWqes() : 0;
+  const auto prevNumWqes = doProcessWqe ? postQp->getNumPendingWqes() : 0;
+  const auto prevNumRWqes = doProcessWqe ? postQp->getNumPendingRWqes() : 0;
   CHECK(postQp->postWqe(wqeData.tagNum.value(), std::move(wqe)));
 
   // Wait for the wqe to be processed by the async task
