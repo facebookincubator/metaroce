@@ -202,8 +202,8 @@ set(LSMR_LIB_SRCS
     Qp.cpp
     QpArbiter.cpp
     QpPacer.cpp
+    RawDatagramSocket.cpp
     RawEthernetSocket.cpp
-    RawPacketSocket.cpp
     RcnRateHint.cpp
     ReceiveSequence.cpp
     Receiver.cpp
@@ -217,8 +217,8 @@ set(LSMR_LIB_SRCS
     Tag.cpp
     TagSet.cpp
     TxFlow.cpp
+    UdpDatagramSocket.cpp
     UdpEncapsulation.cpp
-    UdpPacketSocket.cpp
     WatchdogTimer.cpp
     WireProfiles.cpp
     Wqe.cpp
@@ -262,6 +262,7 @@ set(LSMR_LIB_SRCS
     ConnectionObserver.h
     Constants.h
     Cqe.h
+    DatagramSocket.h
     DeadlineQueue.h
     Ecn.h
     EgressPacket.h
@@ -282,7 +283,6 @@ set(LSMR_LIB_SRCS
     NextFreeId.h
     PacketId.h
     PacketModifierSocket.h
-    PacketSocket.h
     PacketSocketFactory.h
     PingController.h
     PosnAuditor.h
@@ -293,9 +293,9 @@ set(LSMR_LIB_SRCS
     QpPacer.h
     QpState.h
     ReceiveSequence.h
+    RawDatagramSocket.h
     RawEncapsulation.h
     RawEthernetSocket.h
-    RawPacketSocket.h
     RcnRateHint.h
     TagSet.h
     Receiver.h
@@ -311,8 +311,8 @@ set(LSMR_LIB_SRCS
     SourcePortCounter.h
     Tag.h
     TxFlow.h
+    UdpDatagramSocket.h
     UdpEncapsulation.h
-    UdpPacketSocket.h
     WatchdogTimer.h
     WireProfiles.h
     Wqe.h

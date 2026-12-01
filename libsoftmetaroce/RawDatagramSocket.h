@@ -17,26 +17,26 @@
 #pragma once
 
 #include <folly/MacAddress.h>
-#include <libsoftmetaroce/PacketSocket.h>
+#include <libsoftmetaroce/DatagramSocket.h>
 #include <libsoftmetaroce/RawEncapsulation.h>
 #include <libsoftmetaroce/RawEthernetSocket.h>
 #include <memory>
 
 namespace libsoftmetaroce {
 
-// PacketSocket implementation backed by a RawEthernetSocket (AF_PACKET).
+// DatagramSocket implementation backed by a RawEthernetSocket (AF_PACKET).
 // Uses a RawEncapsulation for MAC <-> IPv6 address resolution.
-class RawPacketSocket : public PacketSocket,
-                        private RawEthernetSocket::ReadCallback {
+class RawDatagramSocket : public DatagramSocket,
+                          private RawEthernetSocket::ReadCallback {
  public:
   // rawEncap is a non-owning pointer to the encapsulation owned by
   // PacketModifierSocket. It must outlive this socket.
-  RawPacketSocket(
+  RawDatagramSocket(
       std::unique_ptr<RawEthernetSocket> rawSocket,
       RawEncapsulation* rawEncap,
       uint16_t ethertype);
 
-  void resumeRead(PacketSocket::ReadCallback* cb) override;
+  void resumeRead(DatagramSocket::ReadHandler* handler) override;
   void pauseRead() override;
   ssize_t write(
       const folly::SocketAddress& dest,
@@ -57,7 +57,7 @@ class RawPacketSocket : public PacketSocket,
   std::unique_ptr<RawEthernetSocket> rawSocket_;
   RawEncapsulation* rawEncap_;
   uint16_t ethertype_;
-  PacketSocket::ReadCallback* readCallback_{nullptr};
+  DatagramSocket::ReadHandler* readHandler_{nullptr};
 };
 
 } // namespace libsoftmetaroce

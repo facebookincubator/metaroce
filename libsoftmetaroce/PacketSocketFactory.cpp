@@ -18,8 +18,8 @@
 #include <net/if.h>
 #include <libsoftmetaroce/EgressProfile.h>
 #include <libsoftmetaroce/PacketSocketFactory.h>
-#include <libsoftmetaroce/RawPacketSocket.h>
-#include <libsoftmetaroce/UdpPacketSocket.h>
+#include <libsoftmetaroce/RawDatagramSocket.h>
+#include <libsoftmetaroce/UdpDatagramSocket.h>
 #include <stdexcept>
 
 namespace libsoftmetaroce {
@@ -73,22 +73,23 @@ std::unique_ptr<PacketModifierSocket> makePacketModifierSocket(
     const auto ethertype = *profile.rawEthertype;
     // The socket borrows the encapsulation moved in below; member order
     // destroys the socket first.
-    auto packetSocket = std::make_unique<RawPacketSocket>(
+    auto datagramSocket = std::make_unique<RawDatagramSocket>(
         std::make_unique<RawEthernetSocket>(evb, ifName, ethertype),
         rawEncapsulation,
         ethertype);
     return std::make_unique<PacketModifierSocket>(
         evb,
-        std::move(packetSocket),
+        std::move(datagramSocket),
         std::move(encapsulation),
         std::move(codec));
   }
 
   auto [udpSocket, modifier] = socketMaker(evb);
-  auto packetSocket = std::make_unique<UdpPacketSocket>(std::move(udpSocket));
+  auto datagramSocket =
+      std::make_unique<UdpDatagramSocket>(std::move(udpSocket));
   return std::make_unique<PacketModifierSocket>(
       evb,
-      std::move(packetSocket),
+      std::move(datagramSocket),
       std::move(encapsulation),
       std::move(codec),
       std::move(modifier));

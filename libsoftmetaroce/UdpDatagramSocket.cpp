@@ -14,31 +14,32 @@
  * limitations under the License.
  */
 
-#include <libsoftmetaroce/UdpPacketSocket.h>
+#include <libsoftmetaroce/UdpDatagramSocket.h>
 
 #include <folly/net/NetOps.h>
 
 namespace libsoftmetaroce {
 
-UdpPacketSocket::UdpPacketSocket(std::unique_ptr<folly::AsyncUDPSocket> socket)
+UdpDatagramSocket::UdpDatagramSocket(
+    std::unique_ptr<folly::AsyncUDPSocket> socket)
     : socket_(std::move(socket)) {}
 
-void UdpPacketSocket::resumeRead(PacketSocket::ReadCallback* cb) {
-  readCallback_ = cb;
+void UdpDatagramSocket::resumeRead(DatagramSocket::ReadHandler* handler) {
+  readHandler_ = handler;
   socket_->resumeRead(this);
 }
 
-void UdpPacketSocket::pauseRead() {
+void UdpDatagramSocket::pauseRead() {
   socket_->pauseRead();
 }
 
-ssize_t UdpPacketSocket::write(
+ssize_t UdpDatagramSocket::write(
     const folly::SocketAddress& dest,
     std::unique_ptr<folly::IOBuf> data) {
   return socket_->write(dest, data);
 }
 
-ssize_t UdpPacketSocket::writeGSO(
+ssize_t UdpDatagramSocket::writeGSO(
     const folly::SocketAddress& dest,
     std::unique_ptr<folly::IOBuf> data,
     int gsoSegmentSize) {
@@ -47,67 +48,67 @@ ssize_t UdpPacketSocket::writeGSO(
   return socket_->writeGSO(dest, data, options);
 }
 
-int UdpPacketSocket::getGSO() noexcept {
+int UdpDatagramSocket::getGSO() noexcept {
   return socket_->getGSO();
 }
 
-int UdpPacketSocket::writem(
+int UdpDatagramSocket::writem(
     folly::Range<const folly::SocketAddress*> addrs,
     const std::unique_ptr<folly::IOBuf>* bufs,
     size_t count) {
   return socket_->writem(addrs, bufs, count);
 }
 
-void UdpPacketSocket::bind(const folly::SocketAddress& address) {
+void UdpDatagramSocket::bind(const folly::SocketAddress& address) {
   socket_->bind(address);
 }
 
-void UdpPacketSocket::close() {
+void UdpDatagramSocket::close() {
   socket_->close();
 }
 
-int UdpPacketSocket::fd() const {
+int UdpDatagramSocket::fd() const {
   return socket_->getNetworkSocket().toFd();
 }
 
-void UdpPacketSocket::setTosOrTrafficClass(uint8_t tos) {
+void UdpDatagramSocket::setTosOrTrafficClass(uint8_t tos) {
   socket_->setTosOrTrafficClass(tos);
 }
 
-void UdpPacketSocket::setRecvTos(bool recvTos) {
+void UdpDatagramSocket::setRecvTos(bool recvTos) {
   socket_->setRecvTos(recvTos);
 }
 
-void UdpPacketSocket::setAdditionalCmsgsFunc(
+void UdpDatagramSocket::setAdditionalCmsgsFunc(
     folly::Function<folly::Optional<folly::SocketCmsgMap>()>&& func) {
   socket_->setAdditionalCmsgsFunc(std::move(func));
 }
 
-void UdpPacketSocket::setRxZeroChksum6(bool bVal) {
+void UdpDatagramSocket::setRxZeroChksum6(bool bVal) {
   socket_->setRxZeroChksum6(bVal);
 }
 
-void UdpPacketSocket::setRcvBuf(int bytes) {
+void UdpDatagramSocket::setRcvBuf(int bytes) {
   socket_->setRcvBuf(bytes);
 }
 
-void UdpPacketSocket::setSndBuf(int bytes) {
+void UdpDatagramSocket::setSndBuf(int bytes) {
   socket_->setSndBuf(bytes);
 }
 
-void UdpPacketSocket::setMaxReadsPerEvent(uint16_t maxReads) {
+void UdpDatagramSocket::setMaxReadsPerEvent(uint16_t maxReads) {
   socket_->setMaxReadsPerEvent(maxReads);
 }
 
-void UdpPacketSocket::setReusePort(bool reusePort) {
+void UdpDatagramSocket::setReusePort(bool reusePort) {
   socket_->setReusePort(reusePort);
 }
 
-void UdpPacketSocket::setDontFragment() {
+void UdpDatagramSocket::setDontFragment() {
   socket_->setDFAndTurnOffPMTU();
 }
 
-int UdpPacketSocket::getRcvBuf() {
+int UdpDatagramSocket::getRcvBuf() {
   int value;
   socklen_t optLen = sizeof(value);
   if (folly::netops::getsockopt(
@@ -124,7 +125,7 @@ int UdpPacketSocket::getRcvBuf() {
   return value;
 }
 
-int UdpPacketSocket::getSndBuf() {
+int UdpDatagramSocket::getSndBuf() {
   int value;
   socklen_t optLen = sizeof(value);
   if (folly::netops::getsockopt(
@@ -144,7 +145,7 @@ int UdpPacketSocket::getSndBuf() {
 // AsyncUDPSocket calls getReadBuffer and onDataAvailable in strict
 // alternation, so allocating a fresh IOBuf here avoids a copy in
 // onDataAvailable (vs. the traditional reusable-array pattern).
-void UdpPacketSocket::getReadBuffer(void** buf, size_t* len) noexcept {
+void UdpDatagramSocket::getReadBuffer(void** buf, size_t* len) noexcept {
   readBuf_ = folly::IOBuf::create(kMaxPacketSizeBytes);
   *buf = readBuf_->writableData();
   *len = readBuf_->capacity();
@@ -152,7 +153,7 @@ void UdpPacketSocket::getReadBuffer(void** buf, size_t* len) noexcept {
 
 // can't modify the signature
 // @infer-ignore PULSE_CONST_REFABLE
-void UdpPacketSocket::onDataAvailable(
+void UdpDatagramSocket::onDataAvailable(
     const folly::SocketAddress& client,
     size_t len,
     bool truncated,
@@ -162,15 +163,15 @@ void UdpPacketSocket::onDataAvailable(
                << readBuf_->capacity();
   }
   readBuf_->append(len);
-  readCallback_->onPacketData(std::move(readBuf_), client, params.tos);
+  readHandler_->onDatagram(std::move(readBuf_), client, params.tos);
 }
 
-void UdpPacketSocket::onReadError(
+void UdpDatagramSocket::onReadError(
     const folly::AsyncSocketException& ex) noexcept {
   LOG(ERROR) << "Socket read error: " << ex.what();
 }
 
-void UdpPacketSocket::onReadClosed() noexcept {
+void UdpDatagramSocket::onReadClosed() noexcept {
   socket_->pauseRead();
 }
 

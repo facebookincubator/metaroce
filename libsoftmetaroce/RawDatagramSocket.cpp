@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-#include <libsoftmetaroce/RawPacketSocket.h>
+#include <libsoftmetaroce/RawDatagramSocket.h>
 
 #include <fmt/core.h>
 #include <folly/String.h>
@@ -23,7 +23,7 @@
 
 namespace libsoftmetaroce {
 
-RawPacketSocket::RawPacketSocket(
+RawDatagramSocket::RawDatagramSocket(
     std::unique_ptr<RawEthernetSocket> rawSocket,
     RawEncapsulation* rawEncap,
     uint16_t ethertype)
@@ -31,16 +31,16 @@ RawPacketSocket::RawPacketSocket(
       rawEncap_(rawEncap),
       ethertype_(ethertype) {}
 
-void RawPacketSocket::resumeRead(PacketSocket::ReadCallback* cb) {
-  readCallback_ = cb;
+void RawDatagramSocket::resumeRead(DatagramSocket::ReadHandler* handler) {
+  readHandler_ = handler;
   rawSocket_->startReading(this);
 }
 
-void RawPacketSocket::pauseRead() {
+void RawDatagramSocket::pauseRead() {
   rawSocket_->stopReading();
 }
 
-ssize_t RawPacketSocket::write(
+ssize_t RawDatagramSocket::write(
     const folly::SocketAddress& /* dest */,
     std::unique_ptr<folly::IOBuf> data) {
   // Destination MAC resolution and Ethernet header construction are
@@ -56,20 +56,20 @@ ssize_t RawPacketSocket::write(
   return rawSocket_->write(ll, std::move(data));
 }
 
-void RawPacketSocket::bind(const folly::SocketAddress& /* address */) {
+void RawDatagramSocket::bind(const folly::SocketAddress& /* address */) {
   // Raw sockets are bound to their interface in the RawEthernetSocket
   // constructor, so this override has no work.
 }
 
-void RawPacketSocket::close() {
+void RawDatagramSocket::close() {
   rawSocket_.reset();
 }
 
-int RawPacketSocket::fd() const {
+int RawDatagramSocket::fd() const {
   return rawSocket_->fd();
 }
 
-void RawPacketSocket::setRcvBuf(int bytes) {
+void RawDatagramSocket::setRcvBuf(int bytes) {
   if (bytes > 0) {
     int value = bytes;
     if (::setsockopt(
@@ -83,7 +83,7 @@ void RawPacketSocket::setRcvBuf(int bytes) {
   }
 }
 
-int RawPacketSocket::getRcvBuf() {
+int RawDatagramSocket::getRcvBuf() {
   int value;
   socklen_t optLen = sizeof(value);
   if (::getsockopt(rawSocket_->fd(), SOL_SOCKET, SO_RCVBUF, &value, &optLen) !=
@@ -96,7 +96,7 @@ int RawPacketSocket::getRcvBuf() {
   return value;
 }
 
-void RawPacketSocket::onRawDataAvailable(
+void RawDatagramSocket::onRawDataAvailable(
     const struct sockaddr_ll& source,
     std::unique_ptr<folly::IOBuf> data) noexcept {
   folly::MacAddress srcMac = folly::MacAddress::fromBinary(
@@ -106,7 +106,7 @@ void RawPacketSocket::onRawDataAvailable(
 
   // Ethernet frames have no IP TOS field; assume ECT(0) so the
   // receiver does not reject the packet for missing ECN capability.
-  readCallback_->onPacketData(std::move(data), sourceAddress, kEcnECT0);
+  readHandler_->onDatagram(std::move(data), sourceAddress, kEcnECT0);
 }
 
 } // namespace libsoftmetaroce

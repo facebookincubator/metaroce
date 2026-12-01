@@ -295,11 +295,22 @@ Virtual says where the work request came from, not which way it travels: a
 virtual receive sends no reply, and a virtual atomic execution is deferred work
 rather than a message.
 
+## Wire and receive path
+
+**Datagram** -- the framed wire bytes (`folly::IOBuf`) moving across a
+`DatagramSocket` (`UdpDatagramSocket` or `RawDatagramSocket`), whether UDP or
+raw Ethernet, before deframing and parsing or after serialization and framing.
+
+**Packet** -- a decoded protocol object (`Packet`, `IngressPacket`,
+`EgressPacket`) above the codec and encapsulation layer. Reserve *frame* for a
+flow's tracked transmission unit (the levels table above), distinct from a
+socket datagram.
+
 ## Drain
 
 **"Drain" means emptying a queue we control, synchronously, now.** That is its
 only use in this module: `QpArbiter::drainSignalIntake()`, the single-owner
-(`soAcksDrained_`), `Receiver::drainInFlightReceives()`, `PacketSocket`'s
+(`soAcksDrained_`), `Receiver::drainInFlightReceives()`, `DatagramSocket`'s
 receive drain. Waiting on the network to finish with a buffer is the opposite
 case -- the queue is not ours to empty -- and the words above already cover it:
 a work request is *failing* until it is *settled*, and then it *completes*.

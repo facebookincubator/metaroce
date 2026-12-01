@@ -506,7 +506,7 @@ std::optional<AckHeader> RxFlow::processNewDataPacket(
        opType == BaseHeader::Opcode::OperationType::READ_IMM_P)) {
     DCHECK(packet.getImmData().has_value())
         << "parse populates the immediate for every opcode with hasImmData; "
-           "a frame truncated inside it is dropped in onPacketData before "
+           "a frame truncated inside it is dropped in onDatagram before "
            "RxFlow runs";
     wqe->setImmediateData(packet.getImmData().value());
     if (opType == BaseHeader::Opcode::OperationType::WRITE_IMM_P ||

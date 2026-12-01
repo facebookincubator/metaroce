@@ -23,10 +23,10 @@
 #include <folly/io/async/AsyncUDPSocket.h>
 #include <folly/io/async/EventBase.h>
 #include <gflags/gflags.h>
+#include <libsoftmetaroce/DatagramSocket.h>
 #include <libsoftmetaroce/Encapsulation.h>
 #include <libsoftmetaroce/Icrc.h>
 #include <libsoftmetaroce/IngressPacket.h>
-#include <libsoftmetaroce/PacketSocket.h>
 #include <libsoftmetaroce/RawEncapsulation.h>
 #include <libsoftmetaroce/codec/Codec.h>
 #include <libsoftmetaroce/codec/Packet.h>
@@ -44,7 +44,7 @@ DECLARE_string(libsoftmetaroce_send);
 
 namespace libsoftmetaroce {
 
-class PacketModifierSocket : public PacketSocket::ReadCallback {
+class PacketModifierSocket : private DatagramSocket::ReadHandler {
  public:
   class ReadCallback {
    public:
@@ -53,15 +53,16 @@ class PacketModifierSocket : public PacketSocket::ReadCallback {
     virtual ~ReadCallback() = default;
   };
 
-  // Primary constructor: takes a PacketSocket directly.
+  // Primary constructor: takes a DatagramSocket directly.
   PacketModifierSocket(
       folly::EventBase* evb,
-      std::unique_ptr<PacketSocket> packetSocket,
+      std::unique_ptr<DatagramSocket> datagramSocket,
       std::unique_ptr<Encapsulation> encapsulation,
       std::unique_ptr<Codec> codec,
       std::unique_ptr<Modifier> modifier = nullptr);
 
-  // Backwards-compatible constructor: wraps AsyncUDPSocket in UdpPacketSocket.
+  // Backwards-compatible constructor: wraps AsyncUDPSocket in
+  // UdpDatagramSocket.
   explicit PacketModifierSocket(
       folly::EventBase* evb,
       const std::function<std::pair<
@@ -71,15 +72,15 @@ class PacketModifierSocket : public PacketSocket::ReadCallback {
 
   void resumeRead(ReadCallback* rcb) {
     readCallback_ = CHECK_NOTNULL(rcb);
-    packetSocket_->resumeRead(this);
+    datagramSocket_->resumeRead(this);
   }
 
   void pauseRead() {
-    packetSocket_->pauseRead();
+    datagramSocket_->pauseRead();
   }
 
   void bind(const folly::SocketAddress& address) {
-    packetSocket_->bind(address);
+    datagramSocket_->bind(address);
   }
 
   ssize_t write(
@@ -114,7 +115,7 @@ class PacketModifierSocket : public PacketSocket::ReadCallback {
   int getGSO() noexcept {
     return (modifier_ || gsoUnsupported_.load(std::memory_order_relaxed))
         ? -1
-        : packetSocket_->getGSO();
+        : datagramSocket_->getGSO();
   }
   // Latch GSO off on this socket after a GSO write fails (some NICs lack the
   // checksum offload GSO needs and only fail at send time). Returns true once,
@@ -126,7 +127,7 @@ class PacketModifierSocket : public PacketSocket::ReadCallback {
   // Batched writem (sendmmsg) is available without a modifier, on a socket kind
   // that implements it.
   bool canBatchWritem() const noexcept {
-    return !modifier_ && packetSocket_->supportsWritem();
+    return !modifier_ && datagramSocket_->supportsWritem();
   }
 
   // Whether a packet read here may be delivered from a timer thread instead of
@@ -139,48 +140,48 @@ class PacketModifierSocket : public PacketSocket::ReadCallback {
     // Destroy modifier first to cancel any pending timer callbacks
     // before closing the socket.
     modifier_.reset();
-    packetSocket_->close();
+    datagramSocket_->close();
   }
 
   void setAdditionalCmsgsFunc(
       folly::Function<folly::Optional<folly::SocketCmsgMap>()>&& a) {
-    packetSocket_->setAdditionalCmsgsFunc(std::move(a));
+    datagramSocket_->setAdditionalCmsgsFunc(std::move(a));
   }
 
   void setTosOrTrafficClass(uint8_t tosOrTclass) {
     unmodifiedTosOrTrafficClass_ = tosOrTclass;
-    packetSocket_->setTosOrTrafficClass(tosOrTclass);
+    datagramSocket_->setTosOrTrafficClass(tosOrTclass);
   }
   void setEsunCos(uint8_t cos) noexcept {
     encapsulation_->setClassOfService(cos);
   }
   void setRecvTos(bool recvTos) {
-    packetSocket_->setRecvTos(recvTos);
+    datagramSocket_->setRecvTos(recvTos);
   }
 
   void setRcvBuf(int bytes) {
-    packetSocket_->setRcvBuf(bytes);
+    datagramSocket_->setRcvBuf(bytes);
   }
   int getRcvBuf() {
-    return packetSocket_->getRcvBuf();
+    return datagramSocket_->getRcvBuf();
   }
   bool supportsSndBuf() {
-    return packetSocket_->supportsSndBuf();
+    return datagramSocket_->supportsSndBuf();
   }
   void setSndBuf(int bytes) {
-    packetSocket_->setSndBuf(bytes);
+    datagramSocket_->setSndBuf(bytes);
   }
   int getSndBuf() {
-    return packetSocket_->getSndBuf();
+    return datagramSocket_->getSndBuf();
   }
   // Raise SO_SNDBUF toward FLAGS_libsoftmetaroce_socket_sndbuf; call before
   // bind(), since SO_SNDBUF only takes effect on an unbound socket.
   void sizeSndBufBeforeBind();
   void setMaxReadsPerEvent(uint16_t maxReads) {
-    packetSocket_->setMaxReadsPerEvent(maxReads);
+    datagramSocket_->setMaxReadsPerEvent(maxReads);
   }
   void setReusePort(bool reusePort) {
-    packetSocket_->setReusePort(reusePort);
+    datagramSocket_->setReusePort(reusePort);
   }
   // Gives this socket a write mutex for parallel send: AsyncUDPSocket is not
   // thread-safe, so consumers sharing this socket serialize on it.
@@ -197,7 +198,7 @@ class PacketModifierSocket : public PacketSocket::ReadCallback {
   void checkRcvBuf();
   void checkSndBuf();
   void setDontFragment() {
-    packetSocket_->setDontFragment();
+    datagramSocket_->setDontFragment();
   }
 
   // Test-only: returns the underlying AsyncUDPSocket so tests can
@@ -205,15 +206,15 @@ class PacketModifierSocket : public PacketSocket::ReadCallback {
   [[nodiscard]] folly::AsyncUDPSocket* getSocket();
 
   void setRxZeroChksum6(bool bVal) {
-    packetSocket_->setRxZeroChksum6(bVal);
+    datagramSocket_->setRxZeroChksum6(bVal);
   }
 
   std::unique_ptr<Packet> parsePacketFromBuffer(
       const std::unique_ptr<folly::IOBuf>& buffer);
 
  private:
-  // PacketSocket::ReadCallback
-  void onPacketData(
+  // DatagramSocket::ReadHandler
+  void onDatagram(
       std::unique_ptr<folly::IOBuf> data,
       const folly::SocketAddress& source,
       uint8_t tos) noexcept override;
@@ -230,7 +231,7 @@ class PacketModifierSocket : public PacketSocket::ReadCallback {
   std::unique_ptr<Encapsulation> encapsulation_;
   std::unique_ptr<Codec> codec_;
   RawEncapsulation* rawEncap_{nullptr};
-  std::unique_ptr<PacketSocket> packetSocket_;
+  std::unique_ptr<DatagramSocket> datagramSocket_;
   std::unique_ptr<folly::IOBuf> recvBuffer_;
   // Non-null only in parallel send; serializes this socket's cmsg-set + write.
   std::unique_ptr<std::mutex> writeMutex_;

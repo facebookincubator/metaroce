@@ -17,20 +17,20 @@
 #pragma once
 
 #include <libsoftmetaroce/Constants.h>
-#include <libsoftmetaroce/PacketSocket.h>
+#include <libsoftmetaroce/DatagramSocket.h>
 
 #include <folly/io/async/AsyncUDPSocket.h>
 #include <memory>
 
 namespace libsoftmetaroce {
 
-// PacketSocket implementation backed by AsyncUDPSocket.
-class UdpPacketSocket : public PacketSocket,
-                        private folly::AsyncUDPSocket::ReadCallback {
+// DatagramSocket implementation backed by AsyncUDPSocket.
+class UdpDatagramSocket : public DatagramSocket,
+                          private folly::AsyncUDPSocket::ReadCallback {
  public:
-  explicit UdpPacketSocket(std::unique_ptr<folly::AsyncUDPSocket> socket);
+  explicit UdpDatagramSocket(std::unique_ptr<folly::AsyncUDPSocket> socket);
 
-  void resumeRead(PacketSocket::ReadCallback* cb) override;
+  void resumeRead(DatagramSocket::ReadHandler* handler) override;
   void pauseRead() override;
   ssize_t write(
       const folly::SocketAddress& dest,
@@ -84,7 +84,7 @@ class UdpPacketSocket : public PacketSocket,
   void onReadClosed() noexcept override;
 
   std::unique_ptr<folly::AsyncUDPSocket> socket_;
-  PacketSocket::ReadCallback* readCallback_{nullptr};
+  DatagramSocket::ReadHandler* readHandler_{nullptr};
   std::unique_ptr<folly::IOBuf> readBuf_;
 };
 

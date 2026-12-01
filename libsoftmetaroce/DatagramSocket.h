@@ -27,23 +27,23 @@
 
 namespace libsoftmetaroce {
 
-// Transport-agnostic socket interface for packet I/O. Concrete
+// Transport-agnostic socket interface for framed byte I/O. Concrete
 // implementations wrap a specific socket type (UDP, raw Ethernet, etc.)
 // and normalize the read path into a common callback.
-class PacketSocket {
+class DatagramSocket {
  public:
-  class ReadCallback {
+  class ReadHandler {
    public:
-    virtual void onPacketData(
+    virtual void onDatagram(
         std::unique_ptr<folly::IOBuf> data,
         const folly::SocketAddress& source,
         uint8_t tos) noexcept = 0;
-    virtual ~ReadCallback() = default;
+    virtual ~ReadHandler() = default;
   };
 
-  virtual ~PacketSocket() = default;
+  virtual ~DatagramSocket() = default;
 
-  virtual void resumeRead(ReadCallback* cb) = 0;
+  virtual void resumeRead(ReadHandler* handler) = 0;
   virtual void pauseRead() = 0;
   virtual ssize_t write(
       const folly::SocketAddress& dest,

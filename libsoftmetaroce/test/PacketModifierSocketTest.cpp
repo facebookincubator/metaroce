@@ -23,11 +23,11 @@
 #include <folly/net/NetOps.h>
 #include <folly/synchronization/Baton.h>
 #include <gtest/gtest.h>
+#include <libsoftmetaroce/DatagramSocket.h>
 #include <libsoftmetaroce/EsunEncapsulation.h>
 #include <libsoftmetaroce/EthernetEncapsulation.h>
 #include <libsoftmetaroce/HighResTimer.h>
 #include <libsoftmetaroce/PacketModifierSocket.h>
-#include <libsoftmetaroce/PacketSocket.h>
 #include <libsoftmetaroce/UdpEncapsulation.h>
 #include <libsoftmetaroce/codec/MetaRoceCodec.h>
 #include <libsoftmetaroce/codec/Packet.h>
@@ -91,11 +91,11 @@ std::unique_ptr<RnrCancelPacket> makeRnrCancelPacket() {
 }
 
 // Fake wire beneath PacketModifierSocket: records the framed buffers written
-// down to it, and injects frames back up to the registered read callback.
-class CapturingPacketSocket : public PacketSocket {
+// down to it, and injects frames back up to the registered read handler.
+class CapturingDatagramSocket : public DatagramSocket {
  public:
-  void resumeRead(ReadCallback* callback) override {
-    readCallback = callback;
+  void resumeRead(ReadHandler* handler) override {
+    readHandler = handler;
   }
   void pauseRead() override {}
   ssize_t write(
@@ -157,10 +157,10 @@ class CapturingPacketSocket : public PacketSocket {
       std::unique_ptr<folly::IOBuf> data,
       const folly::SocketAddress& source,
       uint8_t tos) {
-    readCallback->onPacketData(std::move(data), source, tos);
+    readHandler->onDatagram(std::move(data), source, tos);
   }
 
-  ReadCallback* readCallback{nullptr};
+  ReadHandler* readHandler{nullptr};
   std::vector<CapturedWrite> captured;
   int gsoCalls{0};
   int gsoSegSize{0};
@@ -243,21 +243,22 @@ const unsigned char kRealMetaroceDataPacket[] = {
 class PacketModifierSocketIngressTest : public ::testing::Test {
  protected:
   void injectPacket(std::optional<uint8_t> framingEcn, uint8_t socketTos) {
-    auto packetSocket = std::make_unique<CapturingPacketSocket>();
-    auto* packetSocketPtr = packetSocket.get();
+    auto datagramSocket = std::make_unique<CapturingDatagramSocket>();
+    auto* datagramSocketPtr = datagramSocket.get();
     socket_ = std::make_unique<PacketModifierSocket>(
         &evb_,
-        std::move(packetSocket),
+        std::move(datagramSocket),
         std::make_unique<MetadataEncapsulation>(framingEcn),
         std::make_unique<MetaRoceCodec>());
     socket_->resumeRead(&callback_);
-    EXPECT_NE(packetSocketPtr->readCallback, nullptr)
-        << "resumeRead should install the receive callback on the packet socket";
-    if (!packetSocketPtr->readCallback) {
+    EXPECT_NE(datagramSocketPtr->readHandler, nullptr)
+        << "resumeRead should install the receive handler on the datagram "
+           "socket";
+    if (!datagramSocketPtr->readHandler) {
       return;
     }
 
-    packetSocketPtr->readCallback->onPacketData(
+    datagramSocketPtr->readHandler->onDatagram(
         serializePacket(*makeDataPacket()),
         folly::SocketAddress("2001:db8::1", 2766),
         socketTos);
@@ -311,7 +312,7 @@ TEST_F(PacketModifierSocketTest, ParsePacketFromBufferParsesValidData) {
 
 TEST(PacketModifierSocketEsunTest, HeaderEcnOverridesSocketEcnBits) {
   folly::EventBase evb;
-  auto capturingSocket = std::make_unique<CapturingPacketSocket>();
+  auto capturingSocket = std::make_unique<CapturingDatagramSocket>();
   auto* packetSocket = capturingSocket.get();
   const auto srcMac = folly::MacAddress("02:00:00:00:00:01");
   const auto dstMac = folly::MacAddress("02:00:00:00:00:02");
@@ -521,7 +522,7 @@ TEST(PacketModifierSocketEthernetTest, EachFrameGetsCorrectDstMac) {
   const auto addr1 = RawEncapsulation::linkLocalFromMac(dstMac1);
   const auto addr2 = RawEncapsulation::linkLocalFromMac(dstMac2);
 
-  auto capturingSocket = std::make_unique<CapturingPacketSocket>();
+  auto capturingSocket = std::make_unique<CapturingDatagramSocket>();
   const auto* captured = capturingSocket.get();
 
   auto pms = std::make_unique<PacketModifierSocket>(
@@ -558,7 +559,7 @@ TEST(PacketModifierSocketEthernetTest, EachFrameGetsCorrectDstMac) {
 // writeGSO of equal-size segments (the GSO fast path that amortizes sendmsg).
 TEST(PacketModifierSocketGsoTest, BatchEmitsOneWriteGsoOfEqualSegments) {
   folly::EventBase evb;
-  auto capturing = std::make_unique<CapturingPacketSocket>();
+  auto capturing = std::make_unique<CapturingDatagramSocket>();
   auto* cap = capturing.get();
   PacketModifierSocket pms(
       &evb,
@@ -591,7 +592,7 @@ TEST(PacketModifierSocketGsoTest, BatchEmitsOneWriteGsoOfEqualSegments) {
 // A batch holding a single PDU needs no GSO; it must use a plain write.
 TEST(PacketModifierSocketGsoTest, SinglePduFlushUsesPlainWrite) {
   folly::EventBase evb;
-  auto capturing = std::make_unique<CapturingPacketSocket>();
+  auto capturing = std::make_unique<CapturingDatagramSocket>();
   auto* cap = capturing.get();
   PacketModifierSocket pms(
       &evb,
@@ -613,7 +614,7 @@ TEST(PacketModifierSocketGsoTest, SinglePduFlushUsesPlainWrite) {
 // one.
 TEST(PacketModifierSocketGsoTest, AbortGsoBatchDiscardsAccumulatedPdus) {
   folly::EventBase evb;
-  auto capturing = std::make_unique<CapturingPacketSocket>();
+  auto capturing = std::make_unique<CapturingDatagramSocket>();
   auto* cap = capturing.get();
   PacketModifierSocket pms(
       &evb,
@@ -652,7 +653,7 @@ TEST(PacketModifierSocketGsoTest, DisableGsoLatchesOffOnce) {
   folly::EventBase evb;
   PacketModifierSocket pms(
       &evb,
-      std::make_unique<CapturingPacketSocket>(),
+      std::make_unique<CapturingDatagramSocket>(),
       std::make_unique<UdpEncapsulation>(),
       std::make_unique<MetaRoceCodec>());
 
@@ -670,7 +671,7 @@ TEST(PacketModifierSocketGsoTest, DisableGsoLatchesOffOnce) {
 
 TEST(PacketModifierSocketWritemTest, BatchEmitsOneWritemOfEveryDatagram) {
   folly::EventBase evb;
-  auto capturing = std::make_unique<CapturingPacketSocket>();
+  auto capturing = std::make_unique<CapturingDatagramSocket>();
   auto* cap = capturing.get();
   PacketModifierSocket pms(
       &evb,
@@ -709,7 +710,7 @@ TEST(PacketModifierSocketWritemTest, BatchEmitsOneWritemOfEveryDatagram) {
 // separately, so a mixed-destination batch still goes out in one call.
 TEST(PacketModifierSocketWritemTest, BatchKeepsPerDatagramDestinations) {
   folly::EventBase evb;
-  auto capturing = std::make_unique<CapturingPacketSocket>();
+  auto capturing = std::make_unique<CapturingDatagramSocket>();
   auto* cap = capturing.get();
   PacketModifierSocket pms(
       &evb,
@@ -736,7 +737,7 @@ TEST(PacketModifierSocketWritemTest, BatchKeepsPerDatagramDestinations) {
 
 TEST(PacketModifierSocketWritemTest, EmptyBatchFlushMakesNoSyscall) {
   folly::EventBase evb;
-  auto capturing = std::make_unique<CapturingPacketSocket>();
+  auto capturing = std::make_unique<CapturingDatagramSocket>();
   auto* cap = capturing.get();
   PacketModifierSocket pms(
       &evb,
@@ -756,7 +757,7 @@ TEST(PacketModifierSocketWritemTest, EmptyBatchFlushMakesNoSyscall) {
 
 TEST(PacketModifierSocketWritemTest, AbortWritemBatchDiscardsAccumulated) {
   folly::EventBase evb;
-  auto capturing = std::make_unique<CapturingPacketSocket>();
+  auto capturing = std::make_unique<CapturingDatagramSocket>();
   auto* cap = capturing.get();
   PacketModifierSocket pms(
       &evb,
@@ -792,7 +793,7 @@ TEST(PacketModifierSocketWritemTest, AbortWritemBatchDiscardsAccumulated) {
 // rest.
 TEST(PacketModifierSocketWritemTest, PartialSendReturnsAcceptedCount) {
   folly::EventBase evb;
-  auto capturing = std::make_unique<CapturingPacketSocket>();
+  auto capturing = std::make_unique<CapturingDatagramSocket>();
   auto* cap = capturing.get();
   cap->writemResult = 2;
   PacketModifierSocket pms(
@@ -817,7 +818,7 @@ TEST(PacketModifierSocketWritemTest, PartialSendReturnsAcceptedCount) {
 // itself set errno; the sender classifies EAGAIN off this value.
 TEST(PacketModifierSocketWritemTest, FailedFlushPublishesSyscallErrno) {
   folly::EventBase evb;
-  auto capturing = std::make_unique<CapturingPacketSocket>();
+  auto capturing = std::make_unique<CapturingDatagramSocket>();
   auto* cap = capturing.get();
   cap->writemResult = -1;
   cap->writemErrno = ENOBUFS;
@@ -845,7 +846,7 @@ TEST(PacketModifierSocketWritemTest, FailedFlushPublishesSyscallErrno) {
 // beginWritemBatch would resend them.
 TEST(PacketModifierSocketWritemTest, FailedFlushClearsTheBatch) {
   folly::EventBase evb;
-  auto capturing = std::make_unique<CapturingPacketSocket>();
+  auto capturing = std::make_unique<CapturingDatagramSocket>();
   auto* cap = capturing.get();
   cap->writemResult = -1;
   cap->writemErrno = ENOBUFS;
@@ -872,7 +873,7 @@ TEST(PacketModifierSocketWritemTest, FailedFlushClearsTheBatch) {
 
 TEST(PacketModifierSocketWritemTest, CanBatchWritemFollowsSocketCapability) {
   folly::EventBase evb;
-  auto unsupported = std::make_unique<CapturingPacketSocket>();
+  auto unsupported = std::make_unique<CapturingDatagramSocket>();
   unsupported->writemSupported = false;
   PacketModifierSocket without(
       &evb,
@@ -885,7 +886,7 @@ TEST(PacketModifierSocketWritemTest, CanBatchWritemFollowsSocketCapability) {
 
   PacketModifierSocket with(
       &evb,
-      std::make_unique<CapturingPacketSocket>(),
+      std::make_unique<CapturingDatagramSocket>(),
       std::make_unique<UdpEncapsulation>(),
       std::make_unique<MetaRoceCodec>());
   EXPECT_TRUE(with.canBatchWritem())
@@ -894,12 +895,12 @@ TEST(PacketModifierSocketWritemTest, CanBatchWritemFollowsSocketCapability) {
 
 // Flags whether two threads are ever inside write() at once. writeCount_ is
 // deliberately not atomic, so a sanitizer reports the race directly.
-class ConcurrencyProbeSocket : public PacketSocket {
+class ConcurrencyProbeSocket : public DatagramSocket {
  public:
   explicit ConcurrencyProbeSocket(int expectedWrites)
       : expectedWrites_(expectedWrites) {}
 
-  void resumeRead(ReadCallback*) override {}
+  void resumeRead(ReadHandler*) override {}
   void pauseRead() override {}
   ssize_t write(const folly::SocketAddress&, std::unique_ptr<folly::IOBuf> data)
       override {
@@ -1048,7 +1049,7 @@ TEST(
     sockets.push_back(
         std::make_unique<PacketModifierSocket>(
             &evb,
-            std::make_unique<CapturingPacketSocket>(),
+            std::make_unique<CapturingDatagramSocket>(),
             std::make_unique<UdpEncapsulation>(),
             std::make_unique<MetaRoceCodec>(),
             std::move(modifier)));

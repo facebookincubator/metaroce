@@ -26,8 +26,8 @@
 namespace libsoftmetaroce {
 
 // Create a PacketModifierSocket for the given GID entry. For Ethernet
-// entries this creates a RawPacketSocket over AF_PACKET; for all
-// others it creates a UdpPacketSocket via socketMaker.
+// entries this creates a RawDatagramSocket over AF_PACKET; for all
+// others it creates a UdpDatagramSocket via socketMaker.
 // Never returns null; throws on failure.
 std::unique_ptr<PacketModifierSocket> makePacketModifierSocket(
     folly::EventBase* evb,

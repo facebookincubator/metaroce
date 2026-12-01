@@ -19,8 +19,8 @@
 #include <folly/synchronization/RelaxedAtomic.h>
 #include <gflags/gflags.h>
 #include <libsoftmetaroce/Constants.h>
+#include <libsoftmetaroce/UdpDatagramSocket.h>
 #include <libsoftmetaroce/UdpEncapsulation.h>
-#include <libsoftmetaroce/UdpPacketSocket.h>
 #include <libsoftmetaroce/codec/MetaRoceCodec.h>
 #include <algorithm>
 #include <cerrno>
@@ -148,14 +148,14 @@ constexpr uint8_t applyFramingEcn(
 
 PacketModifierSocket::PacketModifierSocket(
     folly::EventBase* evb,
-    std::unique_ptr<PacketSocket> packetSocket,
+    std::unique_ptr<DatagramSocket> datagramSocket,
     std::unique_ptr<Encapsulation> encapsulation,
     std::unique_ptr<Codec> codec,
     std::unique_ptr<Modifier> modifier)
     : evb_(evb),
       encapsulation_(std::move(encapsulation)),
       codec_(std::move(codec)),
-      packetSocket_(std::move(packetSocket)) {
+      datagramSocket_(std::move(datagramSocket)) {
   modifier_ = std::move(modifier);
   initSendAndReceiveFns();
 }
@@ -172,7 +172,7 @@ PacketModifierSocket::PacketModifierSocket(
                         : std::make_unique<UdpEncapsulation>()),
       codec_(std::make_unique<MetaRoceCodec>()) {
   auto [socket, modifier] = socketMaker(evb_);
-  packetSocket_ = std::make_unique<UdpPacketSocket>(std::move(socket));
+  datagramSocket_ = std::make_unique<UdpDatagramSocket>(std::move(socket));
   modifier_ = std::move(modifier);
   initSendAndReceiveFns();
 }
@@ -259,7 +259,7 @@ void PacketModifierSocket::initSendAndReceiveFns() {
       uint8_t tosValue =
           (unmodifiedTosOrTrafficClass_ & 0xFC) | (ecnValue.value() & 0x03);
       try {
-        packetSocket_->setTosOrTrafficClass(tosValue);
+        datagramSocket_->setTosOrTrafficClass(tosValue);
         tosWasSet = true;
       } catch (const std::exception& e) {
         LOG(WARNING) << fmt::format(
@@ -267,12 +267,13 @@ void PacketModifierSocket::initSendAndReceiveFns() {
       }
     }
 
-    const auto bytesWritten = packetSocket_->write(address, bufferQueue.move());
+    const auto bytesWritten =
+        datagramSocket_->write(address, bufferQueue.move());
 
     // Reset TOS to the original value after sending the packet
     if (tosWasSet) {
       try {
-        packetSocket_->setTosOrTrafficClass(unmodifiedTosOrTrafficClass_);
+        datagramSocket_->setTosOrTrafficClass(unmodifiedTosOrTrafficClass_);
       } catch (const std::exception& e) {
         LOG(WARNING) << fmt::format(
             "PacketModifierSocket: Failed to reset TOS after packet send: {}",
@@ -299,7 +300,7 @@ void PacketModifierSocket::initSendAndReceiveFns() {
   };
 }
 
-void PacketModifierSocket::onPacketData(
+void PacketModifierSocket::onDatagram(
     std::unique_ptr<folly::IOBuf> data,
     const folly::SocketAddress& source,
     uint8_t tos) noexcept {
@@ -376,8 +377,8 @@ ssize_t PacketModifierSocket::flushGsoBatch() noexcept {
   ssize_t ret = 0;
   try {
     ret = count == 1
-        ? packetSocket_->write(gsoDest_, std::move(buf))
-        : packetSocket_->writeGSO(gsoDest_, std::move(buf), segSize);
+        ? datagramSocket_->write(gsoDest_, std::move(buf))
+        : datagramSocket_->writeGSO(gsoDest_, std::move(buf), segSize);
   } catch (const std::exception& ex) {
     LOG(WARNING) << "GSO batch flush threw, treating as write failure: "
                  << ex.what();
@@ -460,7 +461,7 @@ int PacketModifierSocket::flushWritemBatch() noexcept {
       std::min(writemBufs_.size(), writemAddrs_.size());
   int ret = 0;
   try {
-    ret = packetSocket_->writem(
+    ret = datagramSocket_->writem(
         folly::Range<const folly::SocketAddress*>(
             writemAddrs_.data(), datagramsToSend),
         writemBufs_.data(),
@@ -566,7 +567,7 @@ void PacketModifierSocket::checkSndBuf() {
 
 // Test-only: see PacketModifierSocket.h comment.
 folly::AsyncUDPSocket* PacketModifierSocket::getSocket() {
-  auto* udp = dynamic_cast<UdpPacketSocket*>(packetSocket_.get());
+  auto* udp = dynamic_cast<UdpDatagramSocket*>(datagramSocket_.get());
   return udp ? udp->getUdpSocket() : nullptr;
 }
 
