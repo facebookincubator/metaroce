@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <folly/Function.h>
 #include <folly/Synchronized.h>
 #include <folly/Utility.h>
 #include <folly/io/async/AsyncUDPSocket.h>
@@ -47,6 +48,13 @@ inline constexpr uint8_t kHrnrBackoffTimeExp = kDefaultRnrBackoffTimeExp;
 
 class Receiver : public folly::NonCopyableNonMovable {
  public:
+  // Must support concurrent invocation and must not throw.
+  using ReplySender = folly::Function<void(
+      const folly::IPAddress& localAddr,
+      const ibv_gid_entry& gidEntry,
+      const folly::SocketAddress& dest,
+      std::unique_ptr<Packet> reply)>;
+
   // Constructor for multiple local addresses (multi-GID support). With
   // libsoftmetaroce_recv_threads > 1, packets spread across reader threads and
   // a per-QP lock serializes each QP's receive state.
@@ -60,6 +68,7 @@ class Receiver : public folly::NonCopyableNonMovable {
       const uint16_t metaRoceBindToPort,
       const uint16_t metaRoceSendToPort,
       PingController& pingController,
+      ReplySender replySender,
       const ibv_gid_entry& gidEntry = ibv_gid_entry{},
       const std::atomic<uint16_t>* activePortSet = nullptr);
 
@@ -74,6 +83,7 @@ class Receiver : public folly::NonCopyableNonMovable {
       const uint16_t metaRoceBindToPort,
       const uint16_t metaRoceSendToPort,
       PingController& pingController,
+      ReplySender replySender,
       const ibv_gid_entry& gidEntry = ibv_gid_entry{},
       const std::atomic<uint16_t>* activePortSet = nullptr);
 
@@ -114,10 +124,16 @@ class Receiver : public folly::NonCopyableNonMovable {
     return readerThreads_[index].evb;
   }
 
-  // Test-only: delivers a decoded packet on the calling reader thread.
+  // Test-only: delivers a decoded packet as if it arrived on localAddr.
   void processIngressForTest(
-      std::unique_ptr<IngressPacket> ingressPacket) noexcept {
-    processIngress(std::move(ingressPacket));
+      std::unique_ptr<IngressPacket> ingressPacket,
+      const folly::IPAddress& localAddr = {},
+      const ibv_gid_entry& gidEntry = {}) noexcept {
+    processIngress(
+        std::move(ingressPacket),
+        localAddr.empty() && !localAddrs_.empty() ? localAddrs_.front()
+                                                  : localAddr,
+        gidEntry);
   }
 
  private:
@@ -127,12 +143,18 @@ class Receiver : public folly::NonCopyableNonMovable {
 
   // Per-packet receive processing (QP lookup, RxFlow, ACK/NAK), on a reader
   // thread. With multiple readers a per-QP lock serializes a QP's processing.
-  void processIngress(std::unique_ptr<IngressPacket> ingressPacket) noexcept;
+  void processIngress(
+      std::unique_ptr<IngressPacket> ingressPacket,
+      const folly::IPAddress& localAddr,
+      const ibv_gid_entry& gidEntry) noexcept;
 
-  // Send a NAK/HRNR/ping reply on the calling reader's own socket.
-  void writeReplyPacket(
-      const folly::SocketAddress& dest,
-      std::unique_ptr<Packet> packet);
+  // Sends a NAK, HRNR, or ping reply to the MetaRoCE port of the packet's
+  // source from localAddr. A null reply sends nothing.
+  void writeReply(
+      const folly::IPAddress& localAddr,
+      const ibv_gid_entry& gidEntry,
+      const folly::SocketAddress& sourceSocketAddress,
+      std::unique_ptr<Packet> reply) noexcept;
 
   struct DataPacketInfoForNak {
     uint16_t tagNum;
@@ -145,32 +167,24 @@ class Receiver : public folly::NonCopyableNonMovable {
 
   BaseHeader createReplyBaseHeader(const BaseHeader& rxBaseHeader);
 
-  void sendNakResponse(
+  // Returns nullptr for an HRNR on a non-data packet.
+  std::unique_ptr<AckPacket> makeNak(
       const Packet& packet,
-      const folly::SocketAddress& sourceSocketAddress,
       AckStatus ackStatus,
       std::optional<uint8_t> rnrBackoffTimeExp = std::nullopt,
       std::optional<uint16_t> flowCount = std::nullopt);
 
-  // Send a caller-prepared NAK/HRNR AckHeader immediately on the receive
-  // socket.
-  void sendPreparedNak(
+  std::unique_ptr<AckPacket> makePreparedNak(
       const Packet& packet,
-      const folly::SocketAddress& sourceSocketAddress,
       AckHeader ackHeader);
 
-  void replyWithFlowIdNak(
+  std::unique_ptr<AckPacket> makeFlowIdNak(
       const Packet& packet,
-      const folly::SocketAddress& sourceSocketAddress,
       uint16_t flowCount);
 
-  void replyWithInvalidRequestNak(
-      const Packet& packet,
-      const folly::SocketAddress& sourceSocketAddress);
+  std::unique_ptr<AckPacket> makeInvalidRequestNak(const Packet& packet);
 
-  void replyWithHrnr(
-      const Packet& packet,
-      const folly::SocketAddress& sourceSocketAddress);
+  std::unique_ptr<AckPacket> makeHrnr(const Packet& packet);
 
   // One receive thread: its own EventBase/thread and one SO_REUSEPORT socket
   // per local GID. libsoftmetaroce_recv_threads=N makes N of these, all binding
@@ -192,9 +206,9 @@ class Receiver : public folly::NonCopyableNonMovable {
       const uint16_t metaRoceBindToPort,
       const ibv_gid_entry& entry);
 
-  void handlePing(
+  std::unique_ptr<PingPacket> makePingResponse(
       std::unique_ptr<PingPacket> pingPacket,
-      const folly::SocketAddress& echoDestinationSocketAddress);
+      const folly::IPAddress& requesterAddress);
 
   // Injected dependencies.
   // Owned by MetaRoceVerbs.
@@ -202,6 +216,7 @@ class Receiver : public folly::NonCopyableNonMovable {
       qpNumToQp_;
   // Required PingController for dispatching ping responses.
   PingController& pingController_;
+  ReplySender replySender_;
   // Points to MetaRoceVerbs::activePortSet_ when multiport is active.
   const std::atomic<uint16_t>* activePortSet_{nullptr};
 

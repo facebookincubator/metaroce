@@ -17,12 +17,30 @@
 #include <libsoftmetaroce/ControlSender.h>
 #include <libsoftmetaroce/WireChannelFactory.h>
 
+#include <folly/String.h>
 #include <glog/logging.h>
+#include <cerrno>
+#include <exception>
 
 namespace libsoftmetaroce {
 
 ControlSender::ControlSender(SocketMaker socketMaker)
     : socketMaker_(std::move(socketMaker)) {}
+
+folly::Function<void(
+    const folly::IPAddress&,
+    const ibv_gid_entry&,
+    const folly::SocketAddress&,
+    std::unique_ptr<Packet>)>
+ControlSender::makeReplySender() {
+  return [this](
+             const folly::IPAddress& localAddr,
+             const ibv_gid_entry& gidEntry,
+             const folly::SocketAddress& dest,
+             std::unique_ptr<Packet> reply) {
+    sendReply(localAddr, gidEntry, dest, std::move(reply));
+  };
+}
 
 WireChannel& ControlSender::getChannelForAddress(
     LockedChannelPool& pool,
@@ -53,6 +71,24 @@ ssize_t ControlSender::send(
   auto pool = channels_.lock();
   WireChannel& channel = getChannelForAddress(pool, localAddr, entry);
   return channel.write(dest, std::move(packet));
+}
+
+void ControlSender::sendReply(
+    const folly::IPAddress& localAddr,
+    const ibv_gid_entry& entry,
+    const folly::SocketAddress& dest,
+    std::unique_ptr<Packet> reply) noexcept {
+  try {
+    const ssize_t ret = send(localAddr, entry, dest, std::move(reply));
+    if (ret <= 0) {
+      LOG_FIRST_N(WARNING, 10)
+          << "Failed to send reply from " << localAddr << " to " << dest << ": "
+          << folly::errnoStr(errno);
+    }
+  } catch (const std::exception& ex) {
+    LOG_FIRST_N(WARNING, 10) << "Failed to send reply from " << localAddr
+                             << " to " << dest << ": " << ex.what();
+  }
 }
 
 } // namespace libsoftmetaroce

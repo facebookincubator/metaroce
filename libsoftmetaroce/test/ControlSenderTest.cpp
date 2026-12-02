@@ -27,6 +27,7 @@
 #include <libsoftmetaroce/test/MockUDPSocket.h>
 #include <libsoftmetaroce/test/SourcePortRecorder.h>
 #include <memory>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -98,6 +99,24 @@ TEST(ControlSenderTest, ReusesOneChannelPerLocalAddress) {
       << "the second channel must bind the IPv4 local address";
   EXPECT_EQ(writes, 3)
       << "every send must reach the channel bound to its local address";
+}
+
+TEST(ControlSenderTest, SendReplyDoesNotThrowOnBindFailure) {
+  ControlSender sockets([](folly::EventBase* evb) {
+    auto sock = std::make_unique<NiceMock<MockUDPSocket>>(evb);
+    ON_CALL(*sock, bindImpl(_))
+        .WillByDefault(Throw(std::runtime_error("simulated bind failure")));
+    return std::make_pair(
+        std::unique_ptr<folly::AsyncUDPSocket>(std::move(sock)), nullptr);
+  });
+
+  EXPECT_NO_THROW(sockets.sendReply(
+      folly::IPAddress("fc00::1"),
+      ibv_gid_entry{},
+      folly::SocketAddress("fc00::2", 0xace),
+      makeHrnrPacket()))
+      << "receiver reply paths are noexcept and must not propagate socket "
+         "bind failures";
 }
 
 } // namespace

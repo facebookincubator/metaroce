@@ -304,6 +304,7 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
           metaRoceBindToPort_,
           metaRoceSendToPort_,
           *pingController_,
+          makeReplySender(),
           entry,
           &activePortSet_);
     }
@@ -328,6 +329,7 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
               kMetaRoceBindToPortAlternate,
               metaRoceSendToPort_,
               *pingController_,
+              makeReplySender(),
               entry,
               &activePortSet_);
           alternateReceivers_.emplace(
@@ -433,6 +435,10 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
   // Drain receives, run ~Qp, then free the QP's Tags' ibv_qp handles.
   void tearDownQp(std::unique_ptr<Qp> qp);
 
+  Receiver::ReplySender makeReplySender() {
+    return CHECK_NOTNULL(controlSender_.get())->makeReplySender();
+  }
+
   void publishTagConfig(const AppliedTagConfig& config);
   void publishQpRetirement(uint32_t localQpNum);
 
@@ -492,7 +498,7 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
   MemoryRegions memoryRegions_;
   // one sender has many sockets each with one address
   std::unique_ptr<Sender> sender_;
-  // shared send-only control channel pool
+  // send-only control channels shared by PingController and receiver replies
   std::unique_ptr<ControlSender> controlSender_;
   // dedicated controller for sending/receiving pings
   std::unique_ptr<PingController> pingController_;

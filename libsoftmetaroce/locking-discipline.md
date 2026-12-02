@@ -126,6 +126,15 @@ while holding `arbiterMutex_`, `txStateLock_` or `sndCur`, but a controller
 method must not acquire another libsoftmetaroce lock. Each controller call is
 atomic; a sequence of calls forming one send decision is not.
 
+## The control sender (`ControlSender::channels_`) -- a leaf
+
+`ControlSender::channels_` is a leaf lock protecting the per-local-address
+send-only wire channels and source-port counter. Outbound pings take it from
+`PingController` and stateless receiver replies (NAK, HRNR, ping response) take
+it after `Receiver` releases `Qp::receiveLock()`, so no other libsoftmetaroce
+lock is held across first-use channel binding or the synchronous
+`WireChannel::write()` call.
+
 ## The readiness signal (`arbiterMutex_`) — above the datapath
 
 `waitForAndGetNextPacketToSend()` picks a ready QP and invokes its build

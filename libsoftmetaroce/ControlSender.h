@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <folly/Function.h>
 #include <folly/IPAddress.h>
 #include <folly/SocketAddress.h>
 #include <folly/Synchronized.h>
@@ -33,8 +34,9 @@
 
 namespace libsoftmetaroce {
 
-// Thread-safe synchronous sender for outbound control packets, pooling one
-// send-only wire channel per local address.
+// Thread-safe synchronous sender for outbound pings and stateless receiver
+// replies (NAK, HRNR, ping response), pooling one send-only wire channel per
+// local address.
 class ControlSender : public folly::NonCopyableNonMovable {
  public:
   using SocketMaker = std::function<std::pair<
@@ -51,6 +53,22 @@ class ControlSender : public folly::NonCopyableNonMovable {
       const ibv_gid_entry& entry,
       const folly::SocketAddress& dest,
       std::unique_ptr<Packet> packet);
+
+  // Logs send failures instead of propagating them.
+  void sendReply(
+      const folly::IPAddress& localAddr,
+      const ibv_gid_entry& entry,
+      const folly::SocketAddress& dest,
+      std::unique_ptr<Packet> reply) noexcept;
+
+  // Returns a callback forwarding to sendReply(). This object must outlive the
+  // callback.
+  folly::Function<void(
+      const folly::IPAddress&,
+      const ibv_gid_entry&,
+      const folly::SocketAddress&,
+      std::unique_ptr<Packet>)>
+  makeReplySender();
 
  private:
   struct ChannelPool {

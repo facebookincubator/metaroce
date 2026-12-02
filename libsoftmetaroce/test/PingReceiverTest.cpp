@@ -101,7 +101,8 @@ class MockPingReceiver {
       folly::Synchronized<folly::F14FastMap<uint32_t, std::unique_ptr<Qp>>>&
           qpNumToQp,
       NiceMock<MockUDPSocket>* mockSocket,
-      PingController& pingController) {
+      PingController& pingController,
+      ControlSender& controlSender) {
     // Create a socket maker that returns our mock socket
     auto socketMaker = [mockSocket](folly::EventBase*) {
       return std::make_pair(
@@ -115,7 +116,8 @@ class MockPingReceiver {
         socketMaker,
         kMetaRoceBindToPort,
         kMetaRoceSendToPort,
-        pingController);
+        pingController,
+        controlSender.makeReplySender());
   }
 
   // Method to simulate receiving a packet
@@ -185,7 +187,11 @@ class PingReceiverTest : public ::testing::Test {
   // Helper method to create a receiver with the mock socket
   void createReceiver() {
     mockReceiver_ = std::make_unique<MockPingReceiver>(
-        folly::IPAddress("fc00::1"), qpNumToQp_, mockSocket_, *pingController_);
+        folly::IPAddress("fc00::1"),
+        qpNumToQp_,
+        mockSocket_,
+        *pingController_,
+        *controlSender_);
   }
 
   // Map of QP numbers to QPs (empty for testing missing QP scenario)
@@ -198,8 +204,21 @@ class PingReceiverTest : public ::testing::Test {
   // EventBase for the mock socket
   std::unique_ptr<folly::EventBase> evb_;
 
+  // Shared control sender; forwards writes so expectations set on mockSocket_
+  // see them.
   std::unique_ptr<ControlSender> controlSender_{
-      std::make_unique<ControlSender>(mockUDPSocketMaker)};
+      std::make_unique<ControlSender>([this](folly::EventBase* evb) {
+        auto socket = std::make_unique<NiceMock<MockUDPSocket>>(evb);
+        ON_CALL(*socket, write(_, _))
+            .WillByDefault([this](
+                               const folly::SocketAddress& dest,
+                               const std::unique_ptr<folly::IOBuf>& buf) {
+              return mockSocket_->write(dest, buf);
+            });
+        return std::make_pair(
+            std::unique_ptr<folly::AsyncUDPSocket>(std::move(socket)),
+            std::unique_ptr<Modifier>());
+      })};
 
   // PingController for the receiver
   std::unique_ptr<PingController> pingController_{

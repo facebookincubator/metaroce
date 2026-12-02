@@ -76,24 +76,6 @@ int systemDefaultRcvBuf() {
   return bytes;
 }
 
-void writeOnSocket(
-    WireChannel& socket,
-    const folly::SocketAddress& dest,
-    std::unique_ptr<Packet> packet) {
-  try {
-    auto ret = socket.write(dest, std::move(packet));
-    if (ret > 0) {
-      VLOG(1) << "Sent reply packet to: " << dest;
-    } else {
-      LOG(WARNING) << "Failed to send reply packet to " << dest << ": "
-                   << folly::errnoStr(errno);
-    }
-  } catch (const std::exception& e) {
-    LOG(ERROR) << "Exception sending reply packet to " << dest << ": "
-               << e.what();
-  }
-}
-
 std::string_view socketKindName(SocketKind kind) {
   switch (kind) {
     case SocketKind::UDP:
@@ -115,13 +97,17 @@ Receiver::Receiver(
     const uint16_t metaRoceBindToPort,
     const uint16_t metaRoceSendToPort,
     PingController& pingController,
+    ReplySender replySender,
     const ibv_gid_entry& gidEntry,
     const std::atomic<uint16_t>* activePortSet)
     : qpNumToQp_(qpNumToQp),
       pingController_(pingController),
+      replySender_(std::move(replySender)),
       activePortSet_(activePortSet),
       localAddrs_{std::move(localAddrs)},
       metaRoceSendToPort_{metaRoceSendToPort} {
+  CHECK(replySender_) << "a Receiver needs a reply sender for NAK, HRNR, and "
+                         "ping replies";
   const uint32_t numReaders = FLAGS_libsoftmetaroce_recv_threads;
   multiReader_ = numReaders > 1;
   for (uint32_t i = 0; i < numReaders; ++i) {
@@ -166,6 +152,7 @@ Receiver::Receiver(
     const uint16_t metaRoceBindToPort,
     const uint16_t metaRoceSendToPort,
     PingController& pingController,
+    ReplySender replySender,
     const ibv_gid_entry& gidEntry,
     const std::atomic<uint16_t>* activePortSet)
     : Receiver(
@@ -175,6 +162,7 @@ Receiver::Receiver(
           metaRoceBindToPort,
           metaRoceSendToPort,
           pingController,
+          std::move(replySender),
           gidEntry,
           activePortSet) {}
 
@@ -242,9 +230,10 @@ void Receiver::createSocketForAddress(
   if (socket.mayDeferReceive()) {
     modifierDefersReceive_ = true;
   }
-  socket.resumeRead([this](std::unique_ptr<IngressPacket> ingressPacket) {
-    processIngress(std::move(ingressPacket));
-  });
+  socket.resumeRead(
+      [this, localAddr, entry](std::unique_ptr<IngressPacket> ingressPacket) {
+        processIngress(std::move(ingressPacket), localAddr, entry);
+      });
   LOG(INFO)
       << "Receiver listening on " << localAddr << " ("
       << socketKindName(
@@ -320,7 +309,9 @@ Qp* Receiver::findQp(uint32_t qpn) {
 }
 
 void Receiver::processIngress(
-    std::unique_ptr<IngressPacket> ingressPacket) noexcept {
+    std::unique_ptr<IngressPacket> ingressPacket,
+    const folly::IPAddress& localAddr,
+    const ibv_gid_entry& gidEntry) noexcept {
   IngressPacket& ingress = *CHECK_NOTNULL(ingressPacket.get());
   const Packet& packet = *CHECK_NOTNULL(ingress.packet.get());
   const auto& rxBaseHeader = packet.getBaseHeader();
@@ -352,9 +343,13 @@ void Receiver::processIngress(
         auto pingPacket = dynamic_cast<PingPacket*>(ingress.packet.release());
         DCHECK(pingPacket);
         VLOG(1) << "Received PING on qp: " << qpn;
-        handlePing(
-            std::unique_ptr<PingPacket>(pingPacket),
-            ingress.sourceSocketAddress);
+        writeReply(
+            localAddr,
+            gidEntry,
+            ingress.sourceSocketAddress,
+            makePingResponse(
+                std::unique_ptr<PingPacket>(pingPacket),
+                ingress.sourceSocketAddress.getIPAddress()));
         break;
       }
       case ControlPacketType::PING_RESPONSE: {
@@ -387,13 +382,14 @@ void Receiver::processIngress(
   Qp* maybeQp = findQp(qpn);
   if (maybeQp == nullptr) {
     VLOG(1) << "dst qp: " << qpn << " not found";
-    replyWithHrnr(packet, ingress.sourceSocketAddress);
+    writeReply(
+        localAddr, gidEntry, ingress.sourceSocketAddress, makeHrnr(packet));
     return;
   }
   auto& qp = *maybeQp;
 
-  // A normal ack defers its send (setPendingAck), so the lock spans an inline
-  // socket write only on the rare error replies below (HRNR/NAK).
+  // Released before writeReply() so ReplySender never runs under
+  // Qp::receiveLock().
   std::unique_lock<std::mutex> recvGuard;
   if (multiReader_ || modifierDefersReceive_) {
     recvGuard = std::unique_lock<std::mutex>(qp.receiveLock());
@@ -448,16 +444,23 @@ void Receiver::processIngress(
       // The QP has not reached RTR, so its flows may still be building.
       LOG_FIRST_N(INFO, 10)
           << "qp: " << qpn << " is not ready to receive yet, sending HRNR.";
-      replyWithHrnr(packet, ingress.sourceSocketAddress);
+      recvGuard = {};
+      writeReply(
+          localAddr, gidEntry, ingress.sourceSocketAddress, makeHrnr(packet));
       return;
     }
     RxFlow* rxFlow = qp.getRxFlowById(rxBaseHeader.getFlowId());
     if (!rxFlow) {
+      const auto numRxFlows = static_cast<uint16_t>(qp.getNumRxFlows());
       VLOG(1) << "flow id: " << rxBaseHeader.getFlowId()
-              << " not found for qp: " << qpn << " with " << qp.getNumRxFlows()
+              << " not found for qp: " << qpn << " with " << numRxFlows
               << " flows";
-      replyWithFlowIdNak(
-          packet, ingress.sourceSocketAddress, (uint16_t)qp.getNumRxFlows());
+      recvGuard = {};
+      writeReply(
+          localAddr,
+          gidEntry,
+          ingress.sourceSocketAddress,
+          makeFlowIdNak(packet, numRxFlows));
       return;
     }
 
@@ -474,8 +477,10 @@ void Receiver::processIngress(
         // Validation failed and the tag it carries is now in error; send the
         // fatal NAK immediately rather than through the coalescing pending-ack
         // slot, which a later ack could overwrite.
-        sendPreparedNak(
-            packet, ingress.sourceSocketAddress, std::move(maybeAck.value()));
+        auto reply = makePreparedNak(packet, std::move(maybeAck.value()));
+        recvGuard = {};
+        writeReply(
+            localAddr, gidEntry, ingress.sourceSocketAddress, std::move(reply));
       } else {
         VLOG(2) << "Ack prepared for flow id: " << rxFlow->getFlowId()
                 << " cfsn: " << maybeAck.value().getCumulativeFsn()
@@ -509,7 +514,12 @@ void Receiver::processIngress(
   } else {
     LOG(ERROR) << "Received unsupported opcode: " << opcode << " on qp: " << qpn
                << ", sending NAK Invalid Request";
-    replyWithInvalidRequestNak(packet, ingress.sourceSocketAddress);
+    recvGuard = {};
+    writeReply(
+        localAddr,
+        gidEntry,
+        ingress.sourceSocketAddress,
+        makeInvalidRequestNak(packet));
   }
 }
 
@@ -540,9 +550,8 @@ BaseHeader Receiver::createReplyBaseHeader(const BaseHeader& rxBaseHeader) {
       .build();
 }
 
-void Receiver::sendNakResponse(
+std::unique_ptr<AckPacket> Receiver::makeNak(
     const Packet& packet,
-    const folly::SocketAddress& sourceSocketAddress,
     AckStatus ackStatus,
     std::optional<uint8_t> rnrBackoffTimeExp,
     std::optional<uint16_t> flowCount) {
@@ -551,7 +560,7 @@ void Receiver::sendNakResponse(
   if (ackStatus == AckStatus::HRNR && !rxBaseHeader.getOpcode().isData()) {
     VLOG(1) << "HRNR packet is not sent for non-data packet type: "
             << rxBaseHeader.getOpcode();
-    return;
+    return nullptr;
   }
 
   auto dataPacketInfo = extractPacketInfo(packet);
@@ -576,76 +585,48 @@ void Receiver::sendNakResponse(
     ackHeaderBuilder.setRateHints(flowCount.value());
   }
 
-  sendPreparedNak(
-      packet, sourceSocketAddress, std::move(ackHeaderBuilder).build());
+  return makePreparedNak(packet, std::move(ackHeaderBuilder).build());
 }
 
-void Receiver::sendPreparedNak(
+std::unique_ptr<AckPacket> Receiver::makePreparedNak(
     const Packet& packet,
-    const folly::SocketAddress& sourceSocketAddress,
     AckHeader ackHeader) {
-  auto ackPacket = std::make_unique<AckPacket>(
+  return std::make_unique<AckPacket>(
       createReplyBaseHeader(packet.getBaseHeader()), std::move(ackHeader));
+}
+
+void Receiver::writeReply(
+    const folly::IPAddress& localAddr,
+    const ibv_gid_entry& gidEntry,
+    const folly::SocketAddress& sourceSocketAddress,
+    std::unique_ptr<Packet> reply) noexcept {
+  if (!reply) {
+    return;
+  }
   folly::SocketAddress dest = sourceSocketAddress;
   dest.setPort(metaRoceSendToPort_);
-  writeReplyPacket(dest, std::move(ackPacket));
+  replySender_(localAddr, gidEntry, dest, std::move(reply));
 }
 
-void Receiver::writeReplyPacket(
-    const folly::SocketAddress& dest,
-    std::unique_ptr<Packet> packet) {
-  // Runs on the reader EventBase thread that owns this packet; any of its
-  // sockets can carry a UDP reply (they share only the SO_REUSEPORT port), so
-  // sockets[0] is fine. Reached only on cold error replies.
-  for (auto& reader : readerThreads_) {
-    if (reader.evb.inRunningEventBaseThread()) {
-      DCHECK(!reader.sockets.empty())
-          << "a reader is created with a socket per local GID, never empty here";
-      WireChannel& socket = *CHECK_NOTNULL(reader.sockets[0].get());
-      writeOnSocket(socket, dest, std::move(packet));
-      return;
-    }
-  }
-  LOG(FATAL) << "writeReplyPacket must run on a reader EventBase thread";
-}
-
-void Receiver::replyWithFlowIdNak(
+std::unique_ptr<AckPacket> Receiver::makeFlowIdNak(
     const Packet& packet,
-    const folly::SocketAddress& sourceSocketAddress,
     uint16_t flowCount) {
-  sendNakResponse(
-      packet,
-      sourceSocketAddress,
-      AckStatus::NAK_FLOW_ID_ERROR,
-      std::nullopt,
-      flowCount);
+  return makeNak(packet, AckStatus::NAK_FLOW_ID_ERROR, std::nullopt, flowCount);
 }
 
-void Receiver::replyWithInvalidRequestNak(
-    const Packet& packet,
-    const folly::SocketAddress& sourceSocketAddress) {
-  sendNakResponse(
-      packet,
-      sourceSocketAddress,
-      AckStatus::NAK_INVALID_REQUEST,
-      std::nullopt,
-      std::nullopt);
+std::unique_ptr<AckPacket> Receiver::makeInvalidRequestNak(
+    const Packet& packet) {
+  return makeNak(
+      packet, AckStatus::NAK_INVALID_REQUEST, std::nullopt, std::nullopt);
 }
 
-void Receiver::replyWithHrnr(
-    const Packet& packet,
-    const folly::SocketAddress& sourceSocketAddress) {
-  sendNakResponse(
-      packet,
-      sourceSocketAddress,
-      AckStatus::HRNR,
-      kHrnrBackoffTimeExp,
-      std::nullopt);
+std::unique_ptr<AckPacket> Receiver::makeHrnr(const Packet& packet) {
+  return makeNak(packet, AckStatus::HRNR, kHrnrBackoffTimeExp, std::nullopt);
 }
 
-void Receiver::handlePing(
+std::unique_ptr<PingPacket> Receiver::makePingResponse(
     std::unique_ptr<PingPacket> ownedPingPacket,
-    const folly::SocketAddress& echoDestinationSocketAddress) {
+    const folly::IPAddress& requesterAddress) {
   PingPacket& pingPacket = *CHECK_NOTNULL(ownedPingPacket.get());
   const auto& baseHeader = pingPacket.getBaseHeader();
   const auto& pingHeader = pingPacket.getPingHeader();
@@ -676,8 +657,7 @@ void Receiver::handlePing(
     errorState = PingErrorState::QP_NOT_PRESENT_OR_UNKNOWN;
   } else if (!qp->containsTag(pingTag)) {
     errorState = PingErrorState::TAG_NOT_ASSOCIATED_WITH_QP;
-  } else if (!qp->getRemoteAddrs().contains(
-                 echoDestinationSocketAddress.getIPAddress())) {
+  } else if (!qp->getRemoteAddrs().contains(requesterAddress)) {
     errorState = PingErrorState::SOURCE_ADDRESS_NOT_ASSOCIATED_WITH_QP;
   } else if (
       pingFlowId >= pingSupportedFlowCount || pingFlowId >= receiveFlowCount) {
@@ -697,9 +677,7 @@ void Receiver::handlePing(
   pingPacket.getPingHeader().setSupportedFlowCount(receiveFlowCount);
   pingPacket.getPingHeader().setActivePortSet(loadActivePortSet());
 
-  folly::SocketAddress echoDestinationSocketAddr = echoDestinationSocketAddress;
-  echoDestinationSocketAddr.setPort(metaRoceSendToPort_);
-  writeReplyPacket(echoDestinationSocketAddr, std::move(ownedPingPacket));
+  return ownedPingPacket;
 }
 
 } // namespace libsoftmetaroce
