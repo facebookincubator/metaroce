@@ -212,6 +212,7 @@ set(LSMR_LIB_SRCS
     Sender.cpp
     SgeList.cpp
     SharedReceiveQueue.cpp
+    SocketReceiveLoop.cpp
     SourcePortCounter.cpp
     Tag.cpp
     TagSet.cpp
@@ -308,6 +309,7 @@ set(LSMR_LIB_SRCS
     SgeList.h
     SharedReceiveQueue.h
     ShiftableBitset.h
+    SocketReceiveLoop.h
     SourcePortCounter.h
     Tag.h
     TxFlow.h

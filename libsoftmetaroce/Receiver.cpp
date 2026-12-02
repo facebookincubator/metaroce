@@ -14,78 +14,31 @@
  * limitations under the License.
  */
 
-#include <algorithm>
-#include <atomic>
-#include <exception>
-#include <fstream>
-#include <mutex>
-
 #include <folly/MapUtil.h>
-#include <folly/system/ThreadName.h>
+#include <glog/logging.h>
 #include <libsoftmetaroce/Constants.h>
-#include <libsoftmetaroce/EgressProfile.h>
 #include <libsoftmetaroce/PingController.h>
 #include <libsoftmetaroce/Receiver.h>
-#include <libsoftmetaroce/WireChannelFactory.h>
-
-DECLARE_uint32(libsoftmetaroce_socket_rcvbuf);
-
-DEFINE_uint32(
-    libsoftmetaroce_recv_threads,
-    1,
-    "Number of receive threads. Each binds one SO_REUSEPORT socket per local "
-    "GID on the shared MetaRoCE port, and the kernel load-balances a GID's "
-    "datagrams across the threads by 4-tuple so recvmsg/CRC/parse run in "
-    "parallel; 1 (default) is a single receive thread. Each QP's cross-flow "
-    "receive state is guarded by a per-QP lock.");
-static bool validateRecvThreads(const char* /*name*/, uint32_t value) {
-  return value >= 1;
-}
-DEFINE_validator(libsoftmetaroce_recv_threads, &validateRecvThreads);
-
-DEFINE_uint32(
-    libsoftmetaroce_socket_max_reads_per_event,
-    0,
-    "Datagrams to drain from a receive socket per event-loop wakeup. 0 means "
-    "drain until EAGAIN. folly's AsyncUDPSocket defaults to 1, which caps "
-    "receive throughput at the event-loop iteration rate (one epoll round-trip "
-    "per packet) regardless of available CPU.");
-// AsyncUDPSocket::setMaxReadsPerEvent takes a uint16_t, so reject values that
-// would silently wrap when narrowed (e.g. 65536 -> 0 = "drain until EAGAIN")
-// rather than apply a surprising cap.
-static bool validateMaxReadsPerEvent(const char* /*name*/, uint32_t value) {
-  return value <= 0xFFFFu;
-}
-DEFINE_validator(
-    libsoftmetaroce_socket_max_reads_per_event,
-    &validateMaxReadsPerEvent);
+#include <libsoftmetaroce/SocketReceiveLoop.h>
+#include <mutex>
 
 namespace libsoftmetaroce {
 
-namespace {
-std::atomic<uint32_t> nextReaderId{0};
-
-// net.core.rmem_default: the SO_RCVBUF a fresh socket gets. 0 if unreadable, so
-// the caller falls back to always raising the buffer.
-int systemDefaultRcvBuf() {
-  static const int bytes = [] {
-    std::ifstream f("/proc/sys/net/core/rmem_default");
-    int b = 0;
-    return (f >> b) ? b : 0;
-  }();
-  return bytes;
+Receiver::Receiver(
+    folly::Synchronized<folly::F14FastMap<uint32_t, std::unique_ptr<Qp>>>&
+        qpNumToQp,
+    PingController& pingController,
+    const uint16_t metaRoceSendToPort,
+    ReplySender replySender,
+    const std::atomic<uint16_t>* activePortSet)
+    : qpNumToQp_(qpNumToQp),
+      pingController_(pingController),
+      replySender_(std::move(replySender)),
+      activePortSet_(activePortSet),
+      metaRoceSendToPort_{metaRoceSendToPort} {
+  CHECK(replySender_) << "a Receiver needs a reply sender for NAK, HRNR, and "
+                         "ping replies";
 }
-
-std::string_view socketKindName(SocketKind kind) {
-  switch (kind) {
-    case SocketKind::UDP:
-      return "UDP";
-    case SocketKind::RAW:
-      return "RAW";
-  }
-  return "unknown"; // unreachable; satisfies -Wreturn-type
-}
-} // namespace
 
 Receiver::Receiver(
     std::vector<folly::IPAddress> localAddrs,
@@ -100,45 +53,17 @@ Receiver::Receiver(
     ReplySender replySender,
     const ibv_gid_entry& gidEntry,
     const std::atomic<uint16_t>* activePortSet)
-    : qpNumToQp_(qpNumToQp),
-      pingController_(pingController),
-      replySender_(std::move(replySender)),
-      activePortSet_(activePortSet),
-      localAddrs_{std::move(localAddrs)},
-      metaRoceSendToPort_{metaRoceSendToPort} {
-  CHECK(replySender_) << "a Receiver needs a reply sender for NAK, HRNR, and "
-                         "ping replies";
-  const uint32_t numReaders = FLAGS_libsoftmetaroce_recv_threads;
-  for (uint32_t i = 0; i < numReaders; ++i) {
-    readerThreads_.emplace_back();
+    : Receiver(
+          qpNumToQp,
+          pingController,
+          metaRoceSendToPort,
+          std::move(replySender),
+          activePortSet) {
+  if (!localAddrs.empty()) {
+    defaultLocalAddr_ = localAddrs.front();
   }
-  for (auto& reader : readerThreads_) {
-    for (const auto& localAddr : localAddrs_) {
-      createSocketForAddress(
-          reader, localAddr, socketMaker, metaRoceBindToPort, gidEntry);
-    }
-  }
-  try {
-    for (auto& reader : readerThreads_) {
-      auto name = "lsmrRecv" +
-          std::to_string(nextReaderId.fetch_add(1, std::memory_order_relaxed));
-      reader.thread = std::thread([r = &reader, name = std::move(name)]() {
-        folly::setThreadName(name);
-        r->evb.loopForever();
-      });
-    }
-  } catch (...) {
-    // A throw mid-startup (e.g. thread-resource exhaustion) would unwind the
-    // constructor with already-started joinable threads, whose destructors call
-    // std::terminate. Stop and join the ones started so far before propagating.
-    for (auto& reader : readerThreads_) {
-      if (reader.thread.joinable()) {
-        reader.evb.terminateLoopSoon();
-        reader.thread.join();
-      }
-    }
-    throw;
-  }
+  receiveLoop_ = std::make_unique<SocketReceiveLoop>(
+      std::move(localAddrs), *this, socketMaker, metaRoceBindToPort, gidEntry);
 }
 
 Receiver::Receiver(
@@ -155,7 +80,7 @@ Receiver::Receiver(
     const ibv_gid_entry& gidEntry,
     const std::atomic<uint16_t>* activePortSet)
     : Receiver(
-          std::vector<folly::IPAddress>{localAddr},
+          std::vector<folly::IPAddress>{std::move(localAddr)},
           qpNumToQp,
           socketMaker,
           metaRoceBindToPort,
@@ -166,74 +91,7 @@ Receiver::Receiver(
           activePortSet) {}
 
 Receiver::~Receiver() {
-  for (auto& reader : readerThreads_) {
-    reader.evb.runInEventBaseThreadAndWait([&]() {
-      for (auto& ownedSocket : reader.sockets) {
-        WireChannel& socket = *CHECK_NOTNULL(ownedSocket.get());
-        socket.pauseRead();
-        socket.close();
-      }
-      reader.evb.terminateLoopSoon();
-    });
-  }
-  for (auto& reader : readerThreads_) {
-    if (reader.thread.joinable()) {
-      reader.thread.join();
-    }
-  }
-}
-
-void Receiver::createSocketForAddress(
-    ReaderThread& reader,
-    folly::IPAddress localAddr,
-    const std::function<std::pair<
-        std::unique_ptr<folly::AsyncUDPSocket>,
-        std::unique_ptr<Modifier>>(folly::EventBase*)>& socketMaker,
-    const uint16_t metaRoceBindToPort,
-    const ibv_gid_entry& entry) {
-  auto ownedSocket = makeWireChannel(&reader.evb, entry, socketMaker);
-  auto& socket = *CHECK_NOTNULL(ownedSocket.get());
-  // Read ToS from MSG_ERRQUEUE for received packets. This must come before
-  // bind(). This allows reading ECN marks; we do not write on this socket.
-  socket.setRecvTos(true);
-  // Bind several reader sockets to the same port so the kernel load-balances
-  // datagrams across them by 4-tuple. Must precede bind().
-  if (readerThreads_.size() > 1) {
-    socket.setReusePort(true);
-  }
-  // Raise SO_RCVBUF to the target; leaves it alone if the default is known to
-  // be larger.
-  const uint32_t desiredRcvBuf = FLAGS_libsoftmetaroce_socket_rcvbuf;
-  if (desiredRcvBuf > 0 &&
-      systemDefaultRcvBuf() < 2 * static_cast<int64_t>(desiredRcvBuf)) {
-    socket.setRcvBuf(static_cast<int>(desiredRcvBuf));
-  }
-  // Drain multiple datagrams per wakeup instead of folly's one-per-event
-  // default, so the receive rate is not pinned to the event-loop iteration
-  // rate while CPU sits idle.
-  socket.setMaxReadsPerEvent(
-      static_cast<uint16_t>(FLAGS_libsoftmetaroce_socket_max_reads_per_event));
-  try {
-    socket.bind(folly::SocketAddress(localAddr, metaRoceBindToPort));
-  } catch (...) {
-    LOG(ERROR) << "Exception when binding receiver socket to " << localAddr
-               << ":" << metaRoceBindToPort << ". "
-               << "Maybe there is another MetaRoCE implementation running.";
-    throw;
-  }
-  // socket buffer size is set during bind(), check actual size
-  socket.checkRcvBuf();
-  socket.setRxZeroChksum6(true);
-  socket.resumeRead(
-      [this, localAddr, entry](std::unique_ptr<IngressPacket> ingressPacket) {
-        processIngress(std::move(ingressPacket), localAddr, entry);
-      });
-  LOG(INFO)
-      << "Receiver listening on " << localAddr << " ("
-      << socketKindName(
-             defaultEgressRegistry().getProfile(entry.gid_type).socketKind)
-      << ")";
-  reader.sockets.push_back(std::move(ownedSocket));
+  receiveLoop_.reset();
 }
 
 void Receiver::addLocalAddress(
@@ -243,57 +101,25 @@ void Receiver::addLocalAddress(
         std::unique_ptr<Modifier>>(folly::EventBase*)>& socketMaker,
     const uint16_t metaRoceBindToPort,
     const ibv_gid_entry& entry) {
-  if (hasLocalAddress(localAddr)) {
-    LOG(INFO) << "Receiver already listening on " << localAddr;
-    return;
+  CHECK_NOTNULL(receiveLoop_.get())
+      ->addLocalAddress(localAddr, socketMaker, metaRoceBindToPort, entry);
+  if (defaultLocalAddr_.empty()) {
+    defaultLocalAddr_ = std::move(localAddr);
   }
-  std::exception_ptr ex;
-  size_t created = 0;
-  for (auto& reader : readerThreads_) {
-    reader.evb.runInEventBaseThreadAndWait([&, socketMaker]() {
-      try {
-        createSocketForAddress(
-            reader, localAddr, socketMaker, metaRoceBindToPort, entry);
-      } catch (...) {
-        ex = std::current_exception();
-      }
-    });
-    if (ex) {
-      break;
-    }
-    ++created;
-  }
-  if (ex) {
-    // Roll back the sockets already bound on earlier readers so a failed add
-    // releases what it partially bound, keeping readers all-or-nothing and a
-    // retry clean.
-    for (size_t i = 0; i < created; ++i) {
-      auto& reader = readerThreads_[i];
-      reader.evb.runInEventBaseThreadAndWait([&reader]() {
-        reader.sockets.back()->pauseRead();
-        reader.sockets.back()->close();
-        reader.sockets.pop_back();
-      });
-    }
-    std::rethrow_exception(ex);
-  }
-  localAddrs_.push_back(localAddr);
 }
 
 bool Receiver::hasLocalAddress(const folly::IPAddress& addr) const {
-  return std::find(localAddrs_.begin(), localAddrs_.end(), addr) !=
-      localAddrs_.end();
+  return receiveLoop_ && receiveLoop_->hasLocalAddress(addr);
 }
 
 void Receiver::drainInFlightReceives() {
-  // Each receive callback runs to completion inline on its reader thread, so a
-  // round-trip through every reader EventBase waits out any callback in flight.
-  for (auto& reader : readerThreads_) {
-    // Must run off the reader threads: runInEventBaseThreadAndWait would
-    // otherwise block waiting on the very thread it needs to run the drain.
-    CHECK(!reader.evb.inRunningEventBaseThread());
-    reader.evb.runInEventBaseThreadAndWait([] {});
+  if (receiveLoop_) {
+    receiveLoop_->drainInFlightReceives();
   }
+}
+
+folly::EventBase& Receiver::readerEventBaseForTest(size_t index) {
+  return CHECK_NOTNULL(receiveLoop_.get())->readerEventBaseForTest(index);
 }
 
 Qp* Receiver::findQp(uint32_t qpn) {
@@ -302,7 +128,7 @@ Qp* Receiver::findQp(uint32_t qpn) {
   return it == locked->end() ? nullptr : it->second.get();
 }
 
-void Receiver::processIngress(
+void Receiver::onPacket(
     std::unique_ptr<IngressPacket> ingressPacket,
     const folly::IPAddress& localAddr,
     const ibv_gid_entry& gidEntry) noexcept {
@@ -637,7 +463,7 @@ std::unique_ptr<PingPacket> Receiver::makePingResponse(
     }
   }
   // Guards the QP reads below against a concurrent data packet mutating the
-  // same QP (see processIngress).
+  // same QP (see onPacket).
   std::unique_lock<std::mutex> recvGuard;
   if (qp != nullptr) {
     recvGuard = std::unique_lock<std::mutex>(qp->receiveLock());

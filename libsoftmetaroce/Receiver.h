@@ -32,7 +32,6 @@
 #include <libsoftmetaroce/codec/DataHeader.h>
 #include <libsoftmetaroce/codec/PingHeader.h>
 #include <atomic>
-#include <deque>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -43,6 +42,7 @@ DECLARE_uint32(libsoftmetaroce_recv_threads);
 namespace libsoftmetaroce {
 
 class PingController;
+class SocketReceiveLoop;
 
 inline constexpr uint8_t kHrnrBackoffTimeExp = kDefaultRnrBackoffTimeExp;
 
@@ -55,9 +55,16 @@ class Receiver : public folly::NonCopyableNonMovable {
       const folly::SocketAddress& dest,
       std::unique_ptr<Packet> reply)>;
 
-  // Constructor for multiple local addresses (multi-GID support). With
-  // libsoftmetaroce_recv_threads > 1, packets spread across reader threads and
-  // a per-QP lock serializes each QP's receive state.
+  Receiver(
+      folly::Synchronized<folly::F14FastMap<uint32_t, std::unique_ptr<Qp>>>&
+          qpNumToQp,
+      PingController& pingController,
+      uint16_t metaRoceSendToPort,
+      ReplySender replySender,
+      const std::atomic<uint16_t>* activePortSet = nullptr);
+
+  // Constructor for multiple local addresses (multi-GID support). Owns an
+  // internal SocketReceiveLoop for those addresses.
   explicit Receiver(
       std::vector<folly::IPAddress> localAddrs,
       folly::Synchronized<folly::F14FastMap<uint32_t, std::unique_ptr<Qp>>>&
@@ -92,8 +99,14 @@ class Receiver : public folly::NonCopyableNonMovable {
 
   ~Receiver();
 
-  // Add a new local address to listen on. Must be called before the receiver
-  // is fully started (i.e., during initialization).
+  // Supports concurrent calls, runs on the caller's thread, and sends any
+  // reply through the reply sender before returning. A caller destroying a Qp
+  // must first remove it from the map and wait for in-flight calls to return.
+  void onPacket(
+      std::unique_ptr<IngressPacket> ingressPacket,
+      const folly::IPAddress& localAddr,
+      const ibv_gid_entry& gidEntry) noexcept;
+
   void addLocalAddress(
       folly::IPAddress localAddr,
       const std::function<std::pair<
@@ -102,12 +115,8 @@ class Receiver : public folly::NonCopyableNonMovable {
       const uint16_t metaRoceBindToPort,
       const ibv_gid_entry& entry = ibv_gid_entry{});
 
-  // Check if this receiver is listening on the given address.
   bool hasLocalAddress(const folly::IPAddress& addr) const;
 
-  // Wait out any in-flight receive callback on every reader thread, so a caller
-  // that removed a QP from the map can destroy it without racing a reader. Call
-  // from off the reader threads.
   void drainInFlightReceives();
 
   [[nodiscard]] uint64_t getUnsupportedVersionDiscardCount() const {
@@ -118,35 +127,24 @@ class Receiver : public folly::NonCopyableNonMovable {
     return srcQpMismatchDiscards_.load(std::memory_order_relaxed);
   }
 
-  // Test-only: a reader's EventBase, so tests drive the receive path on the
-  // thread that owns the reader sockets (matching production).
-  folly::EventBase& readerEventBaseForTest(size_t index = 0) {
-    return readerThreads_[index].evb;
-  }
+  folly::EventBase& readerEventBaseForTest(size_t index = 0);
 
   // Test-only: delivers a decoded packet as if it arrived on localAddr.
   void processIngressForTest(
       std::unique_ptr<IngressPacket> ingressPacket,
       const folly::IPAddress& localAddr = {},
       const ibv_gid_entry& gidEntry = {}) noexcept {
-    processIngress(
+    onPacket(
         std::move(ingressPacket),
-        localAddr.empty() && !localAddrs_.empty() ? localAddrs_.front()
-                                                  : localAddr,
+        localAddr.empty() ? defaultLocalAddr_ : localAddr,
         gidEntry);
   }
 
  private:
-  // Null when there is no such queue pair. The result stays valid after the map
-  // lock is released: teardown drains the readers before destroying a Qp.
+  // Returns nullptr when there is no such queue pair. The result stays valid
+  // after the map lock is released: a Qp is destroyed only after it leaves the
+  // map and in-flight onPacket() calls return.
   Qp* findQp(uint32_t qpn);
-
-  // Per-packet receive processing (QP lookup, RxFlow, ACK/NAK), serialized per
-  // QP by Qp::receiveLock().
-  void processIngress(
-      std::unique_ptr<IngressPacket> ingressPacket,
-      const folly::IPAddress& localAddr,
-      const ibv_gid_entry& gidEntry) noexcept;
 
   // Sends a NAK, HRNR, or ping reply to the MetaRoCE port of the packet's
   // source from localAddr. A null reply sends nothing.
@@ -186,26 +184,6 @@ class Receiver : public folly::NonCopyableNonMovable {
 
   std::unique_ptr<AckPacket> makeHrnr(const Packet& packet);
 
-  // One receive thread: its own EventBase/thread and one SO_REUSEPORT socket
-  // per local GID. libsoftmetaroce_recv_threads=N makes N of these, all binding
-  // the same ports so the kernel load-balances a GID's reads across them.
-  struct ReaderThread {
-    folly::EventBase evb;
-    std::thread thread;
-    // One socket per local GID (address), all on this thread's EventBase.
-    std::vector<std::unique_ptr<WireChannel>> sockets;
-  };
-
-  // Helper to create and bind a socket for a given local address on a reader.
-  void createSocketForAddress(
-      ReaderThread& reader,
-      folly::IPAddress localAddr,
-      const std::function<std::pair<
-          std::unique_ptr<folly::AsyncUDPSocket>,
-          std::unique_ptr<Modifier>>(folly::EventBase*)>& socketMaker,
-      const uint16_t metaRoceBindToPort,
-      const ibv_gid_entry& entry);
-
   std::unique_ptr<PingPacket> makePingResponse(
       std::unique_ptr<PingPacket> pingPacket,
       const folly::IPAddress& requesterAddress);
@@ -220,19 +198,21 @@ class Receiver : public folly::NonCopyableNonMovable {
   // Points to MetaRoceVerbs::activePortSet_ when multiport is active.
   const std::atomic<uint16_t>* activePortSet_{nullptr};
 
-  // Configuration. localAddrs_ is appended to after construction, so not const.
-  std::vector<folly::IPAddress> localAddrs_; // all local ipv6 addresses/gids
+  // Configuration.
   const uint16_t metaRoceSendToPort_; // for naks we send without state.
 
   // Runtime state.
-
-  // An EventBase cannot be moved and a deque never relocates; [0] always
-  // exists, [1..] only when libsoftmetaroce_recv_threads > 1.
-  std::deque<ReaderThread> readerThreads_;
+  // Owned receive loop when constructed with local addresses; reset in
+  // ~Receiver() before other members are destroyed so reader threads stop
+  // first.
+  std::unique_ptr<SocketReceiveLoop> receiveLoop_;
 
   // Counters.
   std::atomic<uint64_t> unsupportedVersionDiscards_{0};
   std::atomic<uint64_t> srcQpMismatchDiscards_{0};
+
+  // Test-only support.
+  folly::IPAddress defaultLocalAddr_;
 
   [[nodiscard]] uint16_t loadActivePortSet() const {
     return activePortSet_ ? activePortSet_->load(std::memory_order_relaxed) : 0;

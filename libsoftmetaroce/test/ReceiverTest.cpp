@@ -4885,6 +4885,71 @@ TEST_F(
       << "the HRNR must target the peer's MetaRoCE receive port";
 }
 
+TEST_F(ReceiverTest, DirectIngressDeliversReplyOnCallersThreadWithoutSockets) {
+  folly::Synchronized<folly::F14FastMap<uint32_t, std::unique_ptr<Qp>>>
+      emptyQpMap;
+  std::vector<std::tuple<
+      folly::IPAddress,
+      folly::SocketAddress,
+      std::thread::id,
+      std::unique_ptr<Packet>>>
+      replies;
+  Receiver receiver(
+      emptyQpMap,
+      *pingController_,
+      kMetaRoceSendToPort,
+      [&replies](
+          const folly::IPAddress& localAddr,
+          const ibv_gid_entry&,
+          const folly::SocketAddress& dest,
+          std::unique_ptr<Packet> reply) {
+        replies.emplace_back(
+            localAddr, dest, std::this_thread::get_id(), std::move(reply));
+      });
+
+  const folly::IPAddress localAddr("fc00::1");
+  const folly::SocketAddress sourceAddr("fc00::9", 50000);
+  receiver.onPacket(
+      std::make_unique<IngressPacket>(IngressPacket{
+          buildTestDataPacket(srcQp, dstQp, flowId, fsn, msn),
+          sourceAddr,
+          kEcnECT0}),
+      localAddr,
+      ibv_gid_entry{});
+
+  ASSERT_EQ(replies.size(), 1u)
+      << "delivering a data packet for an unknown QP must produce one HRNR "
+         "reply through the injected reply sender";
+  EXPECT_EQ(std::get<0>(replies[0]), localAddr)
+      << "the reply sender must receive the local address passed to onPacket";
+  EXPECT_EQ(
+      std::get<1>(replies[0]),
+      folly::SocketAddress(sourceAddr.getIPAddress(), kMetaRoceSendToPort))
+      << "the HRNR must target the peer's MetaRoCE receive port";
+  EXPECT_EQ(std::get<2>(replies[0]), std::this_thread::get_id())
+      << "a Receiver runs inline on the caller's thread with no background "
+         "reader threads";
+  const auto* hrnr =
+      dynamic_cast<const AckPacket*>(std::get<3>(replies[0]).get());
+  ASSERT_NE(hrnr, nullptr);
+  EXPECT_EQ(hrnr->getAckHeader().getAckStatus(), AckStatus::HRNR)
+      << "an unknown QP gets an HRNR so the sender backs off";
+}
+
+TEST_F(ReceiverTest, EmptyReplySenderFailsCheck) {
+  folly::Synchronized<folly::F14FastMap<uint32_t, std::unique_ptr<Qp>>>
+      emptyQpMap;
+  EXPECT_DEATH(
+      Receiver(
+          emptyQpMap,
+          *pingController_,
+          kMetaRoceSendToPort,
+          Receiver::ReplySender{}),
+      "a Receiver needs a reply sender")
+      << "an empty reply sender would fail inside noexcept onPacket on "
+         "the first NAK, HRNR, or ping reply";
+}
+
 /*
  * Tests that setPendingAck accumulates CE counts when coalescing ACKs.
  * When a new ACK overwrites a pending one, the CE counts should be summed
