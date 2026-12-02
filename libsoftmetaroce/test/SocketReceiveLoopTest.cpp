@@ -38,7 +38,6 @@
 #include <libsoftmetaroce/codec/Packet.h>
 #include <libsoftmetaroce/modifier/Modifier.h>
 #include <libsoftmetaroce/test/MockUDPSocket.h>
-#include <atomic>
 #include <cstring>
 #include <memory>
 #include <optional>
@@ -396,10 +395,10 @@ TEST_F(
   gflags::SetCommandLineOption("libsoftmetaroce_recv_threads", "4");
   auto receiver = makeReceiver();
   constexpr int kReadersBoundBeforeTheFailure = 2;
-  std::atomic<int> socketsMade{0};
+  int socketsMade = 0;
   auto laterFailingSocketMaker = [&socketsMade](folly::EventBase* evb) {
     auto socket = std::make_unique<NiceMock<MockUDPSocket>>(evb);
-    if (socketsMade.fetch_add(1) == kReadersBoundBeforeTheFailure) {
+    if (socketsMade++ == kReadersBoundBeforeTheFailure) {
       ON_CALL(*socket, bindImpl(::testing::_))
           .WillByDefault(
               ::testing::Throw(
@@ -422,7 +421,7 @@ TEST_F(
       << "a bind failing after earlier readers bound reaches the caller; a "
          "reader thread left joinable as the loop unwinds would terminate "
          "the process instead";
-  EXPECT_EQ(socketsMade.load(), kReadersBoundBeforeTheFailure + 1)
+  EXPECT_EQ(socketsMade, kReadersBoundBeforeTheFailure + 1)
       << "the failure stops construction, so no reader after the failing one "
          "is set up";
 }

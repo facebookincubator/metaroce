@@ -72,9 +72,11 @@ folly::coro::Task<PingResult> PingController::co_sendPing(
     uint16_t flowId,
     uint16_t supportedFlowCount,
     std::chrono::milliseconds timeout) {
+  uint16_t pingId = 0;
   {
     std::lock_guard<std::mutex> lock(outstandingMutex_);
     ++outstandingPings_;
+    pingId = pingIdCounter_++;
   }
   auto outstandingGuard = folly::makeGuard([this]() {
     // Notify before releasing outstandingMutex_; the destructor reacquires this
@@ -86,7 +88,6 @@ folly::coro::Task<PingResult> PingController::co_sendPing(
   });
 
   uint32_t timestamp = getNowNs();
-  uint16_t pingId = pingIdCounter_.fetch_add(1);
 
   auto pending = std::make_shared<PendingPing>();
   pending->sentTime = std::chrono::steady_clock::now();

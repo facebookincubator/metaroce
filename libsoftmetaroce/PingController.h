@@ -146,9 +146,7 @@ class PingController : public folly::NonCopyableNonMovable {
   std::mutex outstandingMutex_;
   std::condition_variable outstandingCv_;
   size_t outstandingPings_{0}; // guarded by outstandingMutex_
-
-  // Monotonic counter for ping id generation
-  std::atomic<uint16_t> pingIdCounter_{0};
+  uint16_t pingIdCounter_{0}; // guarded by outstandingMutex_
 
   [[nodiscard]] uint16_t loadActivePortSet() const {
     return activePortSet_ ? activePortSet_->load(std::memory_order_relaxed) : 0;

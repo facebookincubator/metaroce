@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <folly/Synchronized.h>
 #include <folly/io/Cursor.h>
 #include <folly/io/async/AsyncUDPSocket.h>
 #include <folly/io/async/EventBase.h>
@@ -31,9 +32,9 @@
 #include <libsoftmetaroce/codec/Packet.h>
 #include <libsoftmetaroce/modifier/Modifier.h>
 #include <libsoftmetaroce/test/MockUDPSocket.h>
-#include <atomic>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <utility>
 
 namespace libsoftmetaroce {
@@ -54,15 +55,17 @@ class AckingPeer {
   // The test sets these after the first QP creates the receive loop.
   // ACKs delivered before then are discarded.
   void ackTo(Receiver& receiver, SocketReceiveLoop& receiveLoop) {
-    receiveLoop_.store(&receiveLoop, std::memory_order_release);
-    receiver_.store(&receiver, std::memory_order_release);
+    auto state = state_.lock();
+    state->receiver = &receiver;
+    state->receiveLoop = &receiveLoop;
   }
 
   // Stop answering writes, so later work cannot complete. An ack already queued
   // still runs, since a receive loop drains its event base before stopping it.
   void stopAcking() {
-    receiver_.store(nullptr, std::memory_order_release);
-    receiveLoop_.store(nullptr, std::memory_order_release);
+    auto state = state_.lock();
+    state->receiver = nullptr;
+    state->receiveLoop = nullptr;
   }
 
   // A socket maker for MetaRoceVerbs, whose sockets ack what they are asked to
@@ -93,17 +96,28 @@ class AckingPeer {
   }
 
   [[nodiscard]] int getAckCount() const {
-    return acks_.load(std::memory_order_relaxed);
+    return state_.lock()->acks;
   }
 
  private:
+  struct State {
+    Receiver* receiver{nullptr};
+    SocketReceiveLoop* receiveLoop{nullptr};
+    int acks{0};
+  };
+
   // Ack the datagram in `buf`, whose headers sit at the front of it as they
   // would at the front of a receiver's own read.
   void ackDatagram(
       const folly::SocketAddress& source,
       const folly::IOBuf& buf) {
-    Receiver* receiver = receiver_.load(std::memory_order_acquire);
-    SocketReceiveLoop* loop = receiveLoop_.load(std::memory_order_acquire);
+    Receiver* receiver = nullptr;
+    SocketReceiveLoop* loop = nullptr;
+    {
+      auto state = state_.lock();
+      receiver = state->receiver;
+      loop = state->receiveLoop;
+    }
     if (receiver == nullptr || loop == nullptr) {
       return;
     }
@@ -134,7 +148,7 @@ class AckingPeer {
 
     auto ingressPacket = std::make_unique<IngressPacket>(
         IngressPacket{std::move(ackPacket), source, kEcnECT0});
-    acks_.fetch_add(1, std::memory_order_relaxed);
+    ++state_.lock()->acks;
     // Onto the reader thread rather than inline: the ack reaches transmit state
     // the calling sender thread is in the middle of writing.
     loop->readerEventBaseForTest().runInEventBaseThread(
@@ -144,9 +158,7 @@ class AckingPeer {
         });
   }
 
-  std::atomic<Receiver*> receiver_{nullptr};
-  std::atomic<SocketReceiveLoop*> receiveLoop_{nullptr};
-  std::atomic<int> acks_{0};
+  folly::Synchronized<State, std::mutex> state_;
 };
 
 } // namespace libsoftmetaroce
