@@ -230,7 +230,9 @@ std::unique_ptr<DataPacket> buildTestWritePacket(
     // Defaults to a single-packet message; pass a larger total to describe one
     // packet of several.
     std::optional<int> messageLength = std::nullopt,
-    std::optional<uint16_t> una = std::nullopt) {
+    std::optional<uint16_t> una = std::nullopt,
+    // The receive a write with immediate consumes; a plain write takes none.
+    uint16_t csn = 0) {
   BaseHeader::Opcode opCode(opType);
   const BaseHeader baseHeader = BaseHeader::BaseHeaderBuilder()
                                     .setSrcQp(srcQp)
@@ -251,6 +253,7 @@ std::unique_ptr<DataPacket> buildTestWritePacket(
                                     .setUna(una.value_or(fsn))
                                     .setPosn(posn)
                                     .setMsn(msn)
+                                    .setCsn(csn)
                                     .setTimestamp(nowNs)
                                     .setAckRequest(true)
                                     .build();
@@ -601,6 +604,33 @@ class ReceiverTest : public ::testing::Test {
     auto rwqe = std::make_unique<ReceiveWqe>(
         workReqId, oneSge(buffer, bufferSize, lkey), qp->getMtu());
     postToTag(*tag, std::move(rwqe), qp->getMtu());
+  }
+
+  // Delivers packet `posn` of a plain write filling `region`, one 4 KiB packet
+  // of `fill` bytes per posn, on consecutive fsns.
+  void simulatePlainWritePacket(
+      std::vector<char>& region,
+      uint32_t rkey,
+      uint16_t posn,
+      char fill) {
+    constexpr uint32_t kPacketLength = 4096;
+    std::vector<char> payload(kPacketLength, fill);
+    mockReceiver_->simulateReceivePacket(
+        buildTestWritePacket(
+            srcQp,
+            dstQp,
+            flowId,
+            static_cast<uint16_t>(fsn + posn),
+            msn,
+            reinterpret_cast<uint64_t>(region.data()),
+            rkey,
+            payload.data(),
+            kPacketLength,
+            BaseHeader::Opcode::OperationType::WRITE,
+            posn,
+            /*maybeImmData=*/std::nullopt,
+            static_cast<int>(region.size())),
+        kEcnECT0);
   }
 
   static AckStatus replyStatus(const std::unique_ptr<folly::IOBuf>& buf) {
@@ -2740,6 +2770,225 @@ TEST_F(ReceiverTest, WriteImmLaterPacketDoesNotRedirectDestination) {
       << "the later packet's RETH address must receive no payload";
   EXPECT_EQ(cq->getNumCompletedWqes(), 1)
       << "the WRITE w/imm should complete the posted receive WQE";
+}
+
+/*
+ * Deregistering the region a write with immediate was validated against stops
+ * the message where it stands. The packet arriving after ibv_dereg_mr returns
+ * places no byte, the responder NAKs it as it does a write to an rkey it never
+ * registered, and the receive the write consumed completes in error. Only the
+ * write's tag enters error: a send to another tag of the queue pair is still
+ * placed.
+ */
+TEST_F(ReceiverTest, AWriteImmStopsPlacingOnceItsRegionIsDeregistered) {
+  constexpr uint8_t kOtherTag = kMetaRoceInitialTag + 1;
+  {
+    auto lockedMap = qpNumToQp_.rlock();
+    auto* qp = lockedMap->at(dstQp).get();
+    // A tag joins in RESET and is brought up afterward.
+    qp->addTag(kOtherTag, cq.get(), &secondTagIbvQpStorage);
+    ASSERT_TRUE(qp->getTag(kOtherTag)->setReceiveSequenceNumbers(
+        {.nextMsn = kFixtureCdmsn + 1, .nextCsn = kFixtureRxCsn}))
+        << "precondition: the other tag is numbered like the first, so a send "
+           "to it lands in order";
+    secondTagIbvQpStorage.state = IBV_QPS_RTS;
+  }
+  constexpr uint32_t kMtu = 4096;
+  constexpr uint32_t kMessageLength = 2 * kMtu;
+  constexpr uint32_t kImmData = 0x5eed;
+  std::vector<char> region(kMessageLength, 0);
+  auto* regionMr = mrs.reg_mr(
+      nullptr,
+      region.data(),
+      region.size(),
+      IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE);
+  ASSERT_NE(regionMr, nullptr);
+  const uint32_t rkey = regionMr->rkey;
+  // The write consumes a posted receive but places its payload where its rkey
+  // points, so the receive needs no buffer.
+  constexpr uint64_t kWriteReceiveId = 61;
+  postReceiveWqe(/*buffer=*/nullptr, /*bufferSize=*/0, kWriteReceiveId);
+
+  std::vector<char> firstPayload(kMtu, 'A');
+  mockReceiver_->simulateReceivePacket(
+      buildTestWritePacket(
+          srcQp,
+          dstQp,
+          flowId,
+          fsn,
+          msn,
+          reinterpret_cast<uint64_t>(region.data()),
+          rkey,
+          firstPayload.data(),
+          kMtu,
+          BaseHeader::Opcode::OperationType::WRITE_IMM,
+          /*posn=*/0,
+          /*maybeImmData=*/std::nullopt,
+          kMessageLength,
+          /*una=*/std::nullopt,
+          kFixtureRxCsn),
+      kEcnECT0);
+  ASSERT_TRUE(
+      std::equal(firstPayload.begin(), firstPayload.end(), region.begin()))
+      << "precondition: the first packet lands while its region is registered";
+
+  ASSERT_TRUE(mrs.dereg_mr(*regionMr))
+      << "precondition: the region is registered, so the client can "
+         "deregister it";
+
+  std::vector<char> secondPayload(kMtu, 'B');
+  expectReplyStatus(
+      AckStatus::NAK_ADDRESS_INVALID_ACCESS_ERROR,
+      "a packet for a deregistered destination is refused as an invalid rkey "
+      "is");
+  mockReceiver_->simulateReceivePacket(
+      buildTestWritePacket(
+          srcQp,
+          dstQp,
+          flowId,
+          static_cast<uint16_t>(fsn + 1),
+          msn,
+          reinterpret_cast<uint64_t>(region.data()),
+          rkey,
+          secondPayload.data(),
+          kMtu,
+          BaseHeader::Opcode::OperationType::WRITE_IMM_P,
+          /*posn=*/1,
+          kImmData,
+          kMessageLength,
+          /*una=*/std::nullopt,
+          kFixtureRxCsn),
+      kEcnECT0);
+
+  EXPECT_TRUE(
+      std::all_of(
+          region.begin() + kMtu, region.end(), [](char c) { return c == 0; }))
+      << "no byte of the message may land in the region once ibv_dereg_mr "
+         "has returned";
+  EXPECT_EQ(ibvQpStorage.state, IBV_QPS_ERR)
+      << "the write's tag must enter error, as it does for a write to an "
+         "rkey that was never registered";
+  ASSERT_EQ(cq->getNumCompletedWqes(), 1)
+      << "the receive the write consumed must complete, or its client waits "
+         "for it forever";
+  const auto cqe = folly::coro::blockingWait(cq->pollCq());
+  EXPECT_EQ(cqe.workReqId, kWriteReceiveId)
+      << "the completion must report the receive the write consumed";
+  EXPECT_EQ(cqe.status, kLocalProtErr)
+      << "the receive must complete in error: the write it reports never "
+         "fully landed";
+
+  EXPECT_NE(secondTagIbvQpStorage.state, IBV_QPS_ERR)
+      << "a region deregistered under one tag's message must leave the queue "
+         "pair's other tags running";
+  constexpr uint32_t kSendSize = 64;
+  char otherTagBuffer[kSendSize] = {};
+  constexpr uint64_t kOtherTagReceiveId = 62;
+  postReceiveWqe(otherTagBuffer, kSendSize, kOtherTagReceiveId, kOtherTag);
+  char sendPayload[kSendSize];
+  std::memset(sendPayload, 'T', kSendSize);
+  mockReceiver_->simulateReceivePacket(
+      buildTestDataPacket(
+          srcQp,
+          dstQp,
+          flowId,
+          static_cast<uint16_t>(fsn + 2),
+          msn,
+          kOtherTag,
+          /*posn=*/0,
+          sendPayload,
+          kSendSize),
+      kEcnECT0);
+  ASSERT_EQ(cq->getNumCompletedWqes(), 1)
+      << "the other tag must still complete the send it receives";
+  const auto otherCqe = folly::coro::blockingWait(cq->pollCq());
+  EXPECT_EQ(otherCqe.workReqId, kOtherTagReceiveId)
+      << "the completion must report the receive posted on the other tag";
+  EXPECT_EQ(otherCqe.status, kSuccess)
+      << "the other tag's send must complete as it would with no failure "
+         "beside it";
+  EXPECT_EQ(std::memcmp(otherTagBuffer, sendPayload, kSendSize), 0)
+      << "the other tag's send must be placed in its receive";
+}
+
+/*
+ * A plain write consumes no receive. Once ibv_dereg_mr returns, its next
+ * packet places no byte, the responder NAKs it as it does a write to an rkey it
+ * never registered, and no completion is reported.
+ */
+TEST_F(ReceiverTest, APlainWriteStopsPlacingOnceItsRegionIsDeregistered) {
+  std::vector<char> region(2 * 4096, 0);
+  auto* regionMr = mrs.reg_mr(
+      nullptr,
+      region.data(),
+      region.size(),
+      IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE);
+  ASSERT_NE(regionMr, nullptr);
+  const uint32_t rkey = regionMr->rkey;
+
+  simulatePlainWritePacket(region, rkey, /*posn=*/0, 'A');
+  ASSERT_EQ(region.front(), 'A')
+      << "precondition: the first packet lands while its region is registered";
+  ASSERT_TRUE(mrs.dereg_mr(*regionMr))
+      << "precondition: the region is registered, so the client can "
+         "deregister it";
+
+  expectReplyStatus(
+      AckStatus::NAK_ADDRESS_INVALID_ACCESS_ERROR,
+      "a packet for a deregistered destination is refused as an invalid rkey "
+      "is");
+  simulatePlainWritePacket(region, rkey, /*posn=*/1, 'B');
+
+  EXPECT_TRUE(
+      std::all_of(
+          region.begin() + 4096, region.end(), [](char c) { return c == 0; }))
+      << "no byte of the message may land in the region once ibv_dereg_mr "
+         "has returned";
+  EXPECT_EQ(ibvQpStorage.state, IBV_QPS_ERR)
+      << "the write's tag must enter error, as it does for a write to an "
+         "rkey that was never registered";
+  EXPECT_EQ(cq->getNumCompletedWqes(), 0)
+      << "a plain write consumes no receive, so its failure has no "
+         "completion to report";
+}
+
+/*
+ * Registering the same memory again issues a new key. The new registration
+ * must not admit a message bound under the old key.
+ */
+TEST_F(
+    ReceiverTest,
+    AWriteBoundToADeregisteredKeyStaysRefusedAfterReregistration) {
+  std::vector<char> region(2 * 4096, 0);
+  constexpr int kAccess = IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE;
+  auto* regionMr = mrs.reg_mr(nullptr, region.data(), region.size(), kAccess);
+  ASSERT_NE(regionMr, nullptr);
+  const uint32_t oldRkey = regionMr->rkey;
+
+  simulatePlainWritePacket(region, oldRkey, /*posn=*/0, 'A');
+  ASSERT_EQ(region.front(), 'A')
+      << "precondition: the first packet lands while its region is registered";
+  ASSERT_TRUE(mrs.dereg_mr(*regionMr))
+      << "precondition: the region is registered, so the client can "
+         "deregister it";
+  auto* reregisteredMr =
+      mrs.reg_mr(nullptr, region.data(), region.size(), kAccess);
+  ASSERT_NE(reregisteredMr, nullptr);
+  ASSERT_NE(reregisteredMr->rkey, oldRkey)
+      << "precondition: the new registration has a key of its own, or this "
+         "case cannot tell the two registrations apart";
+
+  expectReplyStatus(
+      AckStatus::NAK_ADDRESS_INVALID_ACCESS_ERROR,
+      "the message's rkey identifies no registered region, whatever now "
+      "covers its memory");
+  simulatePlainWritePacket(region, oldRkey, /*posn=*/1, 'B');
+
+  EXPECT_TRUE(
+      std::all_of(
+          region.begin() + 4096, region.end(), [](char c) { return c == 0; }))
+      << "a write admitted under the old key must not place bytes through the "
+         "new registration";
 }
 
 /*

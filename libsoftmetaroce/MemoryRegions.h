@@ -17,6 +17,7 @@
 #pragma once
 
 #include <folly/CppAttributes.h>
+#include <folly/Function.h>
 #include <folly/Synchronized.h>
 #include <infiniband/verbs.h>
 #include <libsoftmetaroce/Constants.h>
@@ -125,6 +126,12 @@ class MemoryRegions {
   // addr added to the region's base; otherwise addr itself.
   [[nodiscard]] void* FOLLY_NULLABLE
   localAddressOf(const struct ibv_pd* pd, uint64_t addr, uint32_t key) const;
+
+  // Runs `use` under the registry read lock if `key` is registered, and returns
+  // whether it ran. `use` must take no lock; dereg_mr waits for it to finish.
+  [[nodiscard]] bool tryUseWhileRegistered(
+      uint32_t key,
+      folly::FunctionRef<void()> use) const;
 
  protected:
   [[nodiscard]] std::optional<uint64_t> addressForRemote(

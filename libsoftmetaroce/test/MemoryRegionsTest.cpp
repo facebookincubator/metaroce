@@ -14,13 +14,16 @@
  * limitations under the License.
  */
 
+#include <folly/synchronization/Baton.h>
 #include <gtest/gtest.h>
 #include <infiniband/verbs.h>
 #include <libsoftmetaroce/MemoryRegions.h>
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <limits>
+#include <thread>
 
 namespace libsoftmetaroce {
 namespace {
@@ -233,6 +236,45 @@ TEST_F(MemoryRegionsTest, EverySgeIsCheckedUnderItsOwnKey) {
   EXPECT_FALSE(
       regions_.isValidLocal(nullptr, sges, 193, IBV_ACCESS_LOCAL_WRITE))
       << "a length past the last sge has bytes no region was checked for";
+}
+
+/*
+ * A placement into a region runs as a use of its key, so dereg_mr must wait
+ * for one already running: returning beside it would leave the placement
+ * writing memory the client was just told it may reuse.
+ */
+TEST_F(MemoryRegionsTest, DeregMrWaitsForAUseRunningUnderItsKey) {
+  struct ibv_mr* mr = registerBuffer(IBV_ACCESS_LOCAL_WRITE);
+  ASSERT_NE(mr, nullptr);
+  const uint32_t key = mr->lkey;
+  folly::Baton<> useEntered;
+  folly::Baton<> useMayFinish;
+  folly::Baton<> deregReturned;
+  std::thread user([this, key, &useEntered, &useMayFinish] {
+    EXPECT_TRUE(regions_.tryUseWhileRegistered(
+        key,
+        [&useEntered, &useMayFinish] {
+          useEntered.post();
+          useMayFinish.wait();
+        }))
+        << "a use under a registered key must run";
+  });
+  useEntered.wait();
+  std::thread remover([this, mr, &deregReturned] {
+    EXPECT_TRUE(regions_.dereg_mr(*mr))
+        << "the region is registered, so dereg_mr must remove it once the use "
+           "ends";
+    deregReturned.post();
+  });
+
+  EXPECT_FALSE(deregReturned.try_wait_for(std::chrono::milliseconds(50)))
+      << "dereg_mr must not return while a use of the region is still running";
+  useMayFinish.post();
+  // A baton takes one wait, spent above; the join is what waits for dereg_mr.
+  remover.join();
+  user.join();
+  EXPECT_FALSE(regions_.tryUseWhileRegistered(key, [] {}))
+      << "no use may run under a key once dereg_mr has removed its region";
 }
 
 } // namespace

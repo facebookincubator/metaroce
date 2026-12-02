@@ -528,7 +528,8 @@ void Tag::createVirtualRWqeIfNeeded(
             // NOLINTNEXTLINE(performance-no-int-to-ptr)
             reinterpret_cast<char*>(*address),
             rwData.getMessageLength(),
-            mtu));
+            mtu,
+            rwData.getKey()));
   }
 }
 
@@ -801,7 +802,7 @@ void Tag::assignInitiatorMsnToReceiveWqeIfNeeded(
     return;
   }
   wqeIt->second->updateDestinationAddress(
-      *address, rwData.getMessageLength(), mtu);
+      *address, rwData.getMessageLength(), mtu, rwData.getKey());
   initiatorMsnToResponderWqes_.emplace(msn, std::move(wqeIt->second));
   lockedReceives->receivesByCsn.erase(wqeIt);
 }

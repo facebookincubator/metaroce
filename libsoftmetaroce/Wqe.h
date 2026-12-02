@@ -497,6 +497,12 @@ struct Wqe {
     return false;
   }
 
+  // The rkey that authorized an incoming RDMA WRITE to place into this
+  // buffer. Empty for a buffer that no remote write targets.
+  [[nodiscard]] virtual std::optional<uint32_t> remoteWriteRkey() const {
+    return std::nullopt;
+  }
+
   [[nodiscard]] bool hasFenceFlag() const {
     return hasFenceFlag_;
   }
@@ -863,8 +869,11 @@ struct ReceiveWqe : public Wqe {
   // takes precedence.  While a VirtualReceiveWqe is created from the packet's
   // addresses on creation, a non-virtual ReceiveWqe may need to overwrite the
   // address (and size) with what came in the packet.
-  void
-  updateDestinationAddress(uint64_t rdma_address, uint32_t size, uint16_t mtu) {
+  void updateDestinationAddress(
+      uint64_t rdma_address,
+      uint32_t size,
+      uint16_t mtu,
+      uint32_t rkey) {
     // The packet field is a uint64_t; we store a pointer as a void *.
     // NOLINTNEXTLINE(performance-no-int-to-ptr)
     void* address = (void*)rdma_address;
@@ -877,6 +886,11 @@ struct ReceiveWqe : public Wqe {
       // validated the target.
       lkey_ = 0;
     }
+    destinationRkey_ = rkey;
+  }
+
+  [[nodiscard]] std::optional<uint32_t> remoteWriteRkey() const override {
+    return destinationRkey_;
   }
 
   // The completion reports the length of the read, not the posted size.
@@ -886,6 +900,7 @@ struct ReceiveWqe : public Wqe {
 
  private:
   uint32_t lkey_{0};
+  std::optional<uint32_t> destinationRkey_;
   enum ibv_wc_opcode completionOpcode_ { IBV_WC_RECV };
 };
 
@@ -894,7 +909,8 @@ struct VirtualReceiveWqe : public Wqe {
       uint16_t msn,
       void* address,
       uint32_t size,
-      uint16_t mtu)
+      uint16_t mtu,
+      uint32_t rkey)
       : Wqe(WorkType::kVirtualReceive,
             std::nullopt, /*workReqId*/
             msn,
@@ -902,13 +918,21 @@ struct VirtualReceiveWqe : public Wqe {
             size,
             mtu,
             true, /* isVirtual */
-            std::nullopt /*immediateData*/) {}
+            std::nullopt /*immediateData*/),
+        rkey_(rkey) {}
 
   ~VirtualReceiveWqe() override = default;
 
   virtual enum ibv_wc_opcode ibvCompletionOpcode() const override {
     LOG(FATAL) << "a virtual receive wqe has no completions";
   }
+
+  [[nodiscard]] std::optional<uint32_t> remoteWriteRkey() const override {
+    return rkey_;
+  }
+
+ private:
+  uint32_t rkey_;
 };
 
 struct ReadWriteWqe : public Wqe {

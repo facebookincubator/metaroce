@@ -226,6 +226,29 @@ static bool isResponseTo(
   return false;
 }
 
+// Places `payload` at `posn` of the work request's buffer. A buffer that an
+// RDMA WRITE targets is written under the registry lock, and only while the
+// write's rkey is still registered, so ibv_dereg_mr waits for a placement in
+// progress and none starts once it returns. Returns false, having placed no
+// byte, where that rkey has been deregistered.
+static bool placeUnlessWriteRkeyDeregistered(
+    const MemoryRegions& memoryRegions,
+    Wqe& wqe,
+    uint32_t posn,
+    uint16_t mtu,
+    folly::ByteRange payload) {
+  const auto place = [&wqe, posn, mtu, payload] {
+    wqe.deliverPosn(posn, mtu, payload);
+  };
+  const std::optional<uint32_t> rkey = wqe.remoteWriteRkey();
+  // A zero-length write reaches no region, and its rkey was never checked.
+  if (!rkey.has_value() || payload.empty()) {
+    place();
+    return true;
+  }
+  return memoryRegions.tryUseWhileRegistered(*rkey, place);
+}
+
 std::optional<AckHeader> RxFlow::processNewDataPacket(
     const DataPacket& packet) {
   // Precondition: this fsn is new, may be in order or out of order, but
@@ -420,7 +443,24 @@ std::optional<AckHeader> RxFlow::processNewDataPacket(
            "the last posn's alignment padding";
     const folly::ByteRange unpaddedPayload =
         payload.subpiece(0, expectedPayloadSize);
-    wqe->deliverPosn(posn, qp_.getMtu(), unpaddedPayload);
+    if (!placeUnlessWriteRkeyDeregistered(
+            qp_.getMemoryRegions(),
+            *wqe,
+            posn,
+            qp_.getMtu(),
+            unpaddedPayload)) {
+      LOG_FIRST_N(WARNING, 10)
+          << "qp " << qp_.getLocalQpNum() << " tag "
+          << static_cast<uint32_t>(dataHeader.getTag()) << " msn " << msn
+          << " posn " << posn
+          << ": the region this write targets has been deregistered";
+      // Refused as a write whose rkey is invalid when the message binds.
+      if (!wqe->isVirtual()) {
+        wqe->setCompletionStatusOverride(kLocalProtErr);
+      }
+      failTag = true;
+      return nakTagFailure(RequestValidationError::kAddressError);
+    }
   }
 
   rxState_.maxRcvdFsn =

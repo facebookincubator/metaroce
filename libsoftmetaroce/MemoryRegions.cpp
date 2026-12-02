@@ -164,6 +164,18 @@ void* FOLLY_NULLABLE MemoryRegions::localAddressOf(
   return reinterpret_cast<void*>(resolved);
 }
 
+bool MemoryRegions::tryUseWhileRegistered(
+    uint32_t key,
+    folly::FunctionRef<void()> use) const {
+  const auto lockedRegions = memoryRegions_.rlock();
+  // No two registrations share a key.
+  if (!lockedRegions->contains(key)) {
+    return false;
+  }
+  use();
+  return true;
+}
+
 std::optional<uint64_t> MemoryRegions::checkedAddress(
     const struct ibv_pd* pd,
     uint64_t addr,

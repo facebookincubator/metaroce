@@ -1367,8 +1367,8 @@ TEST_F(TagTest, AssignInitiatorMsnToReceiveWqe) {
 TEST_F(TagTest, UnsupportedWqeType) {
   // Create a VirtualReceiveWqe (which should not be processed through
   // processTransmitWqe)
-  auto virtualWqe =
-      std::make_unique<VirtualReceiveWqe>(1, buffer_->data(), 1000, kMtu);
+  auto virtualWqe = std::make_unique<VirtualReceiveWqe>(
+      1, buffer_->data(), 1000, kMtu, /*rkey=*/0);
 
   EXPECT_THROW(
       postToTag(*tag_, std::move(virtualWqe), kMtu), std::runtime_error);

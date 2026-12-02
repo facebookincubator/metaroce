@@ -1617,7 +1617,10 @@ TEST_F(WqeTest, AnMtuUpdateAfterAnArrivalStopsTheProcess) {
 
   EXPECT_DEATH(
       wqe.updateDestinationAddress(
-          reinterpret_cast<uint64_t>(payload.data()), grownPackets * mtu, mtu),
+          reinterpret_cast<uint64_t>(payload.data()),
+          grownPackets * mtu,
+          mtu,
+          /*rkey=*/0),
       "arrivals this work request already took")
       << "the mtu is set while a receive is posted and before it is bound to "
          "a message, so an arrival before it means the caller has the order "
