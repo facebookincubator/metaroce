@@ -39,166 +39,166 @@ SendChannelPool::SendChannelPool(
     : socketMaker_{std::move(socketMaker)}, parallelSend_{parallelSend} {}
 
 SendChannelPool::~SendChannelPool() {
-  // Socket creation populates both per-CoS entries or throws.
-  const uint16_t socketCount = socketAssignment_.lock()->socketCount;
-  for (uint16_t socketId = 0; socketId < socketCount; ++socketId) {
-    // Installed only by createSocketWithLocalAddr, from a throwing factory.
-    CHECK_NOTNULL(sockets_[socketId].data.get())->close();
-    CHECK_NOTNULL(sockets_[socketId].ack.get())->close();
+  // Channel creation populates both per-CoS entries or throws.
+  const uint16_t channelCount = channelAssignment_.lock()->channelCount;
+  for (uint16_t channelId = 0; channelId < channelCount; ++channelId) {
+    // Installed only by createChannelWithLocalAddr, from a throwing factory.
+    CHECK_NOTNULL(channels_[channelId].data.get())->close();
+    CHECK_NOTNULL(channels_[channelId].ack.get())->close();
   }
 }
 
-uint16_t SendChannelPool::getSocketIdFromAddress(
+uint16_t SendChannelPool::getChannelIdFromAddress(
     const folly::IPAddress& localAddr,
     const ibv_gid_entry& entry) {
-  // Socket creation/selection can run concurrently (verbs-thread setup vs
+  // Channel creation/selection can run concurrently (verbs-thread setup vs
   // retx-timer repath), so serialize the whole check-then-create/select.
-  auto assignment = socketAssignment_.lock();
-  if (hasRoomForSocket(assignment)) {
-    return createSocketWithLocalAddr(assignment, localAddr, entry);
+  auto assignment = channelAssignment_.lock();
+  if (hasRoomForChannel(assignment)) {
+    return createChannelWithLocalAddr(assignment, localAddr, entry);
   }
-  return getLeastUsedSocketId(assignment, localAddr);
+  return getLeastUsedChannelId(assignment, localAddr);
 }
 
-void SendChannelPool::setSocketLimit(size_t limit) {
-  auto assignment = socketAssignment_.lock();
-  assignment->maxSockets =
-      std::clamp<size_t>(limit, 1, static_cast<size_t>(kMaxNumSockets));
+void SendChannelPool::setMaxChannels(size_t maxChannels) {
+  auto assignment = channelAssignment_.lock();
+  assignment->maxChannels =
+      std::clamp<size_t>(maxChannels, 1, static_cast<size_t>(kMaxChannels));
 }
 
-bool SendChannelPool::hasRoomForSocket(
-    const LockedSocketAssignment& assignment) const {
-  return assignment->socketCount <
-      std::min<size_t>(assignment->maxSockets, kMaxNumSockets);
+bool SendChannelPool::hasRoomForChannel(
+    const LockedChannelAssignment& assignment) const {
+  return assignment->channelCount <
+      std::min<size_t>(assignment->maxChannels, kMaxChannels);
 }
 
-folly::IPAddress SendChannelPool::getAddressFromSocketId(
-    const uint16_t socketId) {
-  const auto assignment = socketAssignment_.lock();
-  return getAddressFromSocketIdLocked(assignment, socketId);
+folly::IPAddress SendChannelPool::getAddressFromChannelId(
+    const uint16_t channelId) {
+  const auto assignment = channelAssignment_.lock();
+  return getAddressFromChannelIdLocked(assignment, channelId);
 }
 
-uint16_t SendChannelPool::getAlternateSocket(const uint16_t socketId) {
-  return getAlternateSocketImpl(socketId, EgressPacket::Kind::Data);
+uint16_t SendChannelPool::getAlternateChannel(const uint16_t channelId) {
+  return getAlternateChannelImpl(channelId, EgressPacket::Kind::Data);
 }
 
-uint16_t SendChannelPool::getAlternateAckSocket(const uint16_t socketId) {
-  return getAlternateSocketImpl(socketId, EgressPacket::Kind::Ack);
+uint16_t SendChannelPool::getAlternateAckChannel(const uint16_t channelId) {
+  return getAlternateChannelImpl(channelId, EgressPacket::Kind::Ack);
 }
 
-uint16_t SendChannelPool::getAlternateSocketImpl(
-    const uint16_t socketId,
+uint16_t SendChannelPool::getAlternateChannelImpl(
+    const uint16_t channelId,
     EgressPacket::Kind kind) {
-  auto assignment = socketAssignment_.lock();
-  CHECK_LT(socketId, assignment->socketCount) << "socket id out of range";
-  // Socket creation populates both per-CoS entries or throws.
-  auto& socket = *CHECK_NOTNULL(socketForKind(sockets_[socketId], kind));
+  auto assignment = channelAssignment_.lock();
+  CHECK_LT(channelId, assignment->channelCount) << "channel id out of range";
+  // Channel creation populates both per-CoS entries or throws.
+  auto& channel = *CHECK_NOTNULL(channelForKind(channels_[channelId], kind));
   // A raw transport has no UDP source port to vary.
-  if (socket.getSocket() == nullptr) {
-    return socketId;
+  if (channel.getSocket() == nullptr) {
+    return channelId;
   }
   const folly::IPAddress& localAddr =
-      getAddressFromSocketIdLocked(assignment, socketId);
-  const auto it = assignment->localAddrToSocketIds.find(localAddr);
-  CHECK(it != assignment->localAddrToSocketIds.end())
-      << "socket has no registered address";
+      getAddressFromChannelIdLocked(assignment, channelId);
+  const auto it = assignment->localAddrToChannelIds.find(localAddr);
+  CHECK(it != assignment->localAddrToChannelIds.end())
+      << "channel has no registered address";
   const auto& ids = it->second;
-  auto next = ids.find(socketId);
-  CHECK(next != ids.end()) << "socket id not registered under its address";
+  auto next = ids.find(channelId);
+  CHECK(next != ids.end()) << "channel id not registered under its address";
   if (++next == ids.end()) {
     next = ids.begin();
   }
-  if (*next != socketId) {
+  if (*next != channelId) {
     return *next;
   }
-  if (!hasRoomForSocket(assignment)) {
-    return socketId;
+  if (!hasRoomForChannel(assignment)) {
+    return channelId;
   }
-  return createSocketWithLocalAddr(assignment, localAddr, ibv_gid_entry{});
+  return createChannelWithLocalAddr(assignment, localAddr, ibv_gid_entry{});
 }
 
-const folly::IPAddress& SendChannelPool::getAddressFromSocketIdLocked(
-    const LockedSocketAssignment& assignment,
-    const uint16_t socketId) {
-  for (const auto& [addr, socketIds] : assignment->localAddrToSocketIds) {
-    if (socketIds.find(socketId) != socketIds.end()) {
+const folly::IPAddress& SendChannelPool::getAddressFromChannelIdLocked(
+    const LockedChannelAssignment& assignment,
+    const uint16_t channelId) {
+  for (const auto& [addr, channelIds] : assignment->localAddrToChannelIds) {
+    if (channelIds.find(channelId) != channelIds.end()) {
       return addr;
     }
   }
-  LOG(FATAL) << "getAddressFromSocketId: no address found for socket ID "
-             << socketId;
+  LOG(FATAL) << "getAddressFromChannelId: no address found for channel ID "
+             << channelId;
 }
 
-uint16_t SendChannelPool::getLeastUsedSocketId(
-    LockedSocketAssignment& assignment,
+uint16_t SendChannelPool::getLeastUsedChannelId(
+    LockedChannelAssignment& assignment,
     const folly::IPAddress& localAddr) {
-  auto it = assignment->localAddrToSocketIds.find(localAddr);
-  if (it == assignment->localAddrToSocketIds.end()) {
+  auto it = assignment->localAddrToChannelIds.find(localAddr);
+  if (it == assignment->localAddrToChannelIds.end()) {
     throw std::length_error(
         "No sockets available for address " + localAddr.str() +
         " and no more sockets can be created.");
   }
-  // Iterate over the set of socket ids for the given address and find the
+  // Iterate over the set of channel ids for the given address and find the
   // one with the lowest frequency
-  uint16_t leastUsedSocketId = *it->second.begin();
-  for (auto socketId : it->second) {
-    if (assignment->flowsPerSocket[socketId] <
-        assignment->flowsPerSocket[leastUsedSocketId]) {
-      leastUsedSocketId = socketId;
+  uint16_t leastUsedChannelId = *it->second.begin();
+  for (auto channelId : it->second) {
+    if (assignment->flowsPerChannel[channelId] <
+        assignment->flowsPerChannel[leastUsedChannelId]) {
+      leastUsedChannelId = channelId;
     }
   }
-  // Increment the frequency of the least used socket id
-  assignment->flowsPerSocket[leastUsedSocketId]++;
-  return leastUsedSocketId;
+  // Increment the frequency of the least used channel id
+  assignment->flowsPerChannel[leastUsedChannelId]++;
+  return leastUsedChannelId;
 }
 
-uint16_t SendChannelPool::createSocketWithLocalAddr(
-    LockedSocketAssignment& assignment,
+uint16_t SendChannelPool::createChannelWithLocalAddr(
+    LockedChannelAssignment& assignment,
     folly::IPAddress localAddr,
     const ibv_gid_entry& entry) {
-  // The caller checked hasRoomForSocket() under this lock; sockets_ is fixed
+  // The caller checked hasRoomForChannel() under this lock; channels_ is fixed
   // storage.
-  CHECK_LT(assignment->socketCount, kMaxNumSockets);
-  auto makeSocket = [&](uint8_t dscp, uint8_t esunCos) {
+  CHECK_LT(assignment->channelCount, kMaxChannels);
+  auto makeChannel = [&](uint8_t dscp, uint8_t esunCos) {
     auto owned = makeWireChannel(&evb_, entry, socketMaker_);
     // makeWireChannel throws instead of returning null.
-    auto& socket = *CHECK_NOTNULL(owned.get());
-    socket.sizeSndBufBeforeBind();
-    assignment->sourcePorts.bindNext(socket, localAddr);
-    socket.checkSndBuf();
+    auto& channel = *CHECK_NOTNULL(owned.get());
+    channel.sizeSndBufBeforeBind();
+    assignment->sourcePorts.bindNext(channel, localAddr);
+    channel.checkSndBuf();
     if (FLAGS_libsoftmetaroce_dont_fragment) {
-      socket.setDontFragment();
+      channel.setDontFragment();
     }
     // Place the DSCP code point in the upper 6 bits of the TOS byte and
-    // OR in ECT(0) in the lower 2 (ECN) bits to keep the socket
+    // OR in ECT(0) in the lower 2 (ECN) bits to keep the channel
     // ECN-capable. No-op for raw Ethernet, which has no IP TOS.
-    socket.setTosOrTrafficClass(static_cast<uint8_t>((dscp << 2) | kEcnECT0));
-    socket.setEsunCos(esunCos);
-    // Under parallel send, consumers sharing this socket serialize on its
+    channel.setTosOrTrafficClass(static_cast<uint8_t>((dscp << 2) | kEcnECT0));
+    channel.setEsunCos(esunCos);
+    // Under parallel send, consumers sharing this channel serialize on its
     // own write mutex.
     if (parallelSend_) {
-      socket.enableWriteMutex();
+      channel.enableWriteMutex();
     }
     return owned;
   };
 
-  PerCosSockets perCosSockets{
-      .data = makeSocket(
+  PerCosChannels perCosChannels{
+      .data = makeChannel(
           static_cast<uint8_t>(FLAGS_libsoftmetaroce_data_dscp),
           static_cast<uint8_t>(FLAGS_libsoftmetaroce_esun_data_cos)),
-      .ack = makeSocket(
+      .ack = makeChannel(
           static_cast<uint8_t>(FLAGS_libsoftmetaroce_ack_dscp),
           static_cast<uint8_t>(FLAGS_libsoftmetaroce_esun_ack_cos)),
   };
 
-  // Store the socket pair and track which address it's bound to. socketId is
+  // Store the channel pair and track which address it's bound to. channelId is
   // the new entry's index; entries are never removed.
-  uint16_t socketId = assignment->socketCount;
-  sockets_[socketId] = std::move(perCosSockets);
-  ++assignment->socketCount;
-  assignment->flowsPerSocket[socketId] = 1;
-  assignment->localAddrToSocketIds[localAddr].insert(socketId);
-  return socketId;
+  const uint16_t channelId = assignment->channelCount;
+  channels_[channelId] = std::move(perCosChannels);
+  ++assignment->channelCount;
+  assignment->flowsPerChannel[channelId] = 1;
+  assignment->localAddrToChannelIds[localAddr].insert(channelId);
+  return channelId;
 }
 
 } // namespace libsoftmetaroce

@@ -28,7 +28,7 @@ around `Tag`, `TagSet`, `TxFlow`, or QP teardown.
 | `Qp::pacer_` | `folly::Synchronized` with a plain mutex | the send clock (`nextSendTimeNs_`) and the configured rate | per-QP |
 | `Qp::pacingInputs_` | `folly::Synchronized` with a plain mutex | the verbs-installed limit the pacer's rate derives from | per-QP |
 | `SharedReceiveQueue::references_` | `folly::Synchronized` with a plain mutex | the queue pairs holding the queue and the async events it has yet to see acked, which a destroy waits on | per-SharedReceiveQueue |
-| `SendChannelPool::socketAssignment_` | `folly::Synchronized` with a plain mutex | the socket assignment: `flowsPerSocket`, `localAddrToSocketIds`, the source-port counter, socket count, and `maxSockets`, and every new entry in `sockets_` (creation and selection) | per-SendChannelPool |
+| `SendChannelPool::channelAssignment_` | `folly::Synchronized` with a plain mutex | the channel assignment: `flowsPerChannel`, `localAddrToChannelIds`, the source-port counter, channel count, and max limit, and every new entry in `channels_` (creation and selection) | per-SendChannelPool |
 | `QpArbiter::arbiterMutex_` | coroutine mutex (`co_scoped_lock`) | the ready set (`readyQpNums_`), the callback map, and the round-robin cursor -- and it is **held across the QP's build callback** | process-wide (one arbiter serves every QP) |
 
 ## The order
@@ -220,27 +220,28 @@ finds the request; the two cannot pass unnoticed.
 invokes the callback after releasing both `pendingReceives_` and the Tag
 semaphore.
 
-## The socket assignment lock (`socketAssignment_`) — a leaf
+## The channel assignment lock (`SendChannelPool::channelAssignment_`) — a leaf
 
-`SendChannelPool::socketAssignment_` guards the socket assignment (`flowsPerSocket`,
-`localAddrToSocketIds`, the source-port counter, the socket count, and
-`maxSockets`) and every new entry in `sockets_`, covering selection and creation
-during QP setup, ACK source-port repathing (`getAlternateAckSocket`), and sender
-visits (`getAlternateSocket` / `getSocketIdFromAddress`).
+`SendChannelPool::channelAssignment_` guards the channel assignment
+(`flowsPerChannel`, `localAddrToChannelIds`, the source-port counter, the
+channel count, and `maxChannels`) and every new entry in `channels_`, covering
+selection and creation during QP setup, ACK source-port repathing
+(`getAlternateAckChannel`), and sender visits (`getAlternateChannel` /
+`getChannelIdFromAddress`).
 
 It is a leaf beneath the arbiter and inline-ack locks: failover reaches it from
 the build callback, with `arbiterMutex_` and, in inline-ack mode, `txStateLock_`
 held. Its callers hold no `sndCur`, `freeSem_`, or `TagSet` lock, and no path
 acquires another libsoftmetaroce lock while holding it
-(`createSocketWithLocalAddr` only binds sockets), so it cannot form a cycle. To
-keep it a leaf: do not call `getSocketIdFromAddress` / `getAlternateSocket`
-while holding `sndCur`, `freeSem_`, or a `TagSet` lock, and do not take another
-libsoftmetaroce lock inside the socket-creation path.
+(`createChannelWithLocalAddr` only binds channels), so it cannot form a cycle.
+To keep it a leaf: do not call `getChannelIdFromAddress` /
+`getAlternateChannel` while holding `sndCur`, `freeSem_`, or a `TagSet` lock,
+and do not take another libsoftmetaroce lock inside the channel-creation path.
 
-`getSendSocket` reads fixed array entries without locking. Entries are
-initialized before their ids are returned and remain unchanged until
-destruction. Callers must synchronize publication of a socket id to another
-thread so the reader observes the initialized entry.
+`getChannel` reads fixed array entries without locking. Entries are initialized
+before their ids are returned and remain unchanged until destruction. Callers
+must synchronize publication of a channel id to another thread so the reader
+observes the initialized entry.
 
 ## Rules
 

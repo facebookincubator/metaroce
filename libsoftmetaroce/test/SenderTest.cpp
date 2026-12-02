@@ -2656,30 +2656,30 @@ TEST_F(SenderTest, SingleOwnerTxEnqueuedAckIsAppliedBySenderDrain) {
 TEST(SendChannelPoolTest, AllocatesPerCosPairsAndReusesAtCapacity) {
   SourcePortRecorder ports;
   SendChannelPool pool(ports.socketMaker(), /*parallelSend=*/false);
-  pool.setSocketLimit(2);
+  pool.setMaxChannels(2);
 
   const folly::IPAddress addrA("fc00::1");
   const folly::IPAddress addrB("fc00::2");
 
-  const uint16_t idA = pool.getSocketIdFromAddress(addrA);
-  const uint16_t idB = pool.getSocketIdFromAddress(addrB);
+  const uint16_t idA = pool.getChannelIdFromAddress(addrA);
+  const uint16_t idB = pool.getChannelIdFromAddress(addrB);
   EXPECT_NE(idA, idB)
       << "distinct allocations under capacity must receive distinct ids";
-  EXPECT_EQ(pool.getAddressFromSocketId(idA), addrA)
-      << "socket id must map back to the local address it was bound to";
-  EXPECT_EQ(pool.getAddressFromSocketId(idB), addrB)
-      << "socket id must map back to the local address it was bound to";
+  EXPECT_EQ(pool.getAddressFromChannelId(idA), addrA)
+      << "channel id must map back to the local address it was bound to";
+  EXPECT_EQ(pool.getAddressFromChannelId(idB), addrB)
+      << "channel id must map back to the local address it was bound to";
 
   EXPECT_NE(
-      pool.getSendSocket(idA, EgressPacket::Kind::Data),
-      pool.getSendSocket(idA, EgressPacket::Kind::Ack))
-      << "each id must own separate data and ACK wire channels";
+      pool.getChannel(idA, EgressPacket::Kind::Data),
+      pool.getChannel(idA, EgressPacket::Kind::Ack))
+      << "each channel id must own separate data and ACK wire channels";
 
-  EXPECT_EQ(pool.getSocketIdFromAddress(addrA), idA)
+  EXPECT_EQ(pool.getChannelIdFromAddress(addrA), idA)
       << "at capacity, a lookup for an existing address must reuse its "
          "channel";
   EXPECT_THROW(
-      pool.getSocketIdFromAddress(folly::IPAddress("fc00::3")),
+      pool.getChannelIdFromAddress(folly::IPAddress("fc00::3")),
       std::length_error)
       << "at capacity, an address with no bound channel must fail cleanly";
   EXPECT_EQ(ports.bound.size(), 4u)
@@ -2690,40 +2690,41 @@ TEST(SendChannelPoolTest, AllocatesPerCosPairsAndReusesAtCapacity) {
   }
 }
 
-TEST(SendChannelPoolTest, AlternateSocketCreatesThenRotates) {
+TEST(SendChannelPoolTest, AlternateChannelCreatesThenRotates) {
   SourcePortRecorder ports;
   SendChannelPool pool(ports.socketMaker(), /*parallelSend=*/false);
-  pool.setSocketLimit(2);
+  pool.setMaxChannels(2);
   const folly::IPAddress addr("fc00::1");
 
-  const uint16_t first = pool.getSocketIdFromAddress(addr);
-  const uint16_t second = pool.getAlternateAckSocket(first);
+  const uint16_t first = pool.getChannelIdFromAddress(addr);
+  const uint16_t second = pool.getAlternateAckChannel(first);
   ASSERT_NE(second, first)
       << "when capacity remains and one channel exists on the address, "
          "asking for an alternate must create a second channel";
-  EXPECT_EQ(pool.getAlternateSocket(second), first)
+  EXPECT_EQ(pool.getAlternateChannel(second), first)
       << "at capacity, asking for an alternate must rotate to the other "
          "channel on the same address";
-  EXPECT_EQ(pool.getAlternateAckSocket(first), second)
+  EXPECT_EQ(pool.getAlternateAckChannel(first), second)
       << "ACK alternate lookup must rotate across existing channels without "
          "creating past capacity";
-  EXPECT_THROW(pool.getSocketById(2), std::out_of_range)
-      << "an unallocated id must throw out_of_range";
+  EXPECT_THROW(pool.getSocketByIdForTest(2), std::out_of_range)
+      << "an unallocated channel id must throw out_of_range";
 }
 
-TEST(SendChannelPoolTest, SetSocketLimitCapsSubsequentAllocations) {
+TEST(SendChannelPoolTest, SetMaxChannelsCapsSubsequentAllocations) {
   SourcePortRecorder ports;
   SendChannelPool pool(ports.socketMaker());
-  pool.setSocketLimit(1);
+  pool.setMaxChannels(1);
 
   const folly::IPAddress addr("fc00::1");
-  const uint16_t id = pool.getSocketIdFromAddress(addr);
-  EXPECT_EQ(pool.getAlternateSocket(id), id)
-      << "with limit set to 1, alternate lookup must keep the single channel";
+  const uint16_t id = pool.getChannelIdFromAddress(addr);
+  EXPECT_EQ(pool.getAlternateChannel(id), id)
+      << "with maxChannels set to 1, alternate lookup must keep the single "
+         "channel";
 
-  pool.setSocketLimit(2);
-  EXPECT_NE(pool.getAlternateSocket(id), id)
-      << "raising the limit must allow creating a second channel";
+  pool.setMaxChannels(2);
+  EXPECT_NE(pool.getAlternateChannel(id), id)
+      << "raising maxChannels must allow creating a second channel";
 }
 
 } // namespace libsoftmetaroce

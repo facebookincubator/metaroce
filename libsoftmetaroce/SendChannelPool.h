@@ -39,19 +39,19 @@
 namespace libsoftmetaroce {
 
 /*
- * Manages the pool of send sockets assigned to QPs via
- * getSocketIdFromAddress().
+ * Manages the pool of send channels assigned to QPs via
+ * getChannelIdFromAddress().
  *
- * Each logical socketId backs two physical sender sockets: one for data packets
- * and one for ACK / control packets. Each socket has its IP TOS / Traffic Class
- * set once at creation from FLAGS_libsoftmetaroce_{data,ack}_dscp shifted into
- * the upper 6 bits, with ECT(0) OR'd into the lower 2 (ECN) bits.
+ * Each logical channelId backs two physical sender channels: one for data
+ * packets and one for ACK / control packets. Each channel has its IP TOS /
+ * Traffic Class set once at creation from FLAGS_libsoftmetaroce_{data,ack}_dscp
+ * shifted into the upper 6 bits, with ECT(0) OR'd into the lower 2 (ECN) bits.
  * ESUN framing uses FLAGS_libsoftmetaroce_esun_{data,ack}_cos to set its
  * three-bit CoS independently of IP DSCP, also once at creation.
  */
 class SendChannelPool : public folly::NonCopyableNonMovable {
  public:
-  constexpr static uint16_t kMaxNumSockets = 128;
+  constexpr static uint16_t kMaxChannels = 128;
 
   explicit SendChannelPool(
       std::function<std::pair<
@@ -64,108 +64,109 @@ class SendChannelPool : public folly::NonCopyableNonMovable {
 
   ~SendChannelPool();
 
-  // Caps how many sockets this pool may create (clamped to
-  // [1, kMaxNumSockets]). Takes effect for subsequent allocations.
-  void setSocketLimit(size_t limit);
+  // Caps how many channels this pool may create (clamped to
+  // [1, kMaxChannels]). Takes effect for subsequent allocations.
+  void setMaxChannels(size_t maxChannels);
 
   /*
-   * Creates up to kMaxNumSockets sockets and binds them. Returns the next
-   * socket Id, in a round robin fashion, to be used by a flow.
+   * Creates up to kMaxChannels channels and binds them. Returns the next
+   * channel Id, in a round robin fashion, to be used by a flow.
    */
   // Non-virtual convenience overload for callers that do not have an entry.
-  uint16_t getSocketIdFromAddress(const folly::IPAddress& localAddr) {
-    return getSocketIdFromAddress(localAddr, ibv_gid_entry{});
+  uint16_t getChannelIdFromAddress(const folly::IPAddress& localAddr) {
+    return getChannelIdFromAddress(localAddr, ibv_gid_entry{});
   }
 
-  uint16_t getSocketIdFromAddress(
+  uint16_t getChannelIdFromAddress(
       const folly::IPAddress& localAddr,
       const ibv_gid_entry& entry);
 
-  // Lock-free hot path: sockets_ is fixed storage.
-  WireChannel* getSendSocket(uint16_t socketId, EgressPacket::Kind kind) {
-    return socketForKind(sockets_[socketId], kind);
+  // Lock-free hot path: channels_ is fixed storage.
+  WireChannel* getChannel(uint16_t channelId, EgressPacket::Kind kind) {
+    return channelForKind(channels_[channelId], kind);
   }
 
   /*
-   * Return the local address for a given socketId
+   * Return the local address for a given channelId
    */
-  folly::IPAddress getAddressFromSocketId(const uint16_t socketId);
+  folly::IPAddress getAddressFromChannelId(const uint16_t channelId);
 
-  // Return a same-address alternative, creating one if allowed, or socketId.
-  // At capacity, reuse an existing socket; new-socket construction may throw.
-  [[nodiscard]] uint16_t getAlternateSocket(const uint16_t socketId);
+  // Return a same-address alternative, creating one if allowed, or channelId.
+  // At capacity, reuse an existing channel; new-channel construction may throw.
+  [[nodiscard]] uint16_t getAlternateChannel(const uint16_t channelId);
 
   /*
-   * Return the next socket on socketId's local address, so successive calls
-   * cycle through that address's sockets; each binds its own UDP source port,
-   * which changes the ACK entropy. Where socketId is alone on its address,
-   * creates another there if the socket limit allows. Returns socketId on a
-   * raw transport or when it cannot create one.
+   * Return the next channel on channelId's local address, so successive calls
+   * cycle through that address's channels; each binds its own UDP source port,
+   * which changes the ACK entropy. Where channelId is alone on its address,
+   * creates another there if the channel limit allows. Returns channelId for a
+   * raw transport or when no alternative is available.
    */
-  [[nodiscard]] uint16_t getAlternateAckSocket(uint16_t socketId);
+  [[nodiscard]] uint16_t getAlternateAckChannel(uint16_t channelId);
 
   // This is for testing purpose only.
-  folly::AsyncUDPSocket* getSocketById(
-      uint16_t socketId,
+  folly::AsyncUDPSocket* getSocketByIdForTest(
+      uint16_t channelId,
       EgressPacket::Kind kind = EgressPacket::Kind::Data) {
-    const auto assignment = socketAssignment_.lock();
-    if (socketId >= assignment->socketCount) {
-      throw std::out_of_range("socket id not found");
+    const auto assignment = channelAssignment_.lock();
+    if (channelId >= assignment->channelCount) {
+      throw std::out_of_range("channel id not found");
     }
-    // Socket creation populates both per-CoS entries or throws.
-    return CHECK_NOTNULL(socketForKind(sockets_[socketId], kind))->getSocket();
+    // Channel creation populates both per-CoS entries or throws.
+    return CHECK_NOTNULL(channelForKind(channels_[channelId], kind))
+        ->getSocket();
   }
 
  private:
-  // What decides which socket a flow is given, or whether a new one is made.
-  struct SocketAssignment {
-    // Indexed by socket id.
-    std::array<uint32_t, kMaxNumSockets> flowsPerSocket{};
+  // What decides which channel a flow is given, or whether a new one is made.
+  struct ChannelAssignment {
+    // Indexed by channel id.
+    std::array<uint32_t, kMaxChannels> flowsPerChannel{};
     std::unordered_map<folly::IPAddress, std::unordered_set<uint16_t>>
-        localAddrToSocketIds;
+        localAddrToChannelIds;
     SourcePortCounter sourcePorts;
-    // How many entries of sockets_ are built.
-    uint16_t socketCount{0};
-    size_t maxSockets{kMaxNumSockets};
+    // How many entries of channels_ are built.
+    uint16_t channelCount{0};
+    size_t maxChannels{kMaxChannels};
   };
-  using LockedSocketAssignment =
-      folly::Synchronized<SocketAssignment, std::mutex>::LockedPtr;
+  using LockedChannelAssignment =
+      folly::Synchronized<ChannelAssignment, std::mutex>::LockedPtr;
 
-  // Holds the pair of per-CoS sender sockets
-  struct PerCosSockets {
+  // Holds the pair of per-CoS sender channels
+  struct PerCosChannels {
     std::unique_ptr<WireChannel> data;
     std::unique_ptr<WireChannel> ack;
   };
 
-  static WireChannel* socketForKind(
-      const PerCosSockets& perCosSockets,
+  static WireChannel* channelForKind(
+      const PerCosChannels& perCosChannels,
       EgressPacket::Kind kind) {
-    return kind == EgressPacket::Kind::Ack ? perCosSockets.ack.get()
-                                           : perCosSockets.data.get();
+    return kind == EgressPacket::Kind::Ack ? perCosChannels.ack.get()
+                                           : perCosChannels.data.get();
   }
 
-  [[nodiscard]] uint16_t getAlternateSocketImpl(
-      uint16_t socketId,
+  [[nodiscard]] uint16_t getAlternateChannelImpl(
+      uint16_t channelId,
       EgressPacket::Kind kind);
 
-  static const folly::IPAddress& getAddressFromSocketIdLocked(
-      const LockedSocketAssignment& assignment,
-      const uint16_t socketId);
+  static const folly::IPAddress& getAddressFromChannelIdLocked(
+      const LockedChannelAssignment& assignment,
+      const uint16_t channelId);
 
-  static uint16_t getLeastUsedSocketId(
-      LockedSocketAssignment& assignment,
+  static uint16_t getLeastUsedChannelId(
+      LockedChannelAssignment& assignment,
       const folly::IPAddress& localAddr);
 
-  bool hasRoomForSocket(const LockedSocketAssignment& assignment) const;
+  bool hasRoomForChannel(const LockedChannelAssignment& assignment) const;
 
   /*
-   * Helper method to build one socket per CoS class (data and ACK), each bound
+   * Helper method to build one channel per CoS class (data and ACK), each bound
    * to localAddr with its own source port from the assignment, and sets each
-   * socket's TOS once at creation time so per-packet setsockopt calls are not
+   * channel's TOS once at creation time so per-packet setsockopt calls are not
    * required.
    */
-  uint16_t createSocketWithLocalAddr(
-      LockedSocketAssignment& assignment,
+  uint16_t createChannelWithLocalAddr(
+      LockedChannelAssignment& assignment,
       folly::IPAddress localAddr,
       const ibv_gid_entry& entry);
 
@@ -176,18 +177,18 @@ class SendChannelPool : public folly::NonCopyableNonMovable {
       socketMaker_;
 
   // Configuration.
-  // True when N>=2 send loops run; enables the per-socket write mutex.
+  // True when N>=2 send loops run; enables the per-channel write mutex.
   const bool parallelSend_{false};
 
   // Runtime state.
-  // Declared before sockets_ so sockets are destroyed before the EventBase.
+  // Declared before channels_ so channels are destroyed before the EventBase.
   folly::EventBase evb_;
-  // Serializes socket-set creation/selection across the verbs-setup and
-  // retx-timer repath threads; getSendSocket() stays lock-free.
-  folly::Synchronized<SocketAssignment, std::mutex> socketAssignment_;
-  // Indexed by socketId; an entry is built under socketAssignment_ before its
+  // Serializes channel-set creation/selection across the verbs-setup and
+  // retx-timer repath threads; getChannel() stays lock-free.
+  folly::Synchronized<ChannelAssignment, std::mutex> channelAssignment_;
+  // Indexed by channelId; an entry is built under channelAssignment_ before its
   // id is returned.
-  std::array<PerCosSockets, kMaxNumSockets> sockets_;
+  std::array<PerCosChannels, kMaxChannels> channels_;
 };
 
 } // namespace libsoftmetaroce

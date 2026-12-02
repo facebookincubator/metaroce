@@ -327,6 +327,10 @@ per-GID `WireChannel`s that pull datagrams from sockets, drain in-flight
 callbacks before queue-pair teardown, and feed decoded packets into a
 `Receiver`.
 
+**Send channel pool** (`SendChannelPool`) -- the per-address pool of send-only
+`WireChannel` pairs (data and ACK) assigned to queue-pair flows, managing
+source-port binding, DSCP/CoS configuration, and alternate-channel rotation.
+
 ## Drain
 
 **"Drain" means emptying a queue we control, synchronously, now.** That is its

@@ -40,7 +40,7 @@ namespace libsoftmetaroce {
  */
 class Sender : public folly::NonCopyableNonMovable {
  public:
-  constexpr static uint16_t kMaxNumSockets = SendChannelPool::kMaxNumSockets;
+  constexpr static uint16_t kMaxNumSockets = SendChannelPool::kMaxChannels;
   constexpr static uint16_t kDefaultSendToPort = 0xace; // will be replaced
 
   explicit Sender(
@@ -84,31 +84,31 @@ class Sender : public folly::NonCopyableNonMovable {
    */
   // Non-virtual convenience overload for callers that do not have an entry.
   uint16_t getSocketIdFromAddress(const folly::IPAddress& localAddr) {
-    return channelPool_.getSocketIdFromAddress(localAddr);
+    return channelPool_.getChannelIdFromAddress(localAddr);
   }
 
   uint16_t getSocketIdFromAddress(
       const folly::IPAddress& localAddr,
       const ibv_gid_entry& entry) {
-    return channelPool_.getSocketIdFromAddress(localAddr, entry);
+    return channelPool_.getChannelIdFromAddress(localAddr, entry);
   }
 
-  // Lock-free hot path: delegates to SendChannelPool::getSendSocket().
+  // Lock-free hot path: delegates to SendChannelPool::getChannel().
   WireChannel* getSendSocket(uint16_t socketId, EgressPacket::Kind kind) {
-    return channelPool_.getSendSocket(socketId, kind);
+    return channelPool_.getChannel(socketId, kind);
   }
 
   /*
    * Return the local address for a given socketId
    */
   folly::IPAddress getAddressFromSocketId(const uint16_t socketId) {
-    return channelPool_.getAddressFromSocketId(socketId);
+    return channelPool_.getAddressFromChannelId(socketId);
   }
 
   // Return a same-address alternative, creating one if allowed, or socketId.
   // At capacity, reuse an existing socket; new-socket construction may throw.
   [[nodiscard]] uint16_t getAlternateSocket(const uint16_t socketId) {
-    return channelPool_.getAlternateSocket(socketId);
+    return channelPool_.getAlternateChannel(socketId);
   }
 
   /*
@@ -119,7 +119,7 @@ class Sender : public folly::NonCopyableNonMovable {
    * raw transport or when it cannot create one.
    */
   [[nodiscard]] uint16_t getAlternateAckSocket(uint16_t socketId) {
-    return channelPool_.getAlternateAckSocket(socketId);
+    return channelPool_.getAlternateAckChannel(socketId);
   }
 
   // The per-turn send cap, so a QP can bound how long it holds one tx flow.
@@ -131,14 +131,14 @@ class Sender : public folly::NonCopyableNonMovable {
   folly::AsyncUDPSocket* getSocketById(
       uint16_t socketId,
       EgressPacket::Kind kind = EgressPacket::Kind::Data) {
-    return channelPool_.getSocketById(socketId, kind);
+    return channelPool_.getSocketByIdForTest(socketId, kind);
   }
 
  protected:
   // Caps how many sockets this sender may create (clamped to
   // [1, kMaxNumSockets]). Takes effect for subsequent allocations.
   void setSocketLimit(size_t limit) {
-    channelPool_.setSocketLimit(limit);
+    channelPool_.setMaxChannels(limit);
   }
 
   // Join asyncScope_ before it is destroyed (folly AsyncScope contract).
