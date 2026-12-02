@@ -186,6 +186,7 @@ set(LSMR_LIB_SRCS
     ClockSource.cpp
     CompletionQueue.cpp
     ConcurrentQpArbiter.cpp
+    ControlSender.cpp
     DeadlineQueue.cpp
     EgressProfile.cpp
     EsunEncapsulation.cpp
@@ -261,6 +262,7 @@ set(LSMR_LIB_SRCS
     ConcurrentQpArbiter.h
     ConnectionObserver.h
     Constants.h
+    ControlSender.h
     Cqe.h
     DatagramSocket.h
     DeadlineQueue.h

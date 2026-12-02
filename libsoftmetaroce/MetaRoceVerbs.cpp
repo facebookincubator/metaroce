@@ -495,8 +495,9 @@ MetaRoceVerbs::MetaRoceVerbs(
       FLAGS_libsoftmetaroce_send_batch);
   rcnRateHint_ =
       std::make_unique<RcnRateHint>(FLAGS_libsoftmetaroce_nic_rate_gbps);
+  controlSender_ = std::make_unique<ControlSender>(socketMaker_);
   pingController_ = std::make_unique<PingController>(
-      socketMaker_, metaRoceSendToPort_, &activePortSet_);
+      *controlSender_, metaRoceSendToPort_, &activePortSet_);
 }
 
 MetaRoceVerbs::MetaRoceVerbs() : MetaRoceVerbs(modifierConfigFilePath()) {}

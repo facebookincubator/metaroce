@@ -41,6 +41,7 @@ set(LSMR_TEST_SRCS
     ConcurrentSendTest.cpp
     CongestionControllerConcurrencyTest.cpp
     CongestionControllerFactoryTest.cpp
+    ControlSenderTest.cpp
     DeadlineQueueTest.cpp
     EcnSourcePortChangeTest.cpp
     EgressProfileTest.cpp

@@ -21,16 +21,12 @@
 #include <folly/container/F14Map.h>
 #include <folly/coro/Baton.h>
 #include <folly/coro/Task.h>
-#include <folly/io/async/AsyncUDPSocket.h>
-#include <folly/io/async/EventBase.h>
 #include <infiniband/verbs.h>
-#include <libsoftmetaroce/SourcePortCounter.h>
-#include <libsoftmetaroce/WireChannel.h>
+#include <libsoftmetaroce/ControlSender.h>
 #include <libsoftmetaroce/codec/PingHeader.h>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
-#include <functional>
 #include <memory>
 #include <mutex>
 
@@ -77,19 +73,9 @@ struct PingResult {
  */
 class PingController : public folly::NonCopyableNonMovable {
  public:
-  using SocketMaker = std::function<std::pair<
-      std::unique_ptr<folly::AsyncUDPSocket>,
-      std::unique_ptr<Modifier>>(folly::EventBase*)>;
-
-  /**
-   * Construct a PingController.
-   *
-   * @param socketMaker Factory function to create sockets (allows modifier
-   *                    injection for testing)
-   * @param sendToPort  Destination port for outbound pings (default 0xace)
-   */
+  // The control sender must outlive this controller.
   explicit PingController(
-      SocketMaker socketMaker,
+      ControlSender& controlSender,
       uint16_t sendToPort,
       const std::atomic<uint16_t>* activePortSet = nullptr);
   PingController(PingController&&) = delete;
@@ -140,30 +126,14 @@ class PingController : public folly::NonCopyableNonMovable {
         .rtt = std::chrono::nanoseconds::zero()};
   };
 
-  // Send-only sockets, one per local address, and the source ports they bind.
-  struct SendSockets {
-    folly::F14FastMap<folly::IPAddress, std::unique_ptr<WireChannel>> sockets;
-    SourcePortCounter sourcePorts;
-  };
-  using LockedSendSockets =
-      folly::Synchronized<SendSockets, std::mutex>::LockedPtr;
+  // Injected dependencies.
+  ControlSender& controlSender_;
+  const std::atomic<uint16_t>* activePortSet_{nullptr};
 
-  // Get or create send-only socket for local address
-  WireChannel* getSocketForAddress(
-      LockedSendSockets& sendSockets,
-      folly::IPAddress localAddr,
-      const ibv_gid_entry& entry);
+  // Configuration.
+  const uint16_t sendToPort_;
 
-  // Members
-  SocketMaker socketMaker_;
-  uint16_t sendToPort_;
-
-  // Event base for socket construction (not actively looped;
-  // WireChannel::write() is synchronous)
-  folly::EventBase evb_;
-
-  folly::Synchronized<SendSockets, std::mutex> sendSockets_;
-
+  // Runtime state.
   // Pending ping tracking (keyed by pingId). shared_ptr is required because
   // the coroutine (via its CancellationCallback) and handlePingResponse both
   // need the PendingPing to stay alive: ViaIfAsync can reschedule the
@@ -179,8 +149,6 @@ class PingController : public folly::NonCopyableNonMovable {
 
   // Monotonic counter for ping id generation
   std::atomic<uint16_t> pingIdCounter_{0};
-
-  const std::atomic<uint16_t>* activePortSet_{nullptr};
 
   [[nodiscard]] uint16_t loadActivePortSet() const {
     return activePortSet_ ? activePortSet_->load(std::memory_order_relaxed) : 0;

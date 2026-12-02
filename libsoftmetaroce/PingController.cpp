@@ -16,7 +16,6 @@
 
 #include <libsoftmetaroce/PingController.h>
 #include <libsoftmetaroce/Qp.h>
-#include <libsoftmetaroce/WireChannelFactory.h>
 #include <libsoftmetaroce/codec/ControlHeader.h>
 #include <libsoftmetaroce/codec/Packet.h>
 
@@ -41,47 +40,26 @@ namespace libsoftmetaroce {
 // ============================================================================
 
 PingController::PingController(
-    SocketMaker socketMaker,
+    ControlSender& controlSender,
     uint16_t sendToPort,
     const std::atomic<uint16_t>* activePortSet)
-    : socketMaker_(std::move(socketMaker)),
-      sendToPort_(sendToPort),
-      activePortSet_(activePortSet) {
+    : controlSender_(controlSender),
+      activePortSet_(activePortSet),
+      sendToPort_(sendToPort) {
   LOG(INFO) << "PingController initialized with sendToPort: " << sendToPort_;
 }
 
 PingController::~PingController() {
   cancelAllPendingPings();
 
-  // Wait for all outstanding co_sendPing coroutines to complete before tearing
-  // down sendSockets_; cancelAllPendingPings() above already resolved their
-  // batons.
+  // Wait for all outstanding co_sendPing coroutines to complete before
+  // returning so a running ping never touches a freed controller.
   {
     std::unique_lock<std::mutex> lock(outstandingMutex_);
     outstandingCv_.wait(lock, [this]() { return outstandingPings_ == 0; });
   }
 
-  sendSockets_.lock()->sockets.clear();
-
   LOG(INFO) << "PingController destroyed";
-}
-
-WireChannel* PingController::getSocketForAddress(
-    LockedSendSockets& sendSockets,
-    folly::IPAddress localAddr,
-    const ibv_gid_entry& entry) {
-  if (auto it = sendSockets->sockets.find(localAddr);
-      it != sendSockets->sockets.end()) {
-    return it->second.get();
-  }
-
-  auto socket = makeWireChannel(&evb_, entry, socketMaker_);
-  sendSockets->sourcePorts.bindNext(*socket, localAddr);
-
-  auto* rawPtr = socket.get();
-  sendSockets->sockets.emplace(localAddr, std::move(socket));
-  LOG(INFO) << "PingController send socket created on " << localAddr;
-  return rawPtr;
 }
 
 folly::coro::Task<PingResult> PingController::co_sendPing(
@@ -153,10 +131,9 @@ folly::coro::Task<PingResult> PingController::co_sendPing(
 
   // Send the ping synchronously (write() is a blocking sendmsg() call)
   try {
-    auto sendSockets = sendSockets_.lock();
-    auto* socket = getSocketForAddress(sendSockets, localAddr, entry);
     folly::SocketAddress destAddr(remoteAddr, sendToPort_);
-    auto ret = socket->write(destAddr, std::move(packet));
+    auto ret =
+        controlSender_.send(localAddr, entry, destAddr, std::move(packet));
     if (ret <= 0) {
       throw std::runtime_error(
           fmt::format(

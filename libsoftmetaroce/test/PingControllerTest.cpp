@@ -21,6 +21,7 @@
 #include <folly/io/async/AsyncUDPSocket.h>
 #include <folly/portability/GMock.h>
 #include <gtest/gtest.h>
+#include <libsoftmetaroce/ControlSender.h>
 #include <libsoftmetaroce/PingController.h>
 #include <libsoftmetaroce/codec/BaseHeader.h>
 #include <libsoftmetaroce/codec/ControlHeader.h>
@@ -49,8 +50,13 @@ class PingControllerTest : public ::testing::Test {
       return std::make_pair(
           std::unique_ptr<folly::AsyncUDPSocket>(std::move(sock)), nullptr);
     };
-    controller_ =
-        std::make_unique<PingController>(std::move(socketMaker), kTestPort);
+    controlSender_ = std::make_unique<ControlSender>(std::move(socketMaker));
+    controller_ = std::make_unique<PingController>(*controlSender_, kTestPort);
+  }
+
+  void TearDown() override {
+    controller_.reset();
+    controlSender_.reset();
   }
 
   folly::SemiFuture<PingResult> startPing(
@@ -83,6 +89,7 @@ class PingControllerTest : public ::testing::Test {
   }
 
   NiceMock<MockUDPSocket>* mockSocket_ = nullptr;
+  std::unique_ptr<ControlSender> controlSender_;
   std::unique_ptr<PingController> controller_;
 };
 
@@ -151,8 +158,8 @@ TEST_F(PingControllerTest, PingIsUnreliableControlWithNoMeth) {
     return std::make_pair(
         std::unique_ptr<folly::AsyncUDPSocket>(std::move(sock)), nullptr);
   };
-  controller_ =
-      std::make_unique<PingController>(std::move(socketMaker), kTestPort);
+  controlSender_ = std::make_unique<ControlSender>(std::move(socketMaker));
+  controller_ = std::make_unique<PingController>(*controlSender_, kTestPort);
 
   auto sf = startPing();
   ASSERT_TRUE(waitForPendingPings(1))
@@ -168,8 +175,8 @@ TEST_F(PingControllerTest, PingIsUnreliableControlWithNoMeth) {
 
 TEST_F(PingControllerTest, APingSocketBindsToAPortInTheSpecRange) {
   SourcePortRecorder ports;
-  controller_ =
-      std::make_unique<PingController>(ports.socketMaker(), kTestPort);
+  controlSender_ = std::make_unique<ControlSender>(ports.socketMaker());
+  controller_ = std::make_unique<PingController>(*controlSender_, kTestPort);
 
   auto sf = startPing();
   ASSERT_TRUE(waitForPendingPings(1))

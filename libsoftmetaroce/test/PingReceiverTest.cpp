@@ -22,8 +22,8 @@
 #include <gmock/gmock-actions.h>
 #include <gtest/gtest.h>
 #include <libsoftmetaroce/CompletionQueue.h>
+#include <libsoftmetaroce/ControlSender.h>
 #include <libsoftmetaroce/Ecn.h>
-#include <libsoftmetaroce/EgressPacket.h>
 #include <libsoftmetaroce/IngressPacket.h>
 #include <libsoftmetaroce/PingController.h>
 #include <libsoftmetaroce/Qp.h>
@@ -198,11 +198,12 @@ class PingReceiverTest : public ::testing::Test {
   // EventBase for the mock socket
   std::unique_ptr<folly::EventBase> evb_;
 
+  std::unique_ptr<ControlSender> controlSender_{
+      std::make_unique<ControlSender>(mockUDPSocketMaker)};
+
   // PingController for the receiver
   std::unique_ptr<PingController> pingController_{
-      std::make_unique<PingController>(
-          mockUDPSocketMaker,
-          kMetaRoceSendToPort)};
+      std::make_unique<PingController>(*controlSender_, kMetaRoceSendToPort)};
 
   // The mock receiver under test
   std::unique_ptr<MockPingReceiver> mockReceiver_;

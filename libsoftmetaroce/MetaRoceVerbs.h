@@ -27,6 +27,7 @@
 #include "neteng/ai/common/RdmaVerbs.h"
 #endif
 #include <libsoftmetaroce/ConnectionObserver.h>
+#include <libsoftmetaroce/ControlSender.h>
 #include <libsoftmetaroce/EgressProfile.h>
 #include <libsoftmetaroce/MemoryRegions.h>
 #include <libsoftmetaroce/NextFreeId.h>
@@ -491,6 +492,8 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
   MemoryRegions memoryRegions_;
   // one sender has many sockets each with one address
   std::unique_ptr<Sender> sender_;
+  // shared send-only control channel pool
+  std::unique_ptr<ControlSender> controlSender_;
   // dedicated controller for sending/receiving pings
   std::unique_ptr<PingController> pingController_;
   // to receive, place a socket on both the metaroce port

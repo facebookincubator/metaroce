@@ -34,6 +34,7 @@
 #include <gmock/gmock-actions.h>
 #include <gtest/gtest.h>
 #include <libsoftmetaroce/CompletionQueue.h>
+#include <libsoftmetaroce/ControlSender.h>
 #include <libsoftmetaroce/Ecn.h>
 #include <libsoftmetaroce/EgressPacket.h>
 #include <libsoftmetaroce/Encapsulation.h>
@@ -487,11 +488,12 @@ class ReceiverTest : public ::testing::Test {
   // EventBase for the mock socket
   std::unique_ptr<folly::EventBase> evb_;
 
+  std::unique_ptr<ControlSender> controlSender_{
+      std::make_unique<ControlSender>(mockUDPSocketMaker)};
+
   // PingController for the receiver
   std::unique_ptr<PingController> pingController_{
-      std::make_unique<PingController>(
-          mockUDPSocketMaker,
-          kMetaRoceSendToPort)};
+      std::make_unique<PingController>(*controlSender_, kMetaRoceSendToPort)};
 
   // The mock receiver under test
   std::unique_ptr<MockHrnrReceiver> mockReceiver_;
@@ -2824,10 +2826,10 @@ class MultiGidReceiverTest : public ::testing::Test {
   folly::Synchronized<folly::F14FastMap<uint32_t, std::unique_ptr<Qp>>>
       qpNumToQp_;
   std::unique_ptr<folly::EventBase> evb_;
+  std::unique_ptr<ControlSender> controlSender_{
+      std::make_unique<ControlSender>(mockUDPSocketMaker)};
   std::unique_ptr<PingController> pingController_{
-      std::make_unique<PingController>(
-          mockUDPSocketMaker,
-          kMetaRoceSendToPort)};
+      std::make_unique<PingController>(*controlSender_, kMetaRoceSendToPort)};
   std::vector<folly::SocketAddress> boundAddresses_;
   std::vector<folly::EventBase*> socketEventBases_;
   int resumeReadCallCount_ = 0;
