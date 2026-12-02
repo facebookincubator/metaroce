@@ -583,7 +583,9 @@ class ReceiverTest : public ::testing::Test {
     return readMsn;
   }
 
-  void postReceiveWqe(
+  // Returns the region registered for the buffer, or null for a zero-length
+  // receive, which has none.
+  struct ibv_mr* postReceiveWqe(
       void* buffer,
       uint32_t bufferSize,
       uint64_t workReqId = 42,
@@ -593,17 +595,18 @@ class ReceiverTest : public ::testing::Test {
     auto tag = qp->getTag(tagNum);
     // Carry a real lkey so the arriving message validates against the buffer; a
     // zero-length receive has none to register.
-    const uint32_t lkey = (buffer != nullptr && bufferSize > 0)
+    struct ibv_mr* const mr = (buffer != nullptr && bufferSize > 0)
         ? mrs.reg_mr(
-                 nullptr,
-                 buffer,
-                 bufferSize,
-                 IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE)
-              ->lkey
-        : 0;
+              nullptr,
+              buffer,
+              bufferSize,
+              IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE)
+        : nullptr;
+    const uint32_t lkey = mr != nullptr ? mr->lkey : 0;
     auto rwqe = std::make_unique<ReceiveWqe>(
         workReqId, oneSge(buffer, bufferSize, lkey), qp->getMtu());
     postToTag(*tag, std::move(rwqe), qp->getMtu());
+    return mr;
   }
 
   // Delivers packet `posn` of a plain write filling `region`, one 4 KiB packet
@@ -2989,6 +2992,83 @@ TEST_F(
           region.begin() + 4096, region.end(), [](char c) { return c == 0; }))
       << "a write admitted under the old key must not place bytes through the "
          "new registration";
+}
+
+/*
+ * A send is placed in the receive its client posted, whose buffer is checked
+ * once, when the message binds to it. Deregistering that buffer's region stops
+ * the send the same way: the packet arriving after ibv_dereg_mr returns places
+ * no byte, the responder NAKs it as it does a send it has no writable buffer
+ * for, and the receive completes in error.
+ */
+TEST_F(ReceiverTest, ASendStopsPlacingOnceItsReceiveBufferIsDeregistered) {
+  constexpr uint32_t kMtu = 4096;
+  constexpr uint32_t kMessageLength = 2 * kMtu;
+  std::vector<char> receiveBuffer(kMessageLength, 0);
+  constexpr uint64_t kReceiveId = 71;
+  struct ibv_mr* const receiveMr =
+      postReceiveWqe(receiveBuffer.data(), kMessageLength, kReceiveId);
+  ASSERT_NE(receiveMr, nullptr);
+
+  std::vector<char> firstPayload(kMtu, 'A');
+  mockReceiver_->simulateReceivePacket(
+      buildTestDataPacket(
+          srcQp,
+          dstQp,
+          flowId,
+          fsn,
+          msn,
+          kMetaRoceInitialTag,
+          /*posn=*/0,
+          firstPayload.data(),
+          kMtu),
+      kEcnECT0);
+  ASSERT_TRUE(
+      std::equal(
+          firstPayload.begin(), firstPayload.end(), receiveBuffer.begin()))
+      << "precondition: the first packet lands while the receive's region is "
+         "registered";
+
+  ASSERT_TRUE(mrs.dereg_mr(*receiveMr))
+      << "precondition: the region is registered, so the client can "
+         "deregister it";
+
+  std::vector<char> secondPayload(kMtu, 'B');
+  expectReplyStatus(
+      AckStatus::NAK_OPERATIONAL_ERROR,
+      "the receive buffer is the responder's own, so its deregistration is an "
+      "operational error");
+  mockReceiver_->simulateReceivePacket(
+      buildTestDataPacket(
+          srcQp,
+          dstQp,
+          flowId,
+          static_cast<uint16_t>(fsn + 1),
+          msn,
+          kMetaRoceInitialTag,
+          /*posn=*/1,
+          secondPayload.data(),
+          kMtu),
+      kEcnECT0);
+
+  EXPECT_TRUE(
+      std::all_of(
+          receiveBuffer.begin() + kMtu,
+          receiveBuffer.end(),
+          [](char c) { return c == 0; }))
+      << "no byte of the send may land in the receive once ibv_dereg_mr has "
+         "returned";
+  EXPECT_EQ(ibvQpStorage.state, IBV_QPS_ERR)
+      << "the send's tag must enter error, as it does for a send with no "
+         "writable buffer";
+  ASSERT_EQ(cq->getNumCompletedWqes(), 1)
+      << "the receive must complete, or its client waits for it forever";
+  const auto cqe = folly::coro::blockingWait(cq->pollCq());
+  EXPECT_EQ(cqe.workReqId, kReceiveId)
+      << "the completion must report the receive the send was placed in";
+  EXPECT_EQ(cqe.status, kLocalProtErr)
+      << "the receive must complete in error: the send it reports never "
+         "fully landed";
 }
 
 /*

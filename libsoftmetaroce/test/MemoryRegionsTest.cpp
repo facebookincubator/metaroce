@@ -277,5 +277,40 @@ TEST_F(MemoryRegionsTest, DeregMrWaitsForAUseRunningUnderItsKey) {
       << "no use may run under a key once dereg_mr has removed its region";
 }
 
+/*
+ * A buffer of several sges is used only while the region under every sge's
+ * key is registered. An sge holding no bytes reaches no region, so its key is
+ * not consulted.
+ */
+TEST_F(
+    MemoryRegionsTest,
+    AUseOfSeveralSgesRunsOnlyWhileEveryRegionIsRegistered) {
+  std::array<char, 64> other{};
+  struct ibv_mr* first = registerBuffer(IBV_ACCESS_LOCAL_WRITE);
+  struct ibv_mr* second = regions_.reg_mr(
+      nullptr, other.data(), other.size(), IBV_ACCESS_LOCAL_WRITE);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  constexpr uint32_t kUnknownKey = 0xDEADBEEF;
+  const std::array<LocalSge, 3> sges{{
+      {.address = buffer_.data(), .length = 128, .lkey = first->lkey},
+      {.address = other.data(), .length = 64, .lkey = second->lkey},
+      {.address = nullptr, .length = 0, .lkey = kUnknownKey},
+  }};
+  bool used = false;
+  const auto use = [&used] { used = true; };
+
+  EXPECT_TRUE(regions_.tryUseWhileRegistered(sges, use) && used)
+      << "every sge holding bytes lies in a registered region, so the use runs";
+
+  ASSERT_TRUE(regions_.dereg_mr(*second))
+      << "precondition: the second region is registered, so it can be removed";
+  used = false;
+  EXPECT_FALSE(regions_.tryUseWhileRegistered(sges, use))
+      << "one sge's region removed is enough to stop the whole buffer's use";
+  EXPECT_FALSE(used)
+      << "a refused use must not run, or it touches a region already removed";
+}
+
 } // namespace
 } // namespace libsoftmetaroce

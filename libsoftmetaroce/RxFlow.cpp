@@ -226,27 +226,39 @@ static bool isResponseTo(
   return false;
 }
 
-// Places `payload` at `posn` of the work request's buffer. A buffer that an
-// RDMA WRITE targets is written under the registry lock, and only while the
-// write's rkey is still registered, so ibv_dereg_mr waits for a placement in
-// progress and none starts once it returns. Returns false, having placed no
-// byte, where that rkey has been deregistered.
-static bool placeUnlessWriteRkeyDeregistered(
+// Places `payload` at `posn` of the work request's buffer under the registry
+// lock, and only while the key the buffer was validated under is still
+// registered, so ibv_dereg_mr waits for a placement in progress and none starts
+// once it returns. That key is the rkey of an RDMA WRITE that targets the
+// buffer, and otherwise the lkey of each sge the client posted. Returns false,
+// having placed no byte, where a region the payload reaches has been
+// deregistered.
+static bool placeUnlessRegionDeregistered(
     const MemoryRegions& memoryRegions,
     Wqe& wqe,
+    BaseHeader::Opcode::OperationType opType,
     uint32_t posn,
     uint16_t mtu,
     folly::ByteRange payload) {
+  // A zero-length payload reaches no region, and its key was never checked.
+  if (payload.empty()) {
+    return true;
+  }
   const auto place = [&wqe, posn, mtu, payload] {
     wqe.deliverPosn(posn, mtu, payload);
   };
-  const std::optional<uint32_t> rkey = wqe.remoteWriteRkey();
-  // A zero-length write reaches no region, and its rkey was never checked.
-  if (!rkey.has_value() || payload.empty()) {
-    place();
-    return true;
+  if (const std::optional<uint32_t> rkey = wqe.remoteWriteRkey()) {
+    return memoryRegions.tryUseWhileRegistered(*rkey, place);
   }
-  return memoryRegions.tryUseWhileRegistered(*rkey, place);
+  if (wqe.hasLocalSges()) {
+    return memoryRegions.tryUseWhileRegistered(wqe.getLocalSges(), place);
+  }
+  // Without an rkey, the payload is a response to a read or a send, placed in
+  // the buffer of the read or of the receive the send consumed.
+  const uint32_t lkey = isResponse(opType)
+      ? static_cast<const ReadWriteWqe&>(wqe).getLkey()
+      : static_cast<const ReceiveWqe&>(wqe).getLkey();
+  return memoryRegions.tryUseWhileRegistered(lkey, place);
 }
 
 std::optional<AckHeader> RxFlow::processNewDataPacket(
@@ -418,18 +430,23 @@ std::optional<AckHeader> RxFlow::processNewDataPacket(
     // Raw address (may be null for a bad atomic buffer); isValidLocal rejects
     // it below, so avoid addressForPosnMtu's non-null assertion.
     void* localAddr = wqe->getBufferAddress();
-    if (qp_.getMemoryRegions().isValidLocal(
-            CHECK_NOTNULL(tag)->getIbvQp().pd,
-            static_cast<char*>(localAddr),
-            kAtomicOperationSizeBytes,
-            static_cast<AtomicWqe*>(wqe)->getLkey(),
-            IBV_ACCESS_LOCAL_WRITE)) {
+    const MemoryRegions& memoryRegions = qp_.getMemoryRegions();
+    const uint32_t lkey = static_cast<AtomicWqe*>(wqe)->getLkey();
+    const auto writeResult = [localAddr, origRemoteData] {
       *static_cast<uint64_t*>(CHECK_NOTNULL(localAddr)) = origRemoteData;
-    } else {
+    };
+    const bool written = memoryRegions.isValidLocal(
+                             CHECK_NOTNULL(tag)->getIbvQp().pd,
+                             static_cast<char*>(localAddr),
+                             kAtomicOperationSizeBytes,
+                             lkey,
+                             IBV_ACCESS_LOCAL_WRITE) &&
+        memoryRegions.tryUseWhileRegistered(lkey, writeResult);
+    if (!written) {
       // The atomic executed remotely, but its result cannot be written to the
-      // local buffer (bad local key): a local protection error, buffer
-      // untouched. The tag enters error with this status; the sends
-      // behind it are marked failing at the sender's next visit, so RC's
+      // local buffer (bad or deregistered local key): a local protection
+      // error, buffer untouched. The tag enters error with this status; the
+      // sends behind it are marked failing at the sender's next visit, so RC's
       // in-order completion still holds.
       failTag = true;
       failedMessage = {.opType = opType, .msn = msn, .status = kLocalProtErr};
@@ -443,23 +460,35 @@ std::optional<AckHeader> RxFlow::processNewDataPacket(
            "the last posn's alignment padding";
     const folly::ByteRange unpaddedPayload =
         payload.subpiece(0, expectedPayloadSize);
-    if (!placeUnlessWriteRkeyDeregistered(
+    if (!placeUnlessRegionDeregistered(
             qp_.getMemoryRegions(),
             *wqe,
+            opType,
             posn,
             qp_.getMtu(),
             unpaddedPayload)) {
       LOG_FIRST_N(WARNING, 10)
           << "qp " << qp_.getLocalQpNum() << " tag "
           << static_cast<uint32_t>(dataHeader.getTag()) << " msn " << msn
-          << " posn " << posn
-          << ": the region this write targets has been deregistered";
-      // Refused as a write whose rkey is invalid when the message binds.
-      if (!wqe->isVirtual()) {
-        wqe->setCompletionStatusOverride(kLocalProtErr);
-      }
+          << " posn " << posn << ": the region this " << opcode
+          << " is placed in has been deregistered";
       failTag = true;
-      return nakTagFailure(RequestValidationError::kAddressError);
+      if (isResponse(opType)) {
+        // Refused as a read response whose local buffer is invalid.
+        failedMessage = {.opType = opType, .msn = msn, .status = kLocalProtErr};
+        wqe = nullptr;
+      } else {
+        // Refused as a destination found invalid when the message binds. A
+        // send's buffer is the responder's own, so its NAK reports an
+        // operational error; a write's reports the access error an invalid
+        // rkey gets.
+        if (!wqe->isVirtual()) {
+          wqe->setCompletionStatusOverride(kLocalProtErr);
+        }
+        return nakTagFailure(
+            isSend(opType) ? RequestValidationError::kOperationalError
+                           : RequestValidationError::kAddressError);
+      }
     }
   }
 

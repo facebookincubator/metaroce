@@ -132,6 +132,10 @@ class MemoryRegions {
   [[nodiscard]] bool tryUseWhileRegistered(
       uint32_t key,
       folly::FunctionRef<void()> use) const;
+  // The same for several sges, skipping the key of an sge that holds no bytes.
+  [[nodiscard]] bool tryUseWhileRegistered(
+      std::span<const LocalSge> sges,
+      folly::FunctionRef<void()> use) const;
 
  protected:
   [[nodiscard]] std::optional<uint64_t> addressForRemote(

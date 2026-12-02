@@ -176,6 +176,21 @@ bool MemoryRegions::tryUseWhileRegistered(
   return true;
 }
 
+bool MemoryRegions::tryUseWhileRegistered(
+    std::span<const LocalSge> sges,
+    folly::FunctionRef<void()> use) const {
+  const auto lockedRegions = memoryRegions_.rlock();
+  const bool everyRegionRegistered =
+      std::ranges::all_of(sges, [&lockedRegions](const LocalSge& sge) {
+        return sge.length == 0 || lockedRegions->contains(sge.lkey);
+      });
+  if (!everyRegionRegistered) {
+    return false;
+  }
+  use();
+  return true;
+}
+
 std::optional<uint64_t> MemoryRegions::checkedAddress(
     const struct ibv_pd* pd,
     uint64_t addr,
