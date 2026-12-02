@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include <array>
 #include <cerrno>
 
 #include <folly/ScopeGuard.h>
@@ -55,12 +56,15 @@ class TaggedVerbsTest : public ::testing::Test {
     }
   }
 
-  struct ibv_qp*
-  addTag(uint32_t baseQpNum, uint8_t tagNum, struct ibv_srq* srq = nullptr) {
+  struct ibv_qp* addTag(
+      uint32_t baseQpNum,
+      uint8_t tagNum,
+      struct ibv_srq* srq = nullptr,
+      enum ibv_qp_type qpType = IBV_QPT_RC) {
     struct ibv_qp_init_attr_ex attr{};
     attr.send_cq = cq_;
     attr.recv_cq = cq_;
-    attr.qp_type = IBV_QPT_RC;
+    attr.qp_type = qpType;
     attr.pd = pd_;
     attr.srq = srq;
     attr.comp_mask = IBV_QP_INIT_ATTR_CREATE_FLAGS;
@@ -77,6 +81,11 @@ class TaggedVerbsTest : public ::testing::Test {
   }
 
   static constexpr int kCqEntries = 10;
+  // Zero is the type a caller that zero-initializes the attributes leaves.
+  static constexpr std::array<enum ibv_qp_type, 3> kServedQpTypes{
+      static_cast<enum ibv_qp_type>(0),
+      IBV_QPT_RC,
+      IBV_QPT_DRIVER};
 
   libsoftmetaroce::MetaRoceVerbs verbs_{mockUDPSocketMaker};
   struct ibv_context context_{};
@@ -1367,8 +1376,8 @@ TEST_F(TaggedVerbsTest, TagMixedQpTypesAndInvalidConfigurations) {
 
   errno = 0;
   EXPECT_EQ(verbs_.ibv_create_qp_ex(&context_, &qp_init_attr_ex), nullptr)
-      << "lsmr builds only RC queue pairs, so a UD create neither joins the RC "
-         "queue pair as a tag nor gets a queue pair of its own";
+      << "lsmr does not build UD queue pairs, so a UD create neither joins the "
+         "RC queue pair as a tag nor gets a queue pair of its own";
   EXPECT_EQ(errno, EINVAL)
       << "and the same code reaches a caller reading errno";
 
@@ -1417,6 +1426,58 @@ TEST_F(TaggedVerbsTest, TagMixedQpTypesAndInvalidConfigurations) {
   EXPECT_EQ(verbs_.ibv_destroy_qp(no_mask_qp), 0);
   EXPECT_EQ(verbs_.ibv_destroy_qp(no_flag_qp), 0);
   EXPECT_EQ(verbs_.ibv_destroy_qp(rc_qp), 0);
+}
+
+TEST_F(TaggedVerbsTest, EveryServedQpTypeAddsATagToTheSourceQp) {
+  for (const enum ibv_qp_type qpType : kServedQpTypes) {
+    SCOPED_TRACE(testing::Message() << "qp_type " << qpType);
+    struct ibv_qp* parent = makeQp();
+    ASSERT_NE(parent, nullptr);
+    SCOPE_EXIT {
+      EXPECT_EQ(verbs_.ibv_destroy_qp(parent), 0);
+    };
+    const uint32_t baseQpNum = MetaRoceVerbs::qpAndTagToQp(parent->qp_num);
+
+    struct ibv_qp* tag =
+        addTag(baseQpNum, /*tagNum=*/1, /*srq=*/nullptr, qpType);
+    ASSERT_NE(tag, nullptr)
+        << "lsmr accepts a source qpn that identifies a queue pair it holds";
+    EXPECT_EQ(tag->qp_num, MetaRoceVerbs::combineQpAndTag(baseQpNum, 1))
+        << "a post on the handle is addressed by its qp_num, so the qp_num "
+           "identifies the source queue pair and the tag number the create "
+           "asked for";
+    const Qp* const parentQp = verbs_.getQpByNum(baseQpNum);
+    ASSERT_NE(parentQp, nullptr);
+    EXPECT_EQ(parentQp->numTags(), 2)
+        << "lsmr adds the tag to the queue pair the source qpn identifies, so "
+           "the tag shares that queue pair's flows";
+    EXPECT_EQ(verbs_.ibv_destroy_qp(tag), 0);
+  }
+}
+
+TEST_F(TaggedVerbsTest, EveryServedQpTypeRefusesATagOnAnAbsentQp) {
+  struct ibv_qp* destroyed = makeQp();
+  ASSERT_NE(destroyed, nullptr);
+  const uint32_t absentQpNum = MetaRoceVerbs::qpAndTagToQp(destroyed->qp_num);
+  ASSERT_EQ(verbs_.ibv_destroy_qp(destroyed), 0)
+      << "precondition: destroying the only tag destroys the queue pair, so its "
+         "number identifies none";
+
+  for (const enum ibv_qp_type qpType : kServedQpTypes) {
+    SCOPED_TRACE(testing::Message() << "qp_type " << qpType);
+    errno = 0;
+    EXPECT_EQ(
+        addTag(absentQpNum, /*tagNum=*/1, /*srq=*/nullptr, qpType), nullptr)
+        << "a source qpn asks for a tag on an existing queue pair, so lsmr "
+           "refuses one that identifies no queue pair it holds";
+    EXPECT_EQ(errno, EINVAL)
+        << "a create that returns NULL sets errno, and EINVAL is the code for a "
+           "source qpn that identifies no queue pair";
+  }
+  EXPECT_EQ(verbs_.ibv_destroy_cq(cq_), 0)
+      << "a refused create builds no queue pair, so none holds the completion "
+         "queue";
+  cq_ = nullptr;
 }
 
 TEST_F(TaggedVerbsTest, EachTagTakesItsCdmsnFromItsOwnRqPsn) {

@@ -2337,12 +2337,11 @@ struct ibv_qp* FOLLY_NULLABLE MetaRoceVerbs::ibv_create_qp_ex(
   if (qp_init_attr == nullptr) {
     return nullSettingErrno(EINVAL);
   }
-  if (!(qp_init_attr->qp_type == IBV_QPT_RC &&
+  if (!(isServedQueuePairType(qp_init_attr->qp_type) &&
         qp_init_attr->comp_mask & IBV_QP_INIT_ATTR_CREATE_FLAGS &&
         qp_init_attr->create_flags & IBV_QP_CREATE_SOURCE_QPN)) {
-    // If this is not an RC QP, or if we do not have create_flags, or
-    // IBV_QP_CREATE_SOURCE_QPN is not set, then fall back to creating a new QP
-    // using ibv_create_qp().
+    // Without SOURCE_QPN this is the standard create, which also refuses a
+    // type lsmr does not serve.
     return ibv_create_qp(
         qp_init_attr->pd, (struct ibv_qp_init_attr*)qp_init_attr);
   }
@@ -2350,9 +2349,6 @@ struct ibv_qp* FOLLY_NULLABLE MetaRoceVerbs::ibv_create_qp_ex(
   auto qpNum = qpAndTagToQp(qp_init_attr->source_qpn);
   Qp* const found = getQpByNum(qpNum);
   if (found == nullptr) {
-    LOG(ERROR) << "QP num '" << qpNum << "' not found. "
-               << "Cannot specify 'IBV_QP_CREATE_SOURCE_QPN' for RC QPs "
-               << "unless creating a Tag on an existing QP.";
     return nullSettingErrno(EINVAL);
   }
   Qp& qp = *found;
