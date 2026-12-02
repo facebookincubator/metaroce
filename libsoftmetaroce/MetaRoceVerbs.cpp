@@ -1987,6 +1987,11 @@ int MetaRoceVerbs::ibv_modify_qp(
       // no-op
     } else if (attr->qp_state == IBV_QPS_ERR) {
       qp->setIbvQpState(IBV_QPS_ERR);
+      // Posted work is consumed only once processing starts, normally at INIT
+      // -> RTR; start it so the errored Tags flush what was posted.
+      if (state == IBV_QPS_INIT) {
+        qp->startProcessingWqes();
+      }
     } else {
       // Forward bring-up is the only supported state change.
       if (attr->qp_state == IBV_QPS_RTR) {

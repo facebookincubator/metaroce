@@ -461,8 +461,6 @@ std::optional<uint16_t> Tag::processReceiveWqe(
     return std::nullopt;
   }
   receiveWqe.updateMtu(mtu);
-  const auto csn = getAndIncrementNextRxCsn();
-  receiveWqe.setCsn(csn);
   auto lockedReceives = pendingReceives_.wlock();
   if (isInErrorState()) {
     LOG(WARNING) << "Tag " << (uint32_t)tagNum_
@@ -471,6 +469,8 @@ std::optional<uint16_t> Tag::processReceiveWqe(
     enqueueCqeForWqe(receiveWqe, kWrFlushErr);
     return std::nullopt;
   }
+  const auto csn = getAndIncrementNextRxCsn();
+  receiveWqe.setCsn(csn);
   const bool numbered =
       lockedReceives->receivesByCsn.try_emplace(csn, std::move(ownedWqe))
           .second;

@@ -3395,6 +3395,221 @@ TEST_F(VerbsTest, PostSendToErrorQpCompletesWithFlushError) {
       << "the flush completion must carry the originating wr_id";
 }
 
+TEST_F(VerbsTest, ReceivesPostedInInitAreFlushedInOrderWhenTheQueuePairErrors) {
+  struct ibv_qp_init_attr init{.send_cq = cq_, .recv_cq = cq_};
+  qp_ = verbs_.ibv_create_qp(pd_, &init);
+  ASSERT_NE(qp_, nullptr);
+  struct ibv_qp_attr attr{.qp_state = IBV_QPS_INIT};
+  ASSERT_EQ(verbs_.ibv_modify_qp(qp_, &attr, IBV_QP_STATE), 0)
+      << "precondition: the queue pair must be in INIT for the posts below";
+
+  std::array<struct ibv_recv_wr, 2> recvWrs{{{.wr_id = 1}, {.wr_id = 2}}};
+  recvWrs[0].next = &recvWrs[1];
+  struct ibv_recv_wr* badRecvWr = nullptr;
+  ASSERT_EQ(verbs_.ibv_post_recv(qp_, recvWrs.data(), &badRecvWr), 0)
+      << "precondition: ibv_post_recv accepts receives in INIT";
+
+  auto* const qp = verbs_.getQpByNum(MetaRoceVerbs::qpAndTagToQp(qp_->qp_num));
+  ASSERT_NE(qp, nullptr);
+  const Tag* const tag = qp->getTag(kMetaRoceInitialTag);
+  ASSERT_NE(tag, nullptr);
+  const uint16_t nextRxCsn = tag->getNextRxCsn();
+
+  attr.qp_state = IBV_QPS_ERR;
+  ASSERT_EQ(verbs_.ibv_modify_qp(qp_, &attr, IBV_QP_STATE), 0)
+      << "precondition: the queue pair must enter the error state";
+
+  for (const auto& recvWr : recvWrs) {
+    struct ibv_wc wc{};
+    ASSERT_TRUE(pollOneCompletion(verbs_, cq_, wc))
+        << "the error transition must complete each receive, or a caller "
+           "reclaiming its buffers waits on it forever";
+    EXPECT_EQ(wc.wr_id, recvWr.wr_id)
+        << "receives flush in the order they were posted";
+    EXPECT_EQ(wc.status, IBV_WC_WR_FLUSH_ERR)
+        << "the status must tell the caller the receive was flushed rather "
+           "than filled";
+  }
+  struct ibv_wc extra{};
+  EXPECT_EQ(verbs_.ibv_poll_cq(cq_, 1, &extra), 0)
+      << "each receive completes once; another completion would report a "
+         "buffer the caller has already reclaimed";
+  EXPECT_EQ(tag->getNextRxCsn(), nextRxCsn)
+      << "a receive flushed on an errored tag is never numbered, so the tag's "
+         "receive sequence stays where the error left it";
+}
+
+TEST_F(VerbsTest, WorkPostedAfterAnErrorFromInitIsFlushed) {
+  struct ibv_qp_init_attr init{.send_cq = cq_, .recv_cq = cq_};
+  qp_ = verbs_.ibv_create_qp(pd_, &init);
+  ASSERT_NE(qp_, nullptr);
+  // No outstanding read is allowed, so the read below completes only because
+  // the errored queue pair flushes it without waiting for room.
+  struct ibv_qp_attr attr{.qp_state = IBV_QPS_INIT, .max_rd_atomic = 0};
+  ASSERT_EQ(
+      verbs_.ibv_modify_qp(qp_, &attr, IBV_QP_STATE | IBV_QP_MAX_QP_RD_ATOMIC),
+      0)
+      << "precondition: the queue pair must be in INIT to enter the error "
+         "state before RTR";
+  attr.qp_state = IBV_QPS_ERR;
+  ASSERT_EQ(verbs_.ibv_modify_qp(qp_, &attr, IBV_QP_STATE), 0)
+      << "precondition: the queue pair must enter the error state";
+
+  struct ibv_recv_wr recvWr{.wr_id = 1};
+  struct ibv_recv_wr* badRecvWr = nullptr;
+  ASSERT_EQ(verbs_.ibv_post_recv(qp_, &recvWr, &badRecvWr), 0)
+      << "precondition: ibv_post_recv accepts a receive on an errored queue "
+         "pair";
+  struct ibv_send_wr readWr{
+      .wr_id = 3,
+      .opcode = IBV_WR_RDMA_READ,
+      .send_flags = IBV_SEND_SIGNALED,
+  };
+  struct ibv_send_wr sendWr{
+      .wr_id = 2,
+      .next = &readWr,
+      .opcode = IBV_WR_SEND,
+      .send_flags = IBV_SEND_SIGNALED,
+  };
+  struct ibv_send_wr* badSendWr = nullptr;
+  ASSERT_EQ(verbs_.ibv_post_send(qp_, &sendWr, &badSendWr), 0)
+      << "precondition: ibv_post_send accepts a send and a read on an errored "
+         "queue pair";
+
+  // The receive and send queues complete independently, so the flushes may
+  // arrive in any order across them.
+  std::set<uint64_t> flushedWrIds;
+  for (size_t i = 0; i < 3; ++i) {
+    struct ibv_wc wc{};
+    ASSERT_TRUE(pollOneCompletion(verbs_, cq_, wc))
+        << "each work request posted to an errored queue pair must complete; "
+        << flushedWrIds.size() << " of 3 did";
+    EXPECT_EQ(wc.status, IBV_WC_WR_FLUSH_ERR)
+        << "work request " << wc.wr_id
+        << " must report that the errored queue pair flushed it rather than "
+           "executed it";
+    flushedWrIds.insert(wc.wr_id);
+  }
+  EXPECT_EQ(
+      flushedWrIds,
+      (std::set<uint64_t>{recvWr.wr_id, sendWr.wr_id, readWr.wr_id}))
+      << "each flush completion must name the work request it ends";
+  struct ibv_wc extra{};
+  EXPECT_EQ(verbs_.ibv_poll_cq(cq_, 1, &extra), 0)
+      << "each work request completes once; another completion would report "
+         "work the caller has already reclaimed";
+}
+
+// The caller asks each of two Tags, in turn, to move the queue pair from INIT
+// to ERR. Each receive posted in INIT flushes once, and in posting order within
+// its Tag.
+TEST_F(VerbsTest, ErrorsFromInitFlushEachReceiveOnce) {
+  struct ibv_qp_init_attr tag0Attr{.send_cq = cq_, .recv_cq = cq_};
+  struct ibv_qp* tag0 = verbs_.ibv_create_qp(pd_, &tag0Attr);
+  ASSERT_NE(tag0, nullptr);
+  struct ibv_qp_init_attr_ex tag1Attr{};
+  tag1Attr.send_cq = cq_;
+  tag1Attr.recv_cq = cq_;
+  tag1Attr.qp_type = IBV_QPT_RC;
+  tag1Attr.comp_mask = IBV_QP_INIT_ATTR_CREATE_FLAGS;
+  tag1Attr.create_flags = IBV_QP_CREATE_SOURCE_QPN;
+  tag1Attr.source_qpn = MetaRoceVerbs::combineQpAndTag(
+      MetaRoceVerbs::qpAndTagToQp(tag0->qp_num), 1);
+  struct ibv_qp* tag1 = verbs_.ibv_create_qp_ex(&context_, &tag1Attr);
+  ASSERT_NE(tag1, nullptr);
+  SCOPE_EXIT {
+    EXPECT_EQ(verbs_.ibv_destroy_qp(tag1), 0);
+    EXPECT_EQ(verbs_.ibv_destroy_qp(tag0), 0);
+  };
+  struct ibv_qp_attr initAttr{.qp_state = IBV_QPS_INIT};
+  ASSERT_EQ(verbs_.ibv_modify_qp(tag0, &initAttr, IBV_QP_STATE), 0)
+      << "precondition: the queue pair must be in INIT for the posts below";
+
+  constexpr uint64_t kReceivesPerTag = 4;
+  const std::array<struct ibv_qp*, 2> tags{tag0, tag1};
+  for (size_t t = 0; t < tags.size(); ++t) {
+    for (uint64_t i = 0; i < kReceivesPerTag; ++i) {
+      struct ibv_recv_wr recvWr{.wr_id = t * kReceivesPerTag + i};
+      struct ibv_recv_wr* badRecvWr = nullptr;
+      ASSERT_EQ(verbs_.ibv_post_recv(tags[t], &recvWr, &badRecvWr), 0)
+          << "precondition: ibv_post_recv accepts a receive in INIT";
+    }
+  }
+
+  struct ibv_qp_attr errAttr{.qp_state = IBV_QPS_ERR};
+  for (auto* tag : tags) {
+    ASSERT_EQ(verbs_.ibv_modify_qp(tag, &errAttr, IBV_QP_STATE), 0)
+        << "precondition: the caller's sequential error transitions succeed";
+  }
+
+  std::array<uint64_t, 2> nextWrIdPerTag{0, kReceivesPerTag};
+  for (uint64_t i = 0; i < tags.size() * kReceivesPerTag; ++i) {
+    struct ibv_wc wc{};
+    ASSERT_TRUE(pollOneCompletion(verbs_, cq_, wc))
+        << "each receive posted before the error must complete; " << i << " of "
+        << tags.size() * kReceivesPerTag << " did";
+    EXPECT_EQ(wc.status, IBV_WC_WR_FLUSH_ERR)
+        << "the status must tell the caller receive " << wc.wr_id
+        << " was flushed rather than filled";
+    const size_t tag = wc.wr_id / kReceivesPerTag;
+    ASSERT_LT(tag, tags.size()) << "a completion must name a posted receive";
+    EXPECT_EQ(wc.wr_id, nextWrIdPerTag[tag]++)
+        << "a Tag's receives flush once each, in the order they were posted";
+  }
+  struct ibv_wc extra{};
+  EXPECT_EQ(verbs_.ibv_poll_cq(cq_, 1, &extra), 0)
+      << "each receive completes once; another completion would report a "
+         "buffer the caller has already reclaimed";
+}
+
+TEST_F(VerbsTest, AnErrorFromInitLeavesTheSharedReceiveQueueItsReceive) {
+  struct ibv_srq_init_attr srqInitAttr{
+      .attr = ibv_srq_attr{.max_wr = 1, .max_sge = 1}};
+  struct ibv_srq* srq = verbs_.ibv_create_srq(pd_, &srqInitAttr);
+  ASSERT_NE(srq, nullptr);
+  struct ibv_qp_init_attr init{.send_cq = cq_, .recv_cq = cq_, .srq = srq};
+  struct ibv_qp* ibvqp = verbs_.ibv_create_qp(pd_, &init);
+  ASSERT_NE(ibvqp, nullptr);
+  SCOPE_EXIT {
+    EXPECT_EQ(verbs_.ibv_destroy_qp(ibvqp), 0);
+    EXPECT_EQ(verbs_.ibv_destroy_srq(srq), 0);
+  };
+  struct ibv_qp_attr attr{.qp_state = IBV_QPS_INIT};
+  ASSERT_EQ(verbs_.ibv_modify_qp(ibvqp, &attr, IBV_QP_STATE), 0)
+      << "precondition: the queue pair must be in INIT to enter the error "
+         "state before RTR";
+  struct ibv_recv_wr srqWr{.wr_id = 1};
+  struct ibv_recv_wr* badRecvWr = nullptr;
+  ASSERT_EQ(verbs_.ibv_post_srq_recv(srq, &srqWr, &badRecvWr), 0)
+      << "precondition: the shared queue must hold a receive to leave alone";
+
+  attr.qp_state = IBV_QPS_ERR;
+  ASSERT_EQ(verbs_.ibv_modify_qp(ibvqp, &attr, IBV_QP_STATE), 0)
+      << "precondition: the queue pair must enter the error state";
+  struct ibv_send_wr sendWr{
+      .wr_id = 2,
+      .opcode = IBV_WR_SEND,
+      .send_flags = IBV_SEND_SIGNALED,
+  };
+  struct ibv_send_wr* badSendWr = nullptr;
+  ASSERT_EQ(verbs_.ibv_post_send(ibvqp, &sendWr, &badSendWr), 0)
+      << "precondition: ibv_post_send accepts a send on an errored queue pair";
+  struct ibv_wc wc{};
+  ASSERT_TRUE(pollOneCompletion(verbs_, cq_, wc))
+      << "precondition: the send's flush shows the errored queue pair has "
+         "consumed its posted work";
+  ASSERT_EQ(wc.wr_id, sendWr.wr_id)
+      << "a shared receive belongs to the queue, so one queue pair's error "
+         "must not flush it";
+
+  EXPECT_EQ(verbs_.ibv_poll_cq(cq_, 1, &wc), 0)
+      << "the errored queue pair must complete only its own work request";
+  struct ibv_recv_wr pastDepth{.wr_id = 3};
+  EXPECT_EQ(verbs_.ibv_post_srq_recv(srq, &pastDepth, &badRecvWr), ENOMEM)
+      << "the shared queue must still hold its receive for the queue pairs "
+         "it serves, so a post past its depth of one is refused";
+}
+
 /*
  * A work request that fails local validation reports its error only after the
  * requests posted before it. Those flush first, in posting order, so a caller
