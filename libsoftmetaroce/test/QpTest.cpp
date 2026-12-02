@@ -1447,10 +1447,10 @@ TEST_F(QpTest, AFrameSelectivelyAckedWhileQueuedIsNotRetransmitted) {
 }
 
 /*
- * The setup the give-up tests share: one flow carrying one message, a window
- * that starts at fsn 10, and the frames the caller lists already in the
- * tracker. Each test then says only what is its own -- what it does to the
- * message, the ack that arrives, and what must follow.
+ * The setup the give-up and ack-validation tests share: one flow carrying
+ * one message, a window that starts at fsn 10, and the frames the caller
+ * lists already in the tracker. Each test then says only what is its own --
+ * what it does to the message, the ack that arrives, and what must follow.
  *
  * Frames are added in the order given and take consecutive fsns from 10, so
  * `posns[i]` is the posn of the frame at fsn 10 + i.
@@ -1463,6 +1463,10 @@ struct TrackedMessageFixture {
   std::unique_ptr<char[]> payload;
   std::unique_ptr<SendWqe> wqe;
   std::vector<uint32_t> posns;
+
+  static std::vector<Flow::FsnState> unackedFrames(size_t count) {
+    return std::vector(count, Flow::FsnState::UNACKED);
+  }
 
   TrackedMessageFixture(
       QpArbiter& arbiter,
@@ -1509,7 +1513,7 @@ TEST_F(QpTest, BrnrAndAckForOneMessageKeepsTheTagBlocked) {
       qp,
       mtu,
       initialTag,
-      {Flow::FsnState::UNACKED, Flow::FsnState::UNACKED},
+      TrackedMessageFixture::unackedFrames(2),
       /*sndCur=*/12);
   BitVector<AckHeader::kAckTrackerBits> rnrBits;
   rnrBits.setBit(0);
@@ -2854,10 +2858,7 @@ TEST_F(QpTest, AbandonedFramesAreReturnedToTheCongestionWindow) {
       qp,
       mtu,
       initialTag,
-      {Flow::FsnState::UNACKED,
-       Flow::FsnState::UNACKED,
-       Flow::FsnState::UNACKED,
-       Flow::FsnState::UNACKED},
+      TrackedMessageFixture::unackedFrames(4),
       /*sndCur=*/10);
   auto* const flow = fixture.flow;
   auto& txState = *fixture.txState;
@@ -2907,7 +2908,7 @@ TEST_F(QpTest, ABrnrdFrameAbandonedLaterIsAccountedOnce) {
       qp,
       mtu,
       initialTag,
-      {Flow::FsnState::UNACKED, Flow::FsnState::UNACKED},
+      TrackedMessageFixture::unackedFrames(2),
       /*sndCur=*/10);
   auto* const flow = fixture.flow;
   auto& txState = *fixture.txState;
@@ -3346,7 +3347,7 @@ TEST_F(QpTest, AnRtoScanInTheFailureWindowQueuesNoRetransmission) {
       qp,
       mtu,
       initialTag,
-      {Flow::FsnState::UNACKED, Flow::FsnState::UNACKED},
+      TrackedMessageFixture::unackedFrames(2),
       /*sndCur=*/10,
       /*messageFrames=*/4);
   auto* const flow = fixture.flow;
@@ -3389,7 +3390,12 @@ TEST_F(QpTest, ARetransmissionQueuedBeforeTheFailureIsNotSent) {
   // The timer this test reads has to stay scheduled through the read.
   ScopedSuppressedTxTimers suppressTimers;
   TrackedMessageFixture fixture(
-      arbiter, qp, mtu, initialTag, {Flow::FsnState::UNACKED}, /*sndCur=*/10);
+      arbiter,
+      qp,
+      mtu,
+      initialTag,
+      TrackedMessageFixture::unackedFrames(1),
+      /*sndCur=*/10);
   auto* const flow = fixture.flow;
   auto* const wqe = fixture.wqe.get();
   flow->restartRetransmissionTimerForTest();
@@ -3427,7 +3433,7 @@ TEST_F(QpTest, AQueuedRetransmissionIsDroppedOnceItsTagIsInError) {
       qp,
       mtu,
       initialTag,
-      {Flow::FsnState::UNACKED, Flow::FsnState::UNACKED},
+      TrackedMessageFixture::unackedFrames(2),
       /*sndCur=*/10,
       /*messageFrames=*/4);
   auto* const flow = fixture.flow;
@@ -3528,10 +3534,7 @@ TEST_F(QpTest, RtoAbandonsAFailingWqesFrameInsteadOfRetransmitting) {
       qp,
       mtu,
       initialTag,
-      {Flow::FsnState::UNACKED,
-       Flow::FsnState::UNACKED,
-       Flow::FsnState::UNACKED,
-       Flow::FsnState::UNACKED},
+      TrackedMessageFixture::unackedFrames(4),
       /*sndCur=*/10,
       /*messageFrames=*/8);
   auto* const flow = fixture.flow;
@@ -3964,10 +3967,7 @@ TEST_F(QpTest, AnAckWithOverlappingSackAndBrnrBitsIsDiscarded) {
       qp,
       mtu,
       initialTag,
-      {Flow::FsnState::UNACKED,
-       Flow::FsnState::UNACKED,
-       Flow::FsnState::UNACKED,
-       Flow::FsnState::UNACKED},
+      TrackedMessageFixture::unackedFrames(4),
       /*sndCur=*/14);
   auto* const flow = fixture.flow;
   auto& txState = *fixture.txState;
@@ -4027,10 +4027,7 @@ TEST_F(QpTest, AnAckWhoseCdmsnPrecedesTheNextTransmitMsnIsProcessed) {
       qp,
       mtu,
       initialTag,
-      {Flow::FsnState::UNACKED,
-       Flow::FsnState::UNACKED,
-       Flow::FsnState::UNACKED,
-       Flow::FsnState::UNACKED},
+      TrackedMessageFixture::unackedFrames(4),
       /*sndCur=*/14);
   auto* const flow = fixture.flow;
   auto& txState = *fixture.txState;
@@ -4054,10 +4051,7 @@ TEST_F(QpTest, AnAckWhoseCdmsnReachesTheNextTransmitMsnIsDiscarded) {
       qp,
       mtu,
       initialTag,
-      {Flow::FsnState::UNACKED,
-       Flow::FsnState::UNACKED,
-       Flow::FsnState::UNACKED,
-       Flow::FsnState::UNACKED},
+      TrackedMessageFixture::unackedFrames(4),
       /*sndCur=*/14);
   auto* const flow = fixture.flow;
   auto& txState = *fixture.txState;
@@ -4083,7 +4077,7 @@ TEST_F(QpTest, AnAckTellsTheControllerWhetherDataIsWaitingToBeSent) {
       qp,
       mtu,
       initialTag,
-      {Flow::FsnState::UNACKED, Flow::FsnState::UNACKED},
+      TrackedMessageFixture::unackedFrames(2),
       /*sndCur=*/10);
   ASSERT_EQ(qp.getUnsentPosnCount(), 0u)
       << "precondition: the fixture's frames belong to work no tag holds, so "
@@ -4109,10 +4103,7 @@ TEST_F(QpTest, AnAckClaimingAFrameNotYetSentIsDiscardedWhole) {
       qp,
       mtu,
       initialTag,
-      {Flow::FsnState::UNACKED,
-       Flow::FsnState::UNACKED,
-       Flow::FsnState::UNACKED,
-       Flow::FsnState::UNACKED},
+      TrackedMessageFixture::unackedFrames(4),
       /*sndCur=*/10);
   auto* const flow = fixture.flow;
   auto& txState = *fixture.txState;
@@ -4295,7 +4286,12 @@ TEST_F(QpTest, AnAckForAnAlreadyAbandonedFrameIsNotCountedTwice) {
  */
 TEST_F(QpTest, BrnrOnAFailingWqeAbandonsRatherThanWaitingToResend) {
   TrackedMessageFixture fixture(
-      arbiter, qp, mtu, initialTag, {Flow::FsnState::UNACKED}, /*sndCur=*/11);
+      arbiter,
+      qp,
+      mtu,
+      initialTag,
+      TrackedMessageFixture::unackedFrames(1),
+      /*sndCur=*/11);
   auto* const flow = fixture.flow;
   auto& txState = *fixture.txState;
   auto* const wqe = fixture.wqe.get();
@@ -6376,7 +6372,7 @@ TEST_F(QpTest, AnHrnrIsReportedWithoutItsReservedRateHint) {
       qp,
       mtu,
       initialTag,
-      {Flow::FsnState::UNACKED, Flow::FsnState::UNACKED},
+      TrackedMessageFixture::unackedFrames(2),
       /*sndCur=*/12);
   const AckHeader hrnr =
       AckHeader::AckHeaderBuilder()
