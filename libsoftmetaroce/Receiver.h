@@ -141,8 +141,8 @@ class Receiver : public folly::NonCopyableNonMovable {
   // lock is released: teardown drains the readers before destroying a Qp.
   Qp* findQp(uint32_t qpn);
 
-  // Per-packet receive processing (QP lookup, RxFlow, ACK/NAK), on a reader
-  // thread. With multiple readers a per-QP lock serializes a QP's processing.
+  // Per-packet receive processing (QP lookup, RxFlow, ACK/NAK), serialized per
+  // QP by Qp::receiveLock().
   void processIngress(
       std::unique_ptr<IngressPacket> ingressPacket,
       const folly::IPAddress& localAddr,
@@ -229,13 +229,6 @@ class Receiver : public folly::NonCopyableNonMovable {
   // An EventBase cannot be moved and a deque never relocates; [0] always
   // exists, [1..] only when libsoftmetaroce_recv_threads > 1.
   std::deque<ReaderThread> readerThreads_;
-
-  // Caches readerThreads_.size() > 1.
-  bool multiReader_{false};
-
-  // A modifier's timer thread costs the reader threads their exclusion just as
-  // a second reader would. Set per reader; multiReader_ short-circuits it.
-  bool modifierDefersReceive_{false};
 
   // Counters.
   std::atomic<uint64_t> unsupportedVersionDiscards_{0};

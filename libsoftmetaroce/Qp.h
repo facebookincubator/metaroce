@@ -823,8 +823,7 @@ class Qp {
     return estQpRttNs_;
   }
 
-  // Serializes a QP's receive processing across reader threads, which
-  // SO_REUSEPORT spreads its packets over; not taken with a single reader.
+  // Serializes a QP's receive processing across concurrent packet sources.
   // Lock ordering: callers release the qpNumToQp_ map lock before taking this;
   // the two are never held together, so no lock-acquisition-order deadlock.
   [[nodiscard]] std::mutex& receiveLock() {
@@ -834,9 +833,8 @@ class Qp {
   // Serializes a receiver applying an ACK inline against the sender's arbiter
   // visit, the two writers of this QP's transmit state where the sender does
   // not own it alone; unengaged in the mode that hands ACKs over instead. It
-  // sits under receiveLock_, which a multi-reader receiver is already holding
-  // when it gets here, and above every transmit lock, which both sites take
-  // under it.
+  // sits under receiveLock_, which the receiver is already holding when it
+  // gets here, and above every transmit lock, which both sites take under it.
   [[nodiscard]] std::unique_lock<std::mutex> lockForInlineAckApply() {
     return usesSingleOwnerRxRing() ? std::unique_lock<std::mutex>()
                                    : std::unique_lock<std::mutex>(txStateLock_);

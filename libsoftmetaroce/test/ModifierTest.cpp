@@ -2788,7 +2788,8 @@ TEST(ModifierDeferredReceiveTest, ACompositeReportsWhateverAnyLinkReports) {
           /*modificationTimes=*/std::nullopt)));
   deferring.push_back(reorderModifierFor(Direction::Rx, Unit::TimeUs));
   EXPECT_TRUE(CompositeModifier(std::move(deferring)).mayDeferReceive())
-      << "one deferring link is enough to cost the reader thread its exclusion";
+      << "one deferring link is enough for the composite to report deferred "
+         "receive";
 
   std::vector<std::unique_ptr<Modifier>> notDeferring;
   notDeferring.push_back(pacingModifierFor(Direction::Tx));

@@ -104,8 +104,8 @@ the other, rather than trying to interleave two writers over the finer locks.
 
 It sits **above** every lock in the order above -- both sites take it with no
 `sndCur`, `freeSem_`, `wqeRetirementMutex_`, or `TagSet` lock held, and both go
-on to take those under it -- and **below** `receiveLock_`, which a multi-reader
-receiver is already holding by the time it reaches the inline apply. No path
+on to take those under it -- and **below** `receiveLock_`, which the receiver
+is already holding by the time it reaches the inline apply. No path
 takes `receiveLock_` under this one, so that pair has a single order and cannot
 form a cycle. Keep both halves: taking this from inside the datapath, or
 `receiveLock_` under it, inverts one of them.

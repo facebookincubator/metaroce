@@ -109,7 +109,6 @@ Receiver::Receiver(
   CHECK(replySender_) << "a Receiver needs a reply sender for NAK, HRNR, and "
                          "ping replies";
   const uint32_t numReaders = FLAGS_libsoftmetaroce_recv_threads;
-  multiReader_ = numReaders > 1;
   for (uint32_t i = 0; i < numReaders; ++i) {
     readerThreads_.emplace_back();
   }
@@ -199,7 +198,7 @@ void Receiver::createSocketForAddress(
   socket.setRecvTos(true);
   // Bind several reader sockets to the same port so the kernel load-balances
   // datagrams across them by 4-tuple. Must precede bind().
-  if (multiReader_) {
+  if (readerThreads_.size() > 1) {
     socket.setReusePort(true);
   }
   // Raise SO_RCVBUF to the target; leaves it alone if the default is known to
@@ -225,11 +224,6 @@ void Receiver::createSocketForAddress(
   // socket buffer size is set during bind(), check actual size
   socket.checkRcvBuf();
   socket.setRxZeroChksum6(true);
-  // Before resumeRead: the first packet may arrive on the next line, and its
-  // dispatch reads this.
-  if (socket.mayDeferReceive()) {
-    modifierDefersReceive_ = true;
-  }
   socket.resumeRead(
       [this, localAddr, entry](std::unique_ptr<IngressPacket> ingressPacket) {
         processIngress(std::move(ingressPacket), localAddr, entry);
@@ -390,10 +384,7 @@ void Receiver::processIngress(
 
   // Released before writeReply() so ReplySender never runs under
   // Qp::receiveLock().
-  std::unique_lock<std::mutex> recvGuard;
-  if (multiReader_ || modifierDefersReceive_) {
-    recvGuard = std::unique_lock<std::mutex>(qp.receiveLock());
-  }
+  std::unique_lock<std::mutex> recvGuard(qp.receiveLock());
 
   const uint32_t srcQp = rxBaseHeader.getSrcQp();
   const uint32_t expectedRemoteQp = qp.getRemoteQpNum();
@@ -648,7 +639,7 @@ std::unique_ptr<PingPacket> Receiver::makePingResponse(
   // Guards the QP reads below against a concurrent data packet mutating the
   // same QP (see processIngress).
   std::unique_lock<std::mutex> recvGuard;
-  if (qp != nullptr && (multiReader_ || modifierDefersReceive_)) {
+  if (qp != nullptr) {
     recvGuard = std::unique_lock<std::mutex>(qp->receiveLock());
   }
   const uint32_t receiveFlowCount =

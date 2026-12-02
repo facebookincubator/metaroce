@@ -39,9 +39,8 @@ static BitVector<AckHeader::kAckTrackerBits> buildBitVectorForState(
   return bv;
 }
 
-// Single-writer: called only from the Receiver's processIngress (one
-// EventBase thread per RxFlow). Concurrent writers would mix fields
-// from different ACKs in pendingAck_.
+// Single-writer: callers hold Qp::receiveLock(). Concurrent writers would mix
+// fields from different ACKs in pendingAck_.
 void RxFlow::setPendingAck(AckHeader ackHeader, uint16_t ingressSourcePort) {
   if (lastIngressSourcePort_.has_value() &&
       ingressSourcePort != *lastIngressSourcePort_) {
