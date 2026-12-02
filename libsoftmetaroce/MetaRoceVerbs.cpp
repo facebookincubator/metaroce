@@ -498,6 +498,12 @@ MetaRoceVerbs::MetaRoceVerbs(
   controlSender_ = std::make_unique<ControlSender>(socketMaker_);
   pingController_ = std::make_unique<PingController>(
       *controlSender_, metaRoceSendToPort_, &activePortSet_);
+  receiver_ = std::make_unique<Receiver>(
+      qpNumToQp_,
+      *pingController_,
+      metaRoceSendToPort_,
+      makeReplySender(),
+      &activePortSet_);
 }
 
 MetaRoceVerbs::MetaRoceVerbs() : MetaRoceVerbs(modifierConfigFilePath()) {}
@@ -1845,9 +1851,9 @@ int MetaRoceVerbs::ibv_modify_qp(
     const auto& entry = gid_table_[sgid_index];
     auto localAddr = gidEntryToIPAddress(entry);
 
-    // Make sure we have a receiver for this local address
+    // Make sure we have a receive loop listening on this local address
     try {
-      (void)getReceiver(localAddr, entry);
+      (void)getReceiveLoop(localAddr, entry);
     } catch (const folly::AsyncSocketException& e) {
       return withErrno(socketFailureErrno(e, "ibv_modify_qp receiver"));
     }
@@ -2531,21 +2537,17 @@ void MetaRoceVerbs::tearDownQp(std::unique_ptr<Qp> qp) {
     ibvQps.emplace_back(tag.getIbvQp());
   }
   // Wait out any reader still holding a Qp* read before the erase. Drain off
-  // receiversMutex_ (drainInFlightReceives() blocks cross-thread); the
-  // snapshot is safe as receivers are only added, never removed.
-  std::vector<Receiver*> receivers;
+  // receiveLoopsMutex_ (drainInFlightReceives() blocks cross-thread); the
+  // snapshot is safe as receive loops are only created, never removed.
+  std::array<SocketReceiveLoop*, 2> loops{};
   {
-    std::lock_guard<std::mutex> lock(receiversMutex_);
-    receivers.reserve(receivers_.size() + alternateReceivers_.size());
-    for (auto& [_, receiver] : receivers_) {
-      receivers.push_back(receiver.get());
-    }
-    for (auto& [_, receiver] : alternateReceivers_) {
-      receivers.push_back(receiver.get());
-    }
+    std::lock_guard<std::mutex> lock(receiveLoopsMutex_);
+    loops = {primaryReceiveLoop_.get(), alternateReceiveLoop_.get()};
   }
-  for (auto* receiver : receivers) {
-    CHECK_NOTNULL(receiver)->drainInFlightReceives();
+  for (auto* loop : loops) {
+    if (loop != nullptr) {
+      loop->drainInFlightReceives();
+    }
   }
   const uint32_t releasedQpNum = queuePair.getLocalQpNum();
   qp.reset();
@@ -2951,9 +2953,9 @@ int MetaRoceVerbs::sendPing(
   const auto& entry = gid_table_[sgidIndex];
   auto localAddr = gidEntryToIPAddress(entry);
 
-  // Ensure a receiver exists for this local address so we can receive
+  // Ensure a receive loop exists for this local address so we can receive
   // the PING_RESPONSE from the remote side.
-  (void)getReceiver(localAddr, entry);
+  (void)getReceiveLoop(localAddr, entry);
 
   try {
     auto result = folly::coro::blockingWait(pingController_->co_sendPing(

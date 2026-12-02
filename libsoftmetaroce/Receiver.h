@@ -17,32 +17,27 @@
 #pragma once
 
 #include <folly/Function.h>
+#include <folly/IPAddress.h>
+#include <folly/SocketAddress.h>
 #include <folly/Synchronized.h>
 #include <folly/Utility.h>
-#include <folly/io/async/AsyncUDPSocket.h>
-#include <folly/io/async/EventBase.h>
-#include <gflags/gflags_declare.h>
+#include <infiniband/verbs.h>
 #include <libsoftmetaroce/Constants.h>
 #include <libsoftmetaroce/Ecn.h>
+#include <libsoftmetaroce/IngressPacket.h>
 #include <libsoftmetaroce/Qp.h>
 #include <libsoftmetaroce/RxFlow.h>
 #include <libsoftmetaroce/TxFlow.h>
-#include <libsoftmetaroce/WireChannel.h>
 #include <libsoftmetaroce/codec/BaseHeader.h>
 #include <libsoftmetaroce/codec/DataHeader.h>
 #include <libsoftmetaroce/codec/PingHeader.h>
 #include <atomic>
-#include <functional>
 #include <memory>
 #include <optional>
-#include <vector>
-
-DECLARE_uint32(libsoftmetaroce_recv_threads);
 
 namespace libsoftmetaroce {
 
 class PingController;
-class SocketReceiveLoop;
 
 inline constexpr uint8_t kHrnrBackoffTimeExp = kDefaultRnrBackoffTimeExp;
 
@@ -63,41 +58,10 @@ class Receiver : public folly::NonCopyableNonMovable {
       ReplySender replySender,
       const std::atomic<uint16_t>* activePortSet = nullptr);
 
-  // Constructor for multiple local addresses (multi-GID support). Owns an
-  // internal SocketReceiveLoop for those addresses.
-  explicit Receiver(
-      std::vector<folly::IPAddress> localAddrs,
-      folly::Synchronized<folly::F14FastMap<uint32_t, std::unique_ptr<Qp>>>&
-          qpNumToQp,
-      const std::function<std::pair<
-          std::unique_ptr<folly::AsyncUDPSocket>,
-          std::unique_ptr<Modifier>>(folly::EventBase*)>& socketMaker,
-      const uint16_t metaRoceBindToPort,
-      const uint16_t metaRoceSendToPort,
-      PingController& pingController,
-      ReplySender replySender,
-      const ibv_gid_entry& gidEntry = ibv_gid_entry{},
-      const std::atomic<uint16_t>* activePortSet = nullptr);
-
-  // Legacy constructor for single local address (backwards compatibility).
-  explicit Receiver(
-      folly::IPAddress localAddr,
-      folly::Synchronized<folly::F14FastMap<uint32_t, std::unique_ptr<Qp>>>&
-          qpNumToQp,
-      const std::function<std::pair<
-          std::unique_ptr<folly::AsyncUDPSocket>,
-          std::unique_ptr<Modifier>>(folly::EventBase*)>& socketMaker,
-      const uint16_t metaRoceBindToPort,
-      const uint16_t metaRoceSendToPort,
-      PingController& pingController,
-      ReplySender replySender,
-      const ibv_gid_entry& gidEntry = ibv_gid_entry{},
-      const std::atomic<uint16_t>* activePortSet = nullptr);
-
   Receiver(Receiver&&) = delete;
   Receiver& operator=(Receiver&&) = delete;
 
-  ~Receiver();
+  ~Receiver() = default;
 
   // Supports concurrent calls, runs on the caller's thread, and sends any
   // reply through the reply sender before returning. A caller destroying a Qp
@@ -107,37 +71,12 @@ class Receiver : public folly::NonCopyableNonMovable {
       const folly::IPAddress& localAddr,
       const ibv_gid_entry& gidEntry) noexcept;
 
-  void addLocalAddress(
-      folly::IPAddress localAddr,
-      const std::function<std::pair<
-          std::unique_ptr<folly::AsyncUDPSocket>,
-          std::unique_ptr<Modifier>>(folly::EventBase*)>& socketMaker,
-      const uint16_t metaRoceBindToPort,
-      const ibv_gid_entry& entry = ibv_gid_entry{});
-
-  bool hasLocalAddress(const folly::IPAddress& addr) const;
-
-  void drainInFlightReceives();
-
   [[nodiscard]] uint64_t getUnsupportedVersionDiscardCount() const {
     return unsupportedVersionDiscards_.load(std::memory_order_relaxed);
   }
 
   [[nodiscard]] uint64_t getSrcQpMismatchDiscardCount() const {
     return srcQpMismatchDiscards_.load(std::memory_order_relaxed);
-  }
-
-  folly::EventBase& readerEventBaseForTest(size_t index = 0);
-
-  // Test-only: delivers a decoded packet as if it arrived on localAddr.
-  void processIngressForTest(
-      std::unique_ptr<IngressPacket> ingressPacket,
-      const folly::IPAddress& localAddr = {},
-      const ibv_gid_entry& gidEntry = {}) noexcept {
-    onPacket(
-        std::move(ingressPacket),
-        localAddr.empty() ? defaultLocalAddr_ : localAddr,
-        gidEntry);
   }
 
  private:
@@ -201,18 +140,9 @@ class Receiver : public folly::NonCopyableNonMovable {
   // Configuration.
   const uint16_t metaRoceSendToPort_; // for naks we send without state.
 
-  // Runtime state.
-  // Owned receive loop when constructed with local addresses; reset in
-  // ~Receiver() before other members are destroyed so reader threads stop
-  // first.
-  std::unique_ptr<SocketReceiveLoop> receiveLoop_;
-
   // Counters.
   std::atomic<uint64_t> unsupportedVersionDiscards_{0};
   std::atomic<uint64_t> srcQpMismatchDiscards_{0};
-
-  // Test-only support.
-  folly::IPAddress defaultLocalAddr_;
 
   [[nodiscard]] uint16_t loadActivePortSet() const {
     return activePortSet_ ? activePortSet_->load(std::memory_order_relaxed) : 0;

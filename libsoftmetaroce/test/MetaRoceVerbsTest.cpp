@@ -2037,14 +2037,14 @@ TEST(MetaRoceVerbsTest, DestroyQpWaitsForInFlightReceive) {
   ASSERT_NE(qp, nullptr) << "connected QP must exist before the destroy race";
   ASSERT_FALSE(qp->getLocalAddrs().empty())
       << "connected QP must carry a local GID so we can reach its receiver";
-  auto* receiver = verbs.getReceiver(*qp->getLocalAddrs().begin());
+  auto* receiveLoop = verbs.getReceiveLoop(*qp->getLocalAddrs().begin());
 
   folly::Baton<> readerHoldingQp;
   folly::Baton<> qpErased;
   folly::Baton<> readerTouchedQp;
-  // Mimic processIngress holding the raw Qp* past the map lock, on the reader
+  // Mimic onPacket holding the raw Qp* past the map lock, on the reader
   // thread, across the window in which ibv_destroy_qp runs.
-  receiver->readerEventBaseForTest().runInEventBaseThread([&]() {
+  receiveLoop->readerEventBaseForTest().runInEventBaseThread([&]() {
     Qp* held = qp;
     readerHoldingQp.post();
     qpErased.wait();
@@ -4502,7 +4502,7 @@ TEST(
     MetaRoceVerbsTest,
     AnAlternatePortAnotherProcessHoldsStillLeavesAReceiver) {
   libsoftmetaroce::MetaRoceVerbs verbs(alternatePortBindFailing(EADDRINUSE));
-  EXPECT_NE(verbs.getReceiver(folly::IPAddressV6("fc00::1")), nullptr)
+  EXPECT_NE(verbs.getReceiveLoop(folly::IPAddressV6("fc00::1")), nullptr)
       << "the alternate port is a second way in, so losing it to another "
          "process leaves the address served rather than unreachable";
 }
@@ -4510,7 +4510,7 @@ TEST(
 TEST(MetaRoceVerbsTest, AnAlternatePortFailingToBindForAnyOtherReasonThrows) {
   libsoftmetaroce::MetaRoceVerbs verbs(alternatePortBindFailing(EACCES));
   EXPECT_THROW(
-      (void)verbs.getReceiver(folly::IPAddressV6("fc00::1")),
+      (void)verbs.getReceiveLoop(folly::IPAddressV6("fc00::1")),
       folly::AsyncSocketException)
       << "only a port already in use is expected there, so any other bind "
          "failure reaches the caller rather than leaving a receiver that "

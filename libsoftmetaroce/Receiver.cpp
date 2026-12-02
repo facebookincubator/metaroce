@@ -19,7 +19,6 @@
 #include <libsoftmetaroce/Constants.h>
 #include <libsoftmetaroce/PingController.h>
 #include <libsoftmetaroce/Receiver.h>
-#include <libsoftmetaroce/SocketReceiveLoop.h>
 #include <mutex>
 
 namespace libsoftmetaroce {
@@ -38,88 +37,6 @@ Receiver::Receiver(
       metaRoceSendToPort_{metaRoceSendToPort} {
   CHECK(replySender_) << "a Receiver needs a reply sender for NAK, HRNR, and "
                          "ping replies";
-}
-
-Receiver::Receiver(
-    std::vector<folly::IPAddress> localAddrs,
-    folly::Synchronized<folly::F14FastMap<uint32_t, std::unique_ptr<Qp>>>&
-        qpNumToQp,
-    const std::function<std::pair<
-        std::unique_ptr<folly::AsyncUDPSocket>,
-        std::unique_ptr<Modifier>>(folly::EventBase*)>& socketMaker,
-    const uint16_t metaRoceBindToPort,
-    const uint16_t metaRoceSendToPort,
-    PingController& pingController,
-    ReplySender replySender,
-    const ibv_gid_entry& gidEntry,
-    const std::atomic<uint16_t>* activePortSet)
-    : Receiver(
-          qpNumToQp,
-          pingController,
-          metaRoceSendToPort,
-          std::move(replySender),
-          activePortSet) {
-  if (!localAddrs.empty()) {
-    defaultLocalAddr_ = localAddrs.front();
-  }
-  receiveLoop_ = std::make_unique<SocketReceiveLoop>(
-      std::move(localAddrs), *this, socketMaker, metaRoceBindToPort, gidEntry);
-}
-
-Receiver::Receiver(
-    folly::IPAddress localAddr,
-    folly::Synchronized<folly::F14FastMap<uint32_t, std::unique_ptr<Qp>>>&
-        qpNumToQp,
-    const std::function<std::pair<
-        std::unique_ptr<folly::AsyncUDPSocket>,
-        std::unique_ptr<Modifier>>(folly::EventBase*)>& socketMaker,
-    const uint16_t metaRoceBindToPort,
-    const uint16_t metaRoceSendToPort,
-    PingController& pingController,
-    ReplySender replySender,
-    const ibv_gid_entry& gidEntry,
-    const std::atomic<uint16_t>* activePortSet)
-    : Receiver(
-          std::vector<folly::IPAddress>{std::move(localAddr)},
-          qpNumToQp,
-          socketMaker,
-          metaRoceBindToPort,
-          metaRoceSendToPort,
-          pingController,
-          std::move(replySender),
-          gidEntry,
-          activePortSet) {}
-
-Receiver::~Receiver() {
-  receiveLoop_.reset();
-}
-
-void Receiver::addLocalAddress(
-    folly::IPAddress localAddr,
-    const std::function<std::pair<
-        std::unique_ptr<folly::AsyncUDPSocket>,
-        std::unique_ptr<Modifier>>(folly::EventBase*)>& socketMaker,
-    const uint16_t metaRoceBindToPort,
-    const ibv_gid_entry& entry) {
-  CHECK_NOTNULL(receiveLoop_.get())
-      ->addLocalAddress(localAddr, socketMaker, metaRoceBindToPort, entry);
-  if (defaultLocalAddr_.empty()) {
-    defaultLocalAddr_ = std::move(localAddr);
-  }
-}
-
-bool Receiver::hasLocalAddress(const folly::IPAddress& addr) const {
-  return receiveLoop_ && receiveLoop_->hasLocalAddress(addr);
-}
-
-void Receiver::drainInFlightReceives() {
-  if (receiveLoop_) {
-    receiveLoop_->drainInFlightReceives();
-  }
-}
-
-folly::EventBase& Receiver::readerEventBaseForTest(size_t index) {
-  return CHECK_NOTNULL(receiveLoop_.get())->readerEventBaseForTest(index);
 }
 
 Qp* Receiver::findQp(uint32_t qpn) {

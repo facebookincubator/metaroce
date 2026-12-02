@@ -38,6 +38,7 @@
 #include <libsoftmetaroce/Receiver.h>
 #include <libsoftmetaroce/Sender.h>
 #include <libsoftmetaroce/SharedReceiveQueue.h>
+#include <libsoftmetaroce/SocketReceiveLoop.h>
 #include <libsoftmetaroce/congestion_control/CongestionControllerFactory.h>
 #include <atomic>
 #include <deque>
@@ -93,8 +94,9 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
   explicit MetaRoceVerbs();
 
   ~MetaRoceVerbs() override {
-    receivers_.clear();
-    alternateReceivers_.clear();
+    primaryReceiveLoop_.reset();
+    alternateReceiveLoop_.reset();
+    receiver_.reset();
     for (ibv_device* device : devices_) {
       delete (device);
     }
@@ -274,66 +276,49 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
   // Extract folly::IPAddress from the binary GID in an ibv_gid_entry.
   static folly::IPAddress gidEntryToIPAddress(const ibv_gid_entry& entry);
 
-  [[nodiscard]] Receiver* getReceiver(
+  [[nodiscard]] Receiver& receiver() {
+    return *CHECK_NOTNULL(receiver_.get());
+  }
+
+  [[nodiscard]] SocketReceiveLoop* getReceiveLoop(
       folly::IPAddress receiverAddr,
       const ibv_gid_entry& entry = ibv_gid_entry{}) {
-    std::lock_guard<std::mutex> lock(receiversMutex_);
-    // Check if any existing receiver already handles this address.
-    for (auto& [_, receiver] : receivers_) {
-      if (receiver->hasLocalAddress(receiverAddr)) {
-        return receiver.get();
-      }
+    std::lock_guard<std::mutex> lock(receiveLoopsMutex_);
+    if (primaryReceiveLoop_ &&
+        primaryReceiveLoop_->hasLocalAddress(receiverAddr)) {
+      return primaryReceiveLoop_.get();
     }
 
-    // If we have a primary receiver, add this address to it.
-    // This ensures all GIDs share the same thread for thread-safe
-    // processing of packets that may belong to the same QP across flows.
-    if (!receivers_.empty()) {
-      Receiver& primaryReceiver =
-          *CHECK_NOTNULL(receivers_.begin()->second.get());
+    // Add every GID to one receive loop to share one set of reader threads
+    // across local addresses.
+    if (primaryReceiveLoop_) {
       LOG(INFO) << "Adding receiver address " << receiverAddr
-                << " to existing receiver";
-      primaryReceiver.addLocalAddress(
+                << " to existing receive loop";
+      primaryReceiveLoop_->addLocalAddress(
           receiverAddr, socketMaker_, metaRoceBindToPort_, entry);
     } else {
-      LOG(INFO) << "Creating receiver on " << receiverAddr;
-      receivers_[receiverAddr] = std::make_unique<Receiver>(
-          receiverAddr,
-          qpNumToQp_,
-          socketMaker_,
-          metaRoceBindToPort_,
-          metaRoceSendToPort_,
-          *pingController_,
-          makeReplySender(),
-          entry,
-          &activePortSet_);
+      LOG(INFO) << "Creating receive loop on " << receiverAddr;
+      primaryReceiveLoop_ = std::make_unique<SocketReceiveLoop>(
+          receiverAddr, *receiver_, socketMaker_, metaRoceBindToPort_, entry);
     }
 
     if (defaultEgressRegistry()
             .getProfile(entry.gid_type)
             .supportsAlternateReceiver) {
-      // The primary listener carries the traffic, so the receiver stands
+      // The primary listener receives the traffic, so the receive loop stands
       // without this second one. Only a port another process holds is
       // tolerable here; any other failure is the caller's to see.
       try {
-        if (!alternateReceivers_.empty()) {
-          Receiver& alternateReceiver =
-              *CHECK_NOTNULL(alternateReceivers_.begin()->second.get());
-          alternateReceiver.addLocalAddress(
+        if (alternateReceiveLoop_) {
+          alternateReceiveLoop_->addLocalAddress(
               receiverAddr, socketMaker_, kMetaRoceBindToPortAlternate, entry);
         } else {
-          auto alternateReceiver = std::make_unique<Receiver>(
+          alternateReceiveLoop_ = std::make_unique<SocketReceiveLoop>(
               receiverAddr,
-              qpNumToQp_,
+              *receiver_,
               socketMaker_,
               kMetaRoceBindToPortAlternate,
-              metaRoceSendToPort_,
-              *pingController_,
-              makeReplySender(),
-              entry,
-              &activePortSet_);
-          alternateReceivers_.emplace(
-              receiverAddr, std::move(alternateReceiver));
+              entry);
         }
       } catch (const folly::AsyncSocketException& e) {
         if (e.getErrno() != EADDRINUSE) {
@@ -344,7 +329,7 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
                      << ": " << e.what();
       }
     }
-    return receivers_.begin()->second.get();
+    return primaryReceiveLoop_.get();
   }
   int sendPing(
       uint8_t sgidIndex,
@@ -502,13 +487,14 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
   std::unique_ptr<ControlSender> controlSender_;
   // dedicated controller for sending/receiving pings
   std::unique_ptr<PingController> pingController_;
-  // to receive, place a socket on both the metaroce port
-  // (receivers_) and the alternate debug port (alternateReceivers_) that
-  // allows receipt on hardware that would collect metaroce port traffic.
-  std::unordered_map<folly::IPAddress, std::unique_ptr<Receiver>> receivers_;
-  std::unordered_map<folly::IPAddress, std::unique_ptr<Receiver>>
-      alternateReceivers_;
-  std::mutex receiversMutex_;
+  // protocol receive processor fed by the receive loops below
+  std::unique_ptr<Receiver> receiver_;
+  // to receive, place a loop on both the metaroce port (primaryReceiveLoop_)
+  // and the alternate debug port (alternateReceiveLoop_) that allows receipt
+  // on hardware that would collect metaroce port traffic.
+  std::unique_ptr<SocketReceiveLoop> primaryReceiveLoop_;
+  std::unique_ptr<SocketReceiveLoop> alternateReceiveLoop_;
+  std::mutex receiveLoopsMutex_;
   CongestionControllerFactory ccFactory_;
 
   bool tryDiscoverMultiport(

@@ -125,17 +125,17 @@ class AckedSendTest : public ::testing::Test {
            "the test to drive";
   }
 
-  // The verbs object builds its receiver while bringing the queue pair up, on
-  // the queue pair's local gid, so the peer is pointed at it only here.
+  // The verbs object builds its receive loop while bringing the queue pair up,
+  // on the queue pair's local gid, so the peer is pointed at it only here.
   void pointPeerAtReceiver() {
     struct ibv_gid_entry entry{};
     ASSERT_EQ(verbs_.ibv_query_gid_ex(context_, 1, 0, &entry, 0), 0)
-        << "precondition: the local gid reads back, or there is no receiver to "
-           "name";
-    Receiver* receiver =
-        verbs_.getReceiver(MetaRoceVerbs::gidEntryToIPAddress(entry), entry);
-    ASSERT_NE(receiver, nullptr);
-    peer_.ackTo(*receiver);
+        << "precondition: the local gid reads back, or there is no receive "
+           "loop to name";
+    SocketReceiveLoop* loop =
+        verbs_.getReceiveLoop(MetaRoceVerbs::gidEntryToIPAddress(entry), entry);
+    ASSERT_NE(loop, nullptr);
+    peer_.ackTo(verbs_.receiver(), *loop);
   }
 
   void registerPayload(uint32_t bytes) {

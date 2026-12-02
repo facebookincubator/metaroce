@@ -24,6 +24,7 @@
 #include <libsoftmetaroce/Ecn.h>
 #include <libsoftmetaroce/IngressPacket.h>
 #include <libsoftmetaroce/Receiver.h>
+#include <libsoftmetaroce/SocketReceiveLoop.h>
 #include <libsoftmetaroce/codec/AckHeader.h>
 #include <libsoftmetaroce/codec/BaseHeader.h>
 #include <libsoftmetaroce/codec/DataHeader.h>
@@ -50,17 +51,18 @@ namespace libsoftmetaroce {
 // test that needs any other response builds it directly.
 class AckingPeer {
  public:
-  // The receiver the acks go to. A verbs object creates its receiver while
-  // bringing up the first queue pair, so a test names it after that rather than
-  // at construction, and packets written before then are discarded.
-  void ackTo(Receiver& receiver) {
+  // The test sets these after the first QP creates the receive loop.
+  // ACKs delivered before then are discarded.
+  void ackTo(Receiver& receiver, SocketReceiveLoop& receiveLoop) {
+    receiveLoop_.store(&receiveLoop, std::memory_order_release);
     receiver_.store(&receiver, std::memory_order_release);
   }
 
   // Stop answering writes, so later work cannot complete. An ack already queued
-  // still runs, since a receiver drains its event base before stopping it.
+  // still runs, since a receive loop drains its event base before stopping it.
   void stopAcking() {
     receiver_.store(nullptr, std::memory_order_release);
+    receiveLoop_.store(nullptr, std::memory_order_release);
   }
 
   // A socket maker for MetaRoceVerbs, whose sockets ack what they are asked to
@@ -101,7 +103,8 @@ class AckingPeer {
       const folly::SocketAddress& source,
       const folly::IOBuf& buf) {
     Receiver* receiver = receiver_.load(std::memory_order_acquire);
-    if (receiver == nullptr) {
+    SocketReceiveLoop* loop = receiveLoop_.load(std::memory_order_acquire);
+    if (receiver == nullptr || loop == nullptr) {
       return;
     }
     folly::io::Cursor cursor(&buf);
@@ -134,13 +137,15 @@ class AckingPeer {
     acks_.fetch_add(1, std::memory_order_relaxed);
     // Onto the reader thread rather than inline: the ack reaches transmit state
     // the calling sender thread is in the middle of writing.
-    receiver->readerEventBaseForTest().runInEventBaseThread(
+    loop->readerEventBaseForTest().runInEventBaseThread(
         [receiver, packet = std::move(ingressPacket)]() mutable {
-          receiver->processIngressForTest(std::move(packet));
+          receiver->onPacket(
+              std::move(packet), folly::IPAddress{}, ibv_gid_entry{});
         });
   }
 
   std::atomic<Receiver*> receiver_{nullptr};
+  std::atomic<SocketReceiveLoop*> receiveLoop_{nullptr};
   std::atomic<int> acks_{0};
 };
 
