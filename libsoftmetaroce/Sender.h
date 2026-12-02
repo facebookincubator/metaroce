@@ -17,7 +17,6 @@
 #pragma once
 
 #include <folly/CancellationToken.h>
-#include <folly/Synchronized.h>
 #include <folly/Utility.h>
 #include <folly/coro/AsyncScope.h>
 #include <folly/coro/Task.h>
@@ -27,32 +26,21 @@
 #include <infiniband/verbs.h>
 #include <libsoftmetaroce/EgressPacket.h>
 #include <libsoftmetaroce/QpArbiterIface.h>
-#include <libsoftmetaroce/SourcePortCounter.h>
+#include <libsoftmetaroce/SendChannelPool.h>
 #include <libsoftmetaroce/WireChannel.h>
-#include <array>
 #include <atomic>
 #include <functional>
 #include <memory>
-#include <mutex>
-#include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 namespace libsoftmetaroce {
 /*
- * This class manages a pool of sockets that are assigned to QPs via
- * getNextSocketIdToAssign(). It also runs a loop to send packets.
- *
- * Each logical socketId backs two physical sender sockets: one for data packets
- * and one for ACK / control packets. Each socket has its IP TOS / Traffic Class
- * set once at creation from FLAGS_libsoftmetaroce_{data,ack}_dscp shifted into
- * the upper 6 bits, with ECT(0) OR'd into the lower 2 (ECN) bits.
- * ESUN framing uses FLAGS_libsoftmetaroce_esun_{data,ack}_cos to set its
- * three-bit CoS independently of IP DSCP, also once at creation.
+ * Runs the send loop(s) over QpArbiterIface and delegates send-socket
+ * management to an owned SendChannelPool.
  */
 class Sender : public folly::NonCopyableNonMovable {
  public:
-  constexpr static uint16_t kMaxNumSockets = 128;
+  constexpr static uint16_t kMaxNumSockets = SendChannelPool::kMaxNumSockets;
   constexpr static uint16_t kDefaultSendToPort = 0xace; // will be replaced
 
   explicit Sender(
@@ -85,6 +73,9 @@ class Sender : public folly::NonCopyableNonMovable {
             true,
             numSendingThreads) {}
 
+  Sender(Sender&&) = delete;
+  Sender& operator=(Sender&&) = delete;
+
   virtual ~Sender();
 
   /*
@@ -93,26 +84,32 @@ class Sender : public folly::NonCopyableNonMovable {
    */
   // Non-virtual convenience overload for callers that do not have an entry.
   uint16_t getSocketIdFromAddress(const folly::IPAddress& localAddr) {
-    return getSocketIdFromAddress(localAddr, ibv_gid_entry{});
+    return channelPool_.getSocketIdFromAddress(localAddr);
   }
 
   uint16_t getSocketIdFromAddress(
       const folly::IPAddress& localAddr,
-      const ibv_gid_entry& entry);
+      const ibv_gid_entry& entry) {
+    return channelPool_.getSocketIdFromAddress(localAddr, entry);
+  }
 
-  // Lock-free hot path: sockets_ is fixed storage.
+  // Lock-free hot path: delegates to SendChannelPool::getSendSocket().
   WireChannel* getSendSocket(uint16_t socketId, EgressPacket::Kind kind) {
-    return socketForKind(sockets_[socketId], kind);
+    return channelPool_.getSendSocket(socketId, kind);
   }
 
   /*
    * Return the local address for a given socketId
    */
-  folly::IPAddress getAddressFromSocketId(const uint16_t socketId);
+  folly::IPAddress getAddressFromSocketId(const uint16_t socketId) {
+    return channelPool_.getAddressFromSocketId(socketId);
+  }
 
   // Return a same-address alternative, creating one if allowed, or socketId.
   // At capacity, reuse an existing socket; new-socket construction may throw.
-  [[nodiscard]] uint16_t getAlternateSocket(const uint16_t socketId);
+  [[nodiscard]] uint16_t getAlternateSocket(const uint16_t socketId) {
+    return channelPool_.getAlternateSocket(socketId);
+  }
 
   /*
    * Return the next socket on socketId's local address, so successive calls
@@ -121,7 +118,9 @@ class Sender : public folly::NonCopyableNonMovable {
    * creates another there if the socket limit allows. Returns socketId on a
    * raw transport or when it cannot create one.
    */
-  [[nodiscard]] uint16_t getAlternateAckSocket(uint16_t socketId);
+  [[nodiscard]] uint16_t getAlternateAckSocket(uint16_t socketId) {
+    return channelPool_.getAlternateAckSocket(socketId);
+  }
 
   // The per-turn send cap, so a QP can bound how long it holds one tx flow.
   [[nodiscard]] uint32_t getSendBatch() const {
@@ -132,49 +131,14 @@ class Sender : public folly::NonCopyableNonMovable {
   folly::AsyncUDPSocket* getSocketById(
       uint16_t socketId,
       EgressPacket::Kind kind = EgressPacket::Kind::Data) {
-    const auto assignment = socketAssignment_.lock();
-    if (socketId >= assignment->socketCount) {
-      throw std::out_of_range("socket id not found");
-    }
-    // Socket creation populates both per-CoS entries or throws.
-    return CHECK_NOTNULL(socketForKind(sockets_[socketId], kind))->getSocket();
+    return channelPool_.getSocketById(socketId, kind);
   }
-
- private:
-  [[nodiscard]] uint16_t getAlternateSocketImpl(
-      uint16_t socketId,
-      EgressPacket::Kind kind);
 
  protected:
   // Caps how many sockets this sender may create (clamped to
   // [1, kMaxNumSockets]). Takes effect for subsequent allocations.
-  void setSocketLimit(size_t limit);
-
-  // What decides which socket a flow is given, or whether a new one is made.
-  struct SocketAssignment {
-    // Indexed by socket id.
-    std::array<uint32_t, kMaxNumSockets> flowsPerSocket{};
-    std::unordered_map<folly::IPAddress, std::unordered_set<uint16_t>>
-        localAddrToSocketIds;
-    SourcePortCounter sourcePorts;
-    // How many entries of sockets_ are built.
-    uint16_t socketCount{0};
-    size_t maxSockets{kMaxNumSockets};
-  };
-  using LockedSocketAssignment =
-      folly::Synchronized<SocketAssignment, std::mutex>::LockedPtr;
-
-  // Holds the pair of per-CoS sender sockets
-  struct PerCosSockets {
-    std::unique_ptr<WireChannel> data;
-    std::unique_ptr<WireChannel> ack;
-  };
-
-  static WireChannel* socketForKind(
-      const PerCosSockets& perCosSockets,
-      EgressPacket::Kind kind) {
-    return kind == EgressPacket::Kind::Ack ? perCosSockets.ack.get()
-                                           : perCosSockets.data.get();
+  void setSocketLimit(size_t limit) {
+    channelPool_.setSocketLimit(limit);
   }
 
   // Join asyncScope_ before it is destroyed (folly AsyncScope contract).
@@ -287,42 +251,8 @@ class Sender : public folly::NonCopyableNonMovable {
   folly::coro::Task<bool> writeEgress(
       std::unique_ptr<struct EgressPacket> egressPacket);
 
-  static const folly::IPAddress& getAddressFromSocketIdLocked(
-      const LockedSocketAssignment& assignment,
-      const uint16_t socketId);
-
-  static uint16_t getLeastUsedSocketId(
-      LockedSocketAssignment& assignment,
-      const folly::IPAddress& localAddr);
-
-  bool hasRoomForSocket(const LockedSocketAssignment& assignment) const;
-
-  /*
-   * Helper method to build one socket per CoS class (data and ACK), each bound
-   * to localAddr with its own source port from the assignment, and sets each
-   * socket's TOS once at creation time so per-packet setsockopt calls are not
-   * required.
-   */
-  uint16_t createSocketWithLocalAddr(
-      LockedSocketAssignment& assignment,
-      folly::IPAddress localAddr,
-      const ibv_gid_entry& entry);
-
-  folly::EventBase evb_;
-  // Serializes socket-set creation/selection across the verbs-setup and
-  // retx-timer repath threads; getSendSocket() stays lock-free.
-  folly::Synchronized<SocketAssignment, std::mutex> socketAssignment_;
-  // Indexed by socketId; an entry is built under socketAssignment_ before its
-  // id is returned.
-  std::array<PerCosSockets, kMaxNumSockets> sockets_;
-  folly::coro::AsyncScope asyncScope_;
-  folly::CancellationSource cancellationSource_;
   // Injected dependencies (arbiter_ owned by MetaRoceVerbs).
   QpArbiterIface& arbiter_;
-  std::function<std::pair<
-      std::unique_ptr<folly::AsyncUDPSocket>,
-      std::unique_ptr<Modifier>>(folly::EventBase*)>
-      socketMaker_;
 
   // Configuration.
   // True when N>=2 send loops run; gates the per-socketId write lock.
@@ -339,6 +269,11 @@ class Sender : public folly::NonCopyableNonMovable {
   const uint16_t sendToPort_;
 
   // Runtime state.
+  // Declared before asyncScope_ and sendExecutors_ so send loops join before
+  // sockets are closed and destroyed.
+  SendChannelPool channelPool_;
+  folly::coro::AsyncScope asyncScope_;
+  folly::CancellationSource cancellationSource_;
   // One dedicated executor per parallel send loop (empty in single-send mode).
   // Outlives the send loops, which ~Sender joins before these are destroyed.
   std::vector<std::unique_ptr<folly::CPUThreadPoolExecutor>> sendExecutors_;

@@ -210,6 +210,7 @@ set(LSMR_LIB_SRCS
     RenamedFlag.cpp
     RnrState.cpp
     RxFlow.cpp
+    SendChannelPool.cpp
     Sender.cpp
     SgeList.cpp
     SharedReceiveQueue.cpp
@@ -306,6 +307,7 @@ set(LSMR_LIB_SRCS
     RenamedFlag.h
     RnrState.h
     RxFlow.h
+    SendChannelPool.h
     Sender.h
     SequenceNumbers.h
     SgeList.h

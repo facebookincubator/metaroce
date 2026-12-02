@@ -26,6 +26,7 @@
 #include <libsoftmetaroce/Qp.h>
 #include <libsoftmetaroce/QpArbiter.h>
 #include <libsoftmetaroce/RcnRateHint.h>
+#include <libsoftmetaroce/SendChannelPool.h>
 #include <libsoftmetaroce/Sender.h>
 #include <libsoftmetaroce/TxFlow.h>
 #include <libsoftmetaroce/codec/BitVector.h>
@@ -2650,6 +2651,79 @@ TEST_F(SenderTest, SingleOwnerTxEnqueuedAckIsAppliedBySenderDrain) {
 
   qp = nullptr;
   sender = nullptr;
+}
+
+TEST(SendChannelPoolTest, AllocatesPerCosPairsAndReusesAtCapacity) {
+  SourcePortRecorder ports;
+  SendChannelPool pool(ports.socketMaker(), /*parallelSend=*/false);
+  pool.setSocketLimit(2);
+
+  const folly::IPAddress addrA("fc00::1");
+  const folly::IPAddress addrB("fc00::2");
+
+  const uint16_t idA = pool.getSocketIdFromAddress(addrA);
+  const uint16_t idB = pool.getSocketIdFromAddress(addrB);
+  EXPECT_NE(idA, idB)
+      << "distinct allocations under capacity must receive distinct ids";
+  EXPECT_EQ(pool.getAddressFromSocketId(idA), addrA)
+      << "socket id must map back to the local address it was bound to";
+  EXPECT_EQ(pool.getAddressFromSocketId(idB), addrB)
+      << "socket id must map back to the local address it was bound to";
+
+  EXPECT_NE(
+      pool.getSendSocket(idA, EgressPacket::Kind::Data),
+      pool.getSendSocket(idA, EgressPacket::Kind::Ack))
+      << "each id must own separate data and ACK wire channels";
+
+  EXPECT_EQ(pool.getSocketIdFromAddress(addrA), idA)
+      << "at capacity, a lookup for an existing address must reuse its "
+         "channel";
+  EXPECT_THROW(
+      pool.getSocketIdFromAddress(folly::IPAddress("fc00::3")),
+      std::length_error)
+      << "at capacity, an address with no bound channel must fail cleanly";
+  EXPECT_EQ(ports.bound.size(), 4u)
+      << "two channel pairs bind four UDP source ports (data + ACK each)";
+  for (const uint16_t port : ports.bound) {
+    EXPECT_GE(port, SourcePortCounter::kFirstPort)
+        << "bound source ports must stay in the 49152-65535 range";
+  }
+}
+
+TEST(SendChannelPoolTest, AlternateSocketCreatesThenRotates) {
+  SourcePortRecorder ports;
+  SendChannelPool pool(ports.socketMaker(), /*parallelSend=*/false);
+  pool.setSocketLimit(2);
+  const folly::IPAddress addr("fc00::1");
+
+  const uint16_t first = pool.getSocketIdFromAddress(addr);
+  const uint16_t second = pool.getAlternateAckSocket(first);
+  ASSERT_NE(second, first)
+      << "when capacity remains and one channel exists on the address, "
+         "asking for an alternate must create a second channel";
+  EXPECT_EQ(pool.getAlternateSocket(second), first)
+      << "at capacity, asking for an alternate must rotate to the other "
+         "channel on the same address";
+  EXPECT_EQ(pool.getAlternateAckSocket(first), second)
+      << "ACK alternate lookup must rotate across existing channels without "
+         "creating past capacity";
+  EXPECT_THROW(pool.getSocketById(2), std::out_of_range)
+      << "an unallocated id must throw out_of_range";
+}
+
+TEST(SendChannelPoolTest, SetSocketLimitCapsSubsequentAllocations) {
+  SourcePortRecorder ports;
+  SendChannelPool pool(ports.socketMaker());
+  pool.setSocketLimit(1);
+
+  const folly::IPAddress addr("fc00::1");
+  const uint16_t id = pool.getSocketIdFromAddress(addr);
+  EXPECT_EQ(pool.getAlternateSocket(id), id)
+      << "with limit set to 1, alternate lookup must keep the single channel";
+
+  pool.setSocketLimit(2);
+  EXPECT_NE(pool.getAlternateSocket(id), id)
+      << "raising the limit must allow creating a second channel";
 }
 
 } // namespace libsoftmetaroce
