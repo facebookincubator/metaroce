@@ -24,7 +24,6 @@
 #include <libsoftmetaroce/Ecn.h>
 #include <libsoftmetaroce/IngressPacket.h>
 #include <libsoftmetaroce/Receiver.h>
-#include <libsoftmetaroce/WireChannel.h>
 #include <libsoftmetaroce/codec/AckHeader.h>
 #include <libsoftmetaroce/codec/BaseHeader.h>
 #include <libsoftmetaroce/codec/DataHeader.h>
@@ -137,8 +136,7 @@ class AckingPeer {
     // the calling sender thread is in the middle of writing.
     receiver->readerEventBaseForTest().runInEventBaseThread(
         [receiver, packet = std::move(ingressPacket)]() mutable {
-          static_cast<WireChannel::ReadCallback*>(receiver)->onDataAvailable(
-              std::move(packet));
+          receiver->processIngressForTest(std::move(packet));
         });
   }
 

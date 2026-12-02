@@ -28,7 +28,6 @@
 #include <libsoftmetaroce/PingController.h>
 #include <libsoftmetaroce/Qp.h>
 #include <libsoftmetaroce/Receiver.h>
-#include <libsoftmetaroce/WireChannel.h>
 #include <libsoftmetaroce/codec/BaseHeader.h>
 #include <libsoftmetaroce/codec/ControlHeader.h>
 #include <libsoftmetaroce/codec/PingHeader.h>
@@ -124,18 +123,14 @@ class MockPingReceiver {
       std::unique_ptr<Packet> packet,
       uint8_t tos,
       folly::SocketAddress sourceAddr) {
-    // Get the WireChannel::ReadCallback interface
-    auto readCallback =
-        static_cast<WireChannel::ReadCallback*>(receiver_.get());
-
     // Create an IngressPacket
     auto ingressPacket = std::make_unique<IngressPacket>(
         IngressPacket{std::move(packet), std::move(sourceAddr), tos});
 
-    // Drive onDataAvailable on the reader's EventBase thread, as production
+    // Drive processIngress on the reader's EventBase thread, as production
     // does, so reply writes run on the owning thread.
     receiver_->readerEventBaseForTest().runInEventBaseThreadAndWait(
-        [&] { readCallback->onDataAvailable(std::move(ingressPacket)); });
+        [&] { receiver_->processIngressForTest(std::move(ingressPacket)); });
   }
 
  private:

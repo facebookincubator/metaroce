@@ -46,13 +46,6 @@ namespace libsoftmetaroce {
 
 class WireChannel : private DatagramSocket::ReadHandler {
  public:
-  class ReadCallback {
-   public:
-    virtual void onDataAvailable(
-        std::unique_ptr<IngressPacket> ingressPacket) noexcept = 0;
-    virtual ~ReadCallback() = default;
-  };
-
   // Primary constructor: takes a DatagramSocket directly.
   WireChannel(
       folly::EventBase* evb,
@@ -70,8 +63,9 @@ class WireChannel : private DatagramSocket::ReadHandler {
           std::unique_ptr<Modifier>>(folly::EventBase*)>& socketMaker,
       std::unique_ptr<Encapsulation> encapsulation = nullptr);
 
-  void resumeRead(ReadCallback* rcb) {
-    readCallback_ = CHECK_NOTNULL(rcb);
+  void resumeRead(ReceivePacketFn onIngress) {
+    CHECK(onIngress);
+    receivePacketFn_ = std::move(onIngress);
     datagramSocket_->resumeRead(this);
   }
 
@@ -224,7 +218,6 @@ class WireChannel : private DatagramSocket::ReadHandler {
   void resetGsoBatch() noexcept;
   void resetWritemBatch() noexcept;
 
-  ReadCallback* readCallback_{nullptr};
   folly::EventBase* evb_;
   // If a modifier alters the traffic class, remember the intended value.
   uint8_t unmodifiedTosOrTrafficClass_{0};

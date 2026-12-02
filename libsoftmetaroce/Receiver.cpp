@@ -242,7 +242,9 @@ void Receiver::createSocketForAddress(
   if (socket.mayDeferReceive()) {
     modifierDefersReceive_ = true;
   }
-  socket.resumeRead(this);
+  socket.resumeRead([this](std::unique_ptr<IngressPacket> ingressPacket) {
+    processIngress(std::move(ingressPacket));
+  });
   LOG(INFO)
       << "Receiver listening on " << localAddr << " ("
       << socketKindName(
@@ -309,11 +311,6 @@ void Receiver::drainInFlightReceives() {
     CHECK(!reader.evb.inRunningEventBaseThread());
     reader.evb.runInEventBaseThreadAndWait([] {});
   }
-}
-
-void Receiver::onDataAvailable(
-    std::unique_ptr<IngressPacket> ingressPacket) noexcept {
-  processIngress(std::move(ingressPacket));
 }
 
 Qp* Receiver::findQp(uint32_t qpn) {

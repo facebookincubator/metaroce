@@ -194,16 +194,6 @@ class MetadataEncapsulation final : public Encapsulation {
   std::optional<uint8_t> ecn_;
 };
 
-class CapturingReadCallback final : public WireChannel::ReadCallback {
- public:
-  void onDataAvailable(
-      std::unique_ptr<IngressPacket> ingressPacket) noexcept override {
-    captured = std::move(ingressPacket);
-  }
-
-  std::unique_ptr<IngressPacket> captured;
-};
-
 std::unique_ptr<folly::IOBuf> serializePacket(const Packet& packet) {
   folly::IOBufQueue bufferQueue{folly::IOBufQueue::cacheChainLength()};
   folly::io::QueueAppender appender(&bufferQueue, packet.getSizeBytes());
@@ -250,7 +240,9 @@ class WireChannelIngressTest : public ::testing::Test {
         std::move(datagramSocket),
         std::make_unique<MetadataEncapsulation>(framingEcn),
         std::make_unique<MetaRoceCodec>());
-    socket_->resumeRead(&callback_);
+    socket_->resumeRead([this](std::unique_ptr<IngressPacket> ingressPacket) {
+      captured_ = std::move(ingressPacket);
+    });
     EXPECT_NE(datagramSocketPtr->readHandler, nullptr)
         << "resumeRead should install the receive handler on the datagram "
            "socket";
@@ -265,7 +257,7 @@ class WireChannelIngressTest : public ::testing::Test {
   }
 
   folly::EventBase evb_;
-  CapturingReadCallback callback_;
+  std::unique_ptr<IngressPacket> captured_;
   std::unique_ptr<WireChannel> socket_;
 };
 
@@ -273,9 +265,9 @@ TEST_F(WireChannelIngressTest, MetadataEcnPreservesSocketDscp) {
   constexpr uint8_t kSocketTos = 0xa8;
   injectPacket(0x03, kSocketTos);
 
-  ASSERT_NE(callback_.captured, nullptr)
+  ASSERT_NE(captured_, nullptr)
       << "a valid packet should reach the upper receive callback";
-  EXPECT_EQ(callback_.captured->tos, 0xab)
+  EXPECT_EQ(captured_->tos, 0xab)
       << "framing ECN should replace only the socket TOS ECN bits";
 }
 
@@ -283,9 +275,9 @@ TEST_F(WireChannelIngressTest, MissingMetadataEcnPreservesSocketTos) {
   constexpr uint8_t kSocketTos = 0xa9;
   injectPacket(std::nullopt, kSocketTos);
 
-  ASSERT_NE(callback_.captured, nullptr)
+  ASSERT_NE(captured_, nullptr)
       << "a valid packet should reach the upper receive callback";
-  EXPECT_EQ(callback_.captured->tos, kSocketTos)
+  EXPECT_EQ(captured_->tos, kSocketTos)
       << "absent framing ECN should preserve the full socket TOS byte";
 }
 
@@ -325,8 +317,10 @@ TEST(WireChannelEsunTest, HeaderEcnOverridesSocketEcnBits) {
       std::move(capturingSocket),
       std::move(encapsulation),
       std::make_unique<MetaRoceCodec>());
-  CapturingReadCallback callback;
-  socket.resumeRead(&callback);
+  std::unique_ptr<IngressPacket> captured;
+  socket.resumeRead([&captured](std::unique_ptr<IngressPacket> ingressPacket) {
+    captured = std::move(ingressPacket);
+  });
 
   folly::IOBufQueue queue{folly::IOBufQueue::cacheChainLength()};
   auto packet = makeDataPacket();
@@ -336,9 +330,9 @@ TEST(WireChannelEsunTest, HeaderEcnOverridesSocketEcnBits) {
   packetSocket->inject(
       queue.move(), folly::SocketAddress("::1", 0), /*tos=*/0xa2);
 
-  ASSERT_NE(callback.captured, nullptr)
+  ASSERT_NE(captured, nullptr)
       << "a valid ESUN packet should reach the socket read callback";
-  EXPECT_EQ(callback.captured->tos, 0xa1)
+  EXPECT_EQ(captured->tos, 0xa1)
       << "the received frame's ECN should replace only the socket TOS low two "
          "bits, and should come from the frame rather than the receiving "
          "encapsulation's transmit configuration";

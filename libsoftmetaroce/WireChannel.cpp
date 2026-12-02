@@ -294,9 +294,6 @@ void WireChannel::initSendAndReceiveFns() {
     }
     return bytesWritten;
   }; // sendPktFn
-  receivePacketFn_ = [this](std::unique_ptr<IngressPacket> packet) {
-    readCallback_->onDataAvailable(std::move(packet));
-  };
 }
 
 void WireChannel::onDatagram(

@@ -45,8 +45,7 @@ class PingController;
 
 inline constexpr uint8_t kHrnrBackoffTimeExp = kDefaultRnrBackoffTimeExp;
 
-class Receiver : public WireChannel::ReadCallback,
-                 public folly::NonCopyableNonMovable {
+class Receiver : public folly::NonCopyableNonMovable {
  public:
   // Constructor for multiple local addresses (multi-GID support). With
   // libsoftmetaroce_recv_threads > 1, packets spread across reader threads and
@@ -81,7 +80,7 @@ class Receiver : public WireChannel::ReadCallback,
   Receiver(Receiver&&) = delete;
   Receiver& operator=(Receiver&&) = delete;
 
-  ~Receiver() override;
+  ~Receiver();
 
   // Add a new local address to listen on. Must be called before the receiver
   // is fully started (i.e., during initialization).
@@ -115,11 +114,13 @@ class Receiver : public WireChannel::ReadCallback,
     return readerThreads_[index].evb;
   }
 
- private:
-  // WireChannel::ReadCallback, on a reader thread; processes inline.
-  void onDataAvailable(
-      std::unique_ptr<IngressPacket> ingressPacket) noexcept override;
+  // Test-only: delivers a decoded packet on the calling reader thread.
+  void processIngressForTest(
+      std::unique_ptr<IngressPacket> ingressPacket) noexcept {
+    processIngress(std::move(ingressPacket));
+  }
 
+ private:
   // Null when there is no such queue pair. The result stays valid after the map
   // lock is released: teardown drains the readers before destroying a Qp.
   Qp* findQp(uint32_t qpn);

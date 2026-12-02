@@ -2042,7 +2042,7 @@ TEST(MetaRoceVerbsTest, DestroyQpWaitsForInFlightReceive) {
   folly::Baton<> readerHoldingQp;
   folly::Baton<> qpErased;
   folly::Baton<> readerTouchedQp;
-  // Mimic onDataAvailable holding the raw Qp* past the map lock, on the reader
+  // Mimic processIngress holding the raw Qp* past the map lock, on the reader
   // thread, across the window in which ibv_destroy_qp runs.
   receiver->readerEventBaseForTest().runInEventBaseThread([&]() {
     Qp* held = qp;

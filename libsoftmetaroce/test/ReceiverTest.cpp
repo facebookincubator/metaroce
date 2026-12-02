@@ -368,18 +368,14 @@ class MockHrnrReceiver {
     // Create a source address
     folly::SocketAddress sourceAddr("2001:db8::1", sourcePort);
 
-    // Get the WireChannel::ReadCallback interface
-    auto readCallback =
-        static_cast<WireChannel::ReadCallback*>(receiver_.get());
-
     // Create an IngressPacket
     auto ingressPacket = std::make_unique<IngressPacket>(
         IngressPacket{std::move(packet), sourceAddr, tos});
 
-    // Drive onDataAvailable on the reader's EventBase thread, as production
+    // Drive processIngress on the reader's EventBase thread, as production
     // does, so reply writes run on the owning thread.
     receiver_->readerEventBaseForTest().runInEventBaseThreadAndWait(
-        [&] { readCallback->onDataAvailable(std::move(ingressPacket)); });
+        [&] { receiver_->processIngressForTest(std::move(ingressPacket)); });
   }
 
   [[nodiscard]] const Receiver& receiver() const {
