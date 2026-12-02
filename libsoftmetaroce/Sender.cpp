@@ -22,8 +22,8 @@
 #include <libsoftmetaroce/ClockSource.h>
 #include <libsoftmetaroce/Constants.h>
 #include <libsoftmetaroce/Ecn.h>
-#include <libsoftmetaroce/PacketModifierSocket.h>
-#include <libsoftmetaroce/PacketSocketFactory.h>
+#include <libsoftmetaroce/WireChannel.h>
+#include <libsoftmetaroce/WireChannelFactory.h>
 #include <algorithm>
 #include <cerrno>
 #include <stdexcept>
@@ -41,7 +41,7 @@ namespace {
 bool socketsAlreadyAdjacent(
     const std::vector<std::unique_ptr<struct EgressPacket>>& batch) {
   for (auto run = batch.begin(); run != batch.end();) {
-    const PacketModifierSocket* const socket = (*run)->socketToSendOn;
+    const WireChannel* const socket = (*run)->socketToSendOn;
     const auto onSocket = [socket](const auto& packet) {
       return packet->socketToSendOn == socket;
     };
@@ -69,7 +69,7 @@ void groupBySocket(std::vector<std::unique_ptr<struct EgressPacket>>& batch) {
   // A moved-from slot is null, which marks its packet as already grouped.
   for (size_t i = 0; i < batch.size(); ++i) {
     if (batch[i]) {
-      const PacketModifierSocket* const socket = batch[i]->socketToSendOn;
+      const WireChannel* const socket = batch[i]->socketToSendOn;
       for (size_t j = i; j < batch.size(); ++j) {
         if (batch[j] && batch[j]->socketToSendOn == socket) {
           grouped.push_back(std::move(batch[j]));
@@ -627,8 +627,8 @@ uint16_t Sender::createSocketWithLocalAddr(
   // storage.
   CHECK_LT(assignment->socketCount, kMaxNumSockets);
   auto makeSocket = [&](uint8_t dscp, uint8_t esunCos) {
-    auto owned = makePacketModifierSocket(&evb_, entry, socketMaker_);
-    // makePacketModifierSocket throws instead of returning null.
+    auto owned = makeWireChannel(&evb_, entry, socketMaker_);
+    // makeWireChannel throws instead of returning null.
     auto& socket = *CHECK_NOTNULL(owned.get());
     socket.sizeSndBufBeforeBind();
     assignment->sourcePorts.bindNext(socket, localAddr);

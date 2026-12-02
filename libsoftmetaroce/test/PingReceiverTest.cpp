@@ -25,10 +25,10 @@
 #include <libsoftmetaroce/Ecn.h>
 #include <libsoftmetaroce/EgressPacket.h>
 #include <libsoftmetaroce/IngressPacket.h>
-#include <libsoftmetaroce/PacketModifierSocket.h>
 #include <libsoftmetaroce/PingController.h>
 #include <libsoftmetaroce/Qp.h>
 #include <libsoftmetaroce/Receiver.h>
+#include <libsoftmetaroce/WireChannel.h>
 #include <libsoftmetaroce/codec/BaseHeader.h>
 #include <libsoftmetaroce/codec/ControlHeader.h>
 #include <libsoftmetaroce/codec/PingHeader.h>
@@ -124,9 +124,9 @@ class MockPingReceiver {
       std::unique_ptr<Packet> packet,
       uint8_t tos,
       folly::SocketAddress sourceAddr) {
-    // Get the PacketModifierSocket::ReadCallback interface
+    // Get the WireChannel::ReadCallback interface
     auto readCallback =
-        static_cast<PacketModifierSocket::ReadCallback*>(receiver_.get());
+        static_cast<WireChannel::ReadCallback*>(receiver_.get());
 
     // Create an IngressPacket
     auto ingressPacket = std::make_unique<IngressPacket>(

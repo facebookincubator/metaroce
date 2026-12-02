@@ -27,8 +27,8 @@
 #include <libsoftmetaroce/EsunEncapsulation.h>
 #include <libsoftmetaroce/EthernetEncapsulation.h>
 #include <libsoftmetaroce/HighResTimer.h>
-#include <libsoftmetaroce/PacketModifierSocket.h>
 #include <libsoftmetaroce/UdpEncapsulation.h>
+#include <libsoftmetaroce/WireChannel.h>
 #include <libsoftmetaroce/codec/MetaRoceCodec.h>
 #include <libsoftmetaroce/codec/Packet.h>
 #include <libsoftmetaroce/modifier/Modifier.h>
@@ -90,7 +90,7 @@ std::unique_ptr<RnrCancelPacket> makeRnrCancelPacket() {
       std::move(base), std::move(rnrCancel));
 }
 
-// Fake wire beneath PacketModifierSocket: records the framed buffers written
+// Fake wire beneath WireChannel: records the framed buffers written
 // down to it, and injects frames back up to the registered read handler.
 class CapturingDatagramSocket : public DatagramSocket {
  public:
@@ -124,7 +124,7 @@ class CapturingDatagramSocket : public DatagramSocket {
   int getRcvBuf() override {
     return 0;
   }
-  // Report GSO available so getGSO() reflects PacketModifierSocket's own latch.
+  // Report GSO available so getGSO() reflects WireChannel's own latch.
   int getGSO() noexcept override {
     return 1;
   }
@@ -194,7 +194,7 @@ class MetadataEncapsulation final : public Encapsulation {
   std::optional<uint8_t> ecn_;
 };
 
-class CapturingReadCallback final : public PacketModifierSocket::ReadCallback {
+class CapturingReadCallback final : public WireChannel::ReadCallback {
  public:
   void onDataAvailable(
       std::unique_ptr<IngressPacket> ingressPacket) noexcept override {
@@ -211,7 +211,7 @@ std::unique_ptr<folly::IOBuf> serializePacket(const Packet& packet) {
   return bufferQueue.move();
 }
 
-class PacketModifierSocketTest : public ::testing::Test {
+class WireChannelTest : public ::testing::Test {
  protected:
   void SetUp() override {
     evb_ = std::make_unique<folly::EventBase>();
@@ -222,7 +222,7 @@ class PacketModifierSocketTest : public ::testing::Test {
           std::unique_ptr<Modifier>(nullptr));
     };
 
-    socket_ = std::make_unique<PacketModifierSocket>(evb_.get(), socketMaker);
+    socket_ = std::make_unique<WireChannel>(evb_.get(), socketMaker);
   }
 
   void TearDown() override {
@@ -232,7 +232,7 @@ class PacketModifierSocketTest : public ::testing::Test {
   }
 
   std::unique_ptr<folly::EventBase> evb_;
-  std::unique_ptr<PacketModifierSocket> socket_;
+  std::unique_ptr<WireChannel> socket_;
 };
 
 const unsigned char kRealMetaroceDataPacket[] = {
@@ -240,12 +240,12 @@ const unsigned char kRealMetaroceDataPacket[] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x60, 0x72, 0x80, 0x4b, 0x00, 0x00, 0x00, 0x00};
 
-class PacketModifierSocketIngressTest : public ::testing::Test {
+class WireChannelIngressTest : public ::testing::Test {
  protected:
   void injectPacket(std::optional<uint8_t> framingEcn, uint8_t socketTos) {
     auto datagramSocket = std::make_unique<CapturingDatagramSocket>();
     auto* datagramSocketPtr = datagramSocket.get();
-    socket_ = std::make_unique<PacketModifierSocket>(
+    socket_ = std::make_unique<WireChannel>(
         &evb_,
         std::move(datagramSocket),
         std::make_unique<MetadataEncapsulation>(framingEcn),
@@ -266,10 +266,10 @@ class PacketModifierSocketIngressTest : public ::testing::Test {
 
   folly::EventBase evb_;
   CapturingReadCallback callback_;
-  std::unique_ptr<PacketModifierSocket> socket_;
+  std::unique_ptr<WireChannel> socket_;
 };
 
-TEST_F(PacketModifierSocketIngressTest, MetadataEcnPreservesSocketDscp) {
+TEST_F(WireChannelIngressTest, MetadataEcnPreservesSocketDscp) {
   constexpr uint8_t kSocketTos = 0xa8;
   injectPacket(0x03, kSocketTos);
 
@@ -279,7 +279,7 @@ TEST_F(PacketModifierSocketIngressTest, MetadataEcnPreservesSocketDscp) {
       << "framing ECN should replace only the socket TOS ECN bits";
 }
 
-TEST_F(PacketModifierSocketIngressTest, MissingMetadataEcnPreservesSocketTos) {
+TEST_F(WireChannelIngressTest, MissingMetadataEcnPreservesSocketTos) {
   constexpr uint8_t kSocketTos = 0xa9;
   injectPacket(std::nullopt, kSocketTos);
 
@@ -289,7 +289,7 @@ TEST_F(PacketModifierSocketIngressTest, MissingMetadataEcnPreservesSocketTos) {
       << "absent framing ECN should preserve the full socket TOS byte";
 }
 
-TEST_F(PacketModifierSocketTest, ParsePacketFromBufferDropsCorruptedData) {
+TEST_F(WireChannelTest, ParsePacketFromBufferDropsCorruptedData) {
   // 8 bytes is short of the base header.
   auto truncatedBuffer = folly::IOBuf::copyBuffer(kRealMetaroceDataPacket, 8);
 
@@ -298,7 +298,7 @@ TEST_F(PacketModifierSocketTest, ParsePacketFromBufferDropsCorruptedData) {
   EXPECT_EQ(result, nullptr) << "a truncated frame should be dropped";
 }
 
-TEST_F(PacketModifierSocketTest, ParsePacketFromBufferParsesValidData) {
+TEST_F(WireChannelTest, ParsePacketFromBufferParsesValidData) {
   auto completeBuffer = folly::IOBuf::copyBuffer(
       kRealMetaroceDataPacket, sizeof(kRealMetaroceDataPacket));
 
@@ -310,7 +310,7 @@ TEST_F(PacketModifierSocketTest, ParsePacketFromBufferParsesValidData) {
   EXPECT_TRUE(result->getBaseHeader().getOpcode().isData());
 }
 
-TEST(PacketModifierSocketEsunTest, HeaderEcnOverridesSocketEcnBits) {
+TEST(WireChannelEsunTest, HeaderEcnOverridesSocketEcnBits) {
   folly::EventBase evb;
   auto capturingSocket = std::make_unique<CapturingDatagramSocket>();
   auto* packetSocket = capturingSocket.get();
@@ -320,7 +320,7 @@ TEST(PacketModifierSocketEsunTest, HeaderEcnOverridesSocketEcnBits) {
       srcMac, dstMac, EsunHeader(EsunHeader::Fields{.ecn = 1})};
   auto encapsulation = std::make_unique<EsunEncapsulation>(
       srcMac, dstMac, EsunHeader(EsunHeader::Fields{.ecn = 3}));
-  PacketModifierSocket socket(
+  WireChannel socket(
       &evb,
       std::move(capturingSocket),
       std::move(encapsulation),
@@ -348,7 +348,7 @@ TEST(PacketModifierSocketEsunTest, HeaderEcnOverridesSocketEcnBits) {
 // otherwise the sender drops it and stalls on the BRNR backoff timer until the
 // QP watchdog fires. Guards the parser branch that decodes RNR_CANCEL so the
 // receive path's dynamic_cast to RnrCancelPacket has a packet to act on.
-TEST_F(PacketModifierSocketTest, ParsePacketFromBufferParsesRnrCancel) {
+TEST_F(WireChannelTest, ParsePacketFromBufferParsesRnrCancel) {
   folly::IOBufQueue bufferQueue{folly::IOBufQueue::cacheChainLength()};
   auto packet = makeRnrCancelPacket();
   folly::io::QueueAppender appender(&bufferQueue, packet->getSizeBytes());
@@ -377,7 +377,7 @@ TEST_F(PacketModifierSocketTest, ParsePacketFromBufferParsesRnrCancel) {
 }
 
 // Over UDP the mCRC directly follows a BRNR-NAK's RNR bit vector.
-TEST_F(PacketModifierSocketTest, AnAbbreviatedRnrVectorDoesNotTakeInTheMcrc) {
+TEST_F(WireChannelTest, AnAbbreviatedRnrVectorDoesNotTakeInTheMcrc) {
   constexpr size_t kRnrVectorBytesSent = 28;
   constexpr size_t kRnrVectorBytes = AckHeader::kAckTrackerBits / 8;
   const BaseHeader base =
@@ -430,7 +430,7 @@ TEST_F(PacketModifierSocketTest, AnAbbreviatedRnrVectorDoesNotTakeInTheMcrc) {
 
 // A data packet with an undefined opcode (op-type 0b00011, wire 0xC3) must
 // parse into an UnsupportedPacket so the responder can reject it with a NAK.
-TEST_F(PacketModifierSocketTest, ParsePacketFromBufferForwardsUndefinedOpcode) {
+TEST_F(WireChannelTest, ParsePacketFromBufferForwardsUndefinedOpcode) {
   // Same layout as a valid SEND data packet, but with the opcode byte set to
   // the undefined op-type 0b00011 (wire 0xC3).
   auto buffer = folly::IOBuf::copyBuffer(
@@ -447,7 +447,7 @@ TEST_F(PacketModifierSocketTest, ParsePacketFromBufferForwardsUndefinedOpcode) {
          "responder rejects it by type, not by re-deriving it from the opcode";
 }
 
-TEST_F(PacketModifierSocketTest, DontFragmentIgnoresPathMtuOnIpv6) {
+TEST_F(WireChannelTest, DontFragmentIgnoresPathMtuOnIpv6) {
   socket_->bind(folly::SocketAddress("::1", 0));
 
   socket_->setDontFragment();
@@ -470,11 +470,11 @@ TEST_F(PacketModifierSocketTest, DontFragmentIgnoresPathMtuOnIpv6) {
          "a Packet Too Big";
 }
 
-// Test that destroying a PacketModifierSocket with pending timer callbacks
+// Test that destroying a WireChannel with pending timer callbacks
 // does not cause use-after-free. This tests the member destruction order:
 // modifier_ must be destroyed before sendPacketFn_ to ensure timer callbacks
 // are cancelled before the function they reference is destroyed.
-TEST(PacketModifierSocketDestructionTest, DestroyWithPendingTimerCallbacks) {
+TEST(WireChannelDestructionTest, DestroyWithPendingTimerCallbacks) {
   auto evb = std::make_unique<folly::EventBase>();
 
   // Create a ReorderModifier with a time-based delay to ensure packets are
@@ -495,7 +495,7 @@ TEST(PacketModifierSocketDestructionTest, DestroyWithPendingTimerCallbacks) {
         std::make_unique<ReorderModifier>(std::move(modifierConfig)));
   };
 
-  auto socket = std::make_unique<PacketModifierSocket>(evb.get(), socketMaker);
+  auto socket = std::make_unique<WireChannel>(evb.get(), socketMaker);
   socket->bind(folly::SocketAddress("::1", 0));
 
   // Write a packet - this schedules a timer callback
@@ -511,10 +511,10 @@ TEST(PacketModifierSocketDestructionTest, DestroyWithPendingTimerCallbacks) {
   SUCCEED();
 }
 
-// Verify that when PacketModifierSocket sends packets to different
+// Verify that when WireChannel sends packets to different
 // destinations, each framed Ethernet header carries the correct
 // destination MAC -- not the previous packet's.
-TEST(PacketModifierSocketEthernetTest, EachFrameGetsCorrectDstMac) {
+TEST(WireChannelEthernetTest, EachFrameGetsCorrectDstMac) {
   folly::EventBase evb;
   const auto srcMac = folly::MacAddress("02:00:00:00:00:01");
   const auto dstMac1 = folly::MacAddress("02:00:00:00:00:02");
@@ -525,7 +525,7 @@ TEST(PacketModifierSocketEthernetTest, EachFrameGetsCorrectDstMac) {
   auto capturingSocket = std::make_unique<CapturingDatagramSocket>();
   const auto* captured = capturingSocket.get();
 
-  auto pms = std::make_unique<PacketModifierSocket>(
+  auto pms = std::make_unique<WireChannel>(
       &evb,
       std::move(capturingSocket),
       std::make_unique<EthernetEncapsulation>(srcMac, dstMac1),
@@ -557,11 +557,11 @@ TEST(PacketModifierSocketEthernetTest, EachFrameGetsCorrectDstMac) {
 
 // Between beginGsoBatch/flushGsoBatch, framed PDUs accumulate and flush as one
 // writeGSO of equal-size segments (the GSO fast path that amortizes sendmsg).
-TEST(PacketModifierSocketGsoTest, BatchEmitsOneWriteGsoOfEqualSegments) {
+TEST(WireChannelGsoTest, BatchEmitsOneWriteGsoOfEqualSegments) {
   folly::EventBase evb;
   auto capturing = std::make_unique<CapturingDatagramSocket>();
   auto* cap = capturing.get();
-  PacketModifierSocket pms(
+  WireChannel pms(
       &evb,
       std::move(capturing),
       std::make_unique<UdpEncapsulation>(),
@@ -590,11 +590,11 @@ TEST(PacketModifierSocketGsoTest, BatchEmitsOneWriteGsoOfEqualSegments) {
 }
 
 // A batch holding a single PDU needs no GSO; it must use a plain write.
-TEST(PacketModifierSocketGsoTest, SinglePduFlushUsesPlainWrite) {
+TEST(WireChannelGsoTest, SinglePduFlushUsesPlainWrite) {
   folly::EventBase evb;
   auto capturing = std::make_unique<CapturingDatagramSocket>();
   auto* cap = capturing.get();
-  PacketModifierSocket pms(
+  WireChannel pms(
       &evb,
       std::move(capturing),
       std::make_unique<UdpEncapsulation>(),
@@ -612,11 +612,11 @@ TEST(PacketModifierSocketGsoTest, SinglePduFlushUsesPlainWrite) {
 
 // abortGsoBatch must discard the batch and leave no stale state for the next
 // one.
-TEST(PacketModifierSocketGsoTest, AbortGsoBatchDiscardsAccumulatedPdus) {
+TEST(WireChannelGsoTest, AbortGsoBatchDiscardsAccumulatedPdus) {
   folly::EventBase evb;
   auto capturing = std::make_unique<CapturingDatagramSocket>();
   auto* cap = capturing.get();
-  PacketModifierSocket pms(
+  WireChannel pms(
       &evb,
       std::move(capturing),
       std::make_unique<UdpEncapsulation>(),
@@ -649,9 +649,9 @@ TEST(PacketModifierSocketGsoTest, AbortGsoBatchDiscardsAccumulatedPdus) {
 }
 
 // disableGso() latches GSO off once; getGSO() then reports it unavailable.
-TEST(PacketModifierSocketGsoTest, DisableGsoLatchesOffOnce) {
+TEST(WireChannelGsoTest, DisableGsoLatchesOffOnce) {
   folly::EventBase evb;
-  PacketModifierSocket pms(
+  WireChannel pms(
       &evb,
       std::make_unique<CapturingDatagramSocket>(),
       std::make_unique<UdpEncapsulation>(),
@@ -669,11 +669,11 @@ TEST(PacketModifierSocketGsoTest, DisableGsoLatchesOffOnce) {
       << "a repeat disableGso must report no transition (already latched)";
 }
 
-TEST(PacketModifierSocketWritemTest, BatchEmitsOneWritemOfEveryDatagram) {
+TEST(WireChannelWritemTest, BatchEmitsOneWritemOfEveryDatagram) {
   folly::EventBase evb;
   auto capturing = std::make_unique<CapturingDatagramSocket>();
   auto* cap = capturing.get();
-  PacketModifierSocket pms(
+  WireChannel pms(
       &evb,
       std::move(capturing),
       std::make_unique<UdpEncapsulation>(),
@@ -708,11 +708,11 @@ TEST(PacketModifierSocketWritemTest, BatchEmitsOneWritemOfEveryDatagram) {
 
 // Unlike GSO, whose segments must be uniform, sendmmsg addresses each datagram
 // separately, so a mixed-destination batch still goes out in one call.
-TEST(PacketModifierSocketWritemTest, BatchKeepsPerDatagramDestinations) {
+TEST(WireChannelWritemTest, BatchKeepsPerDatagramDestinations) {
   folly::EventBase evb;
   auto capturing = std::make_unique<CapturingDatagramSocket>();
   auto* cap = capturing.get();
-  PacketModifierSocket pms(
+  WireChannel pms(
       &evb,
       std::move(capturing),
       std::make_unique<UdpEncapsulation>(),
@@ -735,11 +735,11 @@ TEST(PacketModifierSocketWritemTest, BatchKeepsPerDatagramDestinations) {
       << "datagram order and addressing must be preserved through the batch";
 }
 
-TEST(PacketModifierSocketWritemTest, EmptyBatchFlushMakesNoSyscall) {
+TEST(WireChannelWritemTest, EmptyBatchFlushMakesNoSyscall) {
   folly::EventBase evb;
   auto capturing = std::make_unique<CapturingDatagramSocket>();
   auto* cap = capturing.get();
-  PacketModifierSocket pms(
+  WireChannel pms(
       &evb,
       std::move(capturing),
       std::make_unique<UdpEncapsulation>(),
@@ -755,11 +755,11 @@ TEST(PacketModifierSocketWritemTest, EmptyBatchFlushMakesNoSyscall) {
          "treat as a fault";
 }
 
-TEST(PacketModifierSocketWritemTest, AbortWritemBatchDiscardsAccumulated) {
+TEST(WireChannelWritemTest, AbortWritemBatchDiscardsAccumulated) {
   folly::EventBase evb;
   auto capturing = std::make_unique<CapturingDatagramSocket>();
   auto* cap = capturing.get();
-  PacketModifierSocket pms(
+  WireChannel pms(
       &evb,
       std::move(capturing),
       std::make_unique<UdpEncapsulation>(),
@@ -791,12 +791,12 @@ TEST(PacketModifierSocketWritemTest, AbortWritemBatchDiscardsAccumulated) {
 // A short sendmmsg is back-pressure, not an error: the count must reach the
 // caller so it can fault the first unsent packet and let the RTO cover the
 // rest.
-TEST(PacketModifierSocketWritemTest, PartialSendReturnsAcceptedCount) {
+TEST(WireChannelWritemTest, PartialSendReturnsAcceptedCount) {
   folly::EventBase evb;
   auto capturing = std::make_unique<CapturingDatagramSocket>();
   auto* cap = capturing.get();
   cap->writemResult = 2;
-  PacketModifierSocket pms(
+  WireChannel pms(
       &evb,
       std::move(capturing),
       std::make_unique<UdpEncapsulation>(),
@@ -816,13 +816,13 @@ TEST(PacketModifierSocketWritemTest, PartialSendReturnsAcceptedCount) {
 
 // The syscall's errno must survive releasing the batch's buffers, which can
 // itself set errno; the sender classifies EAGAIN off this value.
-TEST(PacketModifierSocketWritemTest, FailedFlushPublishesSyscallErrno) {
+TEST(WireChannelWritemTest, FailedFlushPublishesSyscallErrno) {
   folly::EventBase evb;
   auto capturing = std::make_unique<CapturingDatagramSocket>();
   auto* cap = capturing.get();
   cap->writemResult = -1;
   cap->writemErrno = ENOBUFS;
-  PacketModifierSocket pms(
+  WireChannel pms(
       &evb,
       std::move(capturing),
       std::make_unique<UdpEncapsulation>(),
@@ -844,13 +844,13 @@ TEST(PacketModifierSocketWritemTest, FailedFlushPublishesSyscallErrno) {
 
 // A failed batch must not strand its PDUs in the accumulator, or the next
 // beginWritemBatch would resend them.
-TEST(PacketModifierSocketWritemTest, FailedFlushClearsTheBatch) {
+TEST(WireChannelWritemTest, FailedFlushClearsTheBatch) {
   folly::EventBase evb;
   auto capturing = std::make_unique<CapturingDatagramSocket>();
   auto* cap = capturing.get();
   cap->writemResult = -1;
   cap->writemErrno = ENOBUFS;
-  PacketModifierSocket pms(
+  WireChannel pms(
       &evb,
       std::move(capturing),
       std::make_unique<UdpEncapsulation>(),
@@ -871,11 +871,11 @@ TEST(PacketModifierSocketWritemTest, FailedFlushClearsTheBatch) {
          "failed one is recovered by the retransmit timer, not resent here";
 }
 
-TEST(PacketModifierSocketWritemTest, CanBatchWritemFollowsSocketCapability) {
+TEST(WireChannelWritemTest, CanBatchWritemFollowsSocketCapability) {
   folly::EventBase evb;
   auto unsupported = std::make_unique<CapturingDatagramSocket>();
   unsupported->writemSupported = false;
-  PacketModifierSocket without(
+  WireChannel without(
       &evb,
       std::move(unsupported),
       std::make_unique<UdpEncapsulation>(),
@@ -884,7 +884,7 @@ TEST(PacketModifierSocketWritemTest, CanBatchWritemFollowsSocketCapability) {
       << "a socket kind that does not implement writem must say so up front, "
          "rather than the sender discovering it by failing a send";
 
-  PacketModifierSocket with(
+  WireChannel with(
       &evb,
       std::make_unique<CapturingDatagramSocket>(),
       std::make_unique<UdpEncapsulation>(),
@@ -993,7 +993,7 @@ class InlineAndDeferredSendModifier : public Modifier {
 
 // Runs the inline and deferred sends against each other hard enough that they
 // would overlap unserialized, then asserts they never did.
-TEST(PacketModifierSocketConcurrencyTest, InlineAndTimerSendsAreSerialized) {
+TEST(WireChannelConcurrencyTest, InlineAndTimerSendsAreSerialized) {
   folly::EventBase evb;
   constexpr int kPackets = 5000;
   // Each packet goes out inline and again from the timer.
@@ -1009,7 +1009,7 @@ TEST(PacketModifierSocketConcurrencyTest, InlineAndTimerSendsAreSerialized) {
           folly::F14FastMap<std::string, FieldConditions>{}),
       /*modificationTimes=*/std::nullopt);
 
-  PacketModifierSocket pms(
+  WireChannel pms(
       &evb,
       std::move(probe),
       std::make_unique<UdpEncapsulation>(),
@@ -1039,15 +1039,13 @@ TEST(PacketModifierSocketConcurrencyTest, InlineAndTimerSendsAreSerialized) {
 
 // The Receiver reads this to decide whether to take the QP's receive lock, so
 // the socket has to pass the modifier's answer through unchanged.
-TEST(
-    PacketModifierSocketDeferredReceiveTest,
-    DeferredReceiveIsReportedToTheReader) {
+TEST(WireChannelDeferredReceiveTest, DeferredReceiveIsReportedToTheReader) {
   folly::EventBase evb;
-  std::vector<std::unique_ptr<PacketModifierSocket>> sockets;
+  std::vector<std::unique_ptr<WireChannel>> sockets;
   const auto makeSocket =
-      [&](std::unique_ptr<Modifier> modifier) -> PacketModifierSocket& {
+      [&](std::unique_ptr<Modifier> modifier) -> WireChannel& {
     sockets.push_back(
-        std::make_unique<PacketModifierSocket>(
+        std::make_unique<WireChannel>(
             &evb,
             std::make_unique<CapturingDatagramSocket>(),
             std::make_unique<UdpEncapsulation>(),

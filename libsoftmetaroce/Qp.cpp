@@ -20,13 +20,13 @@
 #include <libsoftmetaroce/ClockSource.h>
 #include <libsoftmetaroce/CompletionQueue.h>
 #include <libsoftmetaroce/Constants.h>
-#include <libsoftmetaroce/PacketModifierSocket.h>
 #include <libsoftmetaroce/ProtocolCompatibility.h>
 #include <libsoftmetaroce/Qp.h>
 #include <libsoftmetaroce/RnrState.h>
 #include <libsoftmetaroce/RxFlow.h>
 #include <libsoftmetaroce/Sender.h>
 #include <libsoftmetaroce/TxFlow.h>
+#include <libsoftmetaroce/WireChannel.h>
 #include <algorithm>
 #include <bitset>
 #include <cstring>

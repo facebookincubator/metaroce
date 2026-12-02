@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-#include "libsoftmetaroce/PacketModifierSocket.h"
+#include "libsoftmetaroce/WireChannel.h"
 #include <folly/ScopeGuard.h>
 #include <folly/synchronization/RelaxedAtomic.h>
 #include <gflags/gflags.h>
@@ -146,7 +146,7 @@ constexpr uint8_t applyFramingEcn(
 
 } // namespace
 
-PacketModifierSocket::PacketModifierSocket(
+WireChannel::WireChannel(
     folly::EventBase* evb,
     std::unique_ptr<DatagramSocket> datagramSocket,
     std::unique_ptr<Encapsulation> encapsulation,
@@ -160,7 +160,7 @@ PacketModifierSocket::PacketModifierSocket(
   initSendAndReceiveFns();
 }
 
-PacketModifierSocket::PacketModifierSocket(
+WireChannel::WireChannel(
     folly::EventBase* evb,
     const std::function<std::pair<
         std::unique_ptr<folly::AsyncUDPSocket>,
@@ -177,7 +177,7 @@ PacketModifierSocket::PacketModifierSocket(
   initSendAndReceiveFns();
 }
 
-void PacketModifierSocket::initSendAndReceiveFns() {
+void WireChannel::initSendAndReceiveFns() {
   rawEncap_ = dynamic_cast<RawEncapsulation*>(encapsulation_.get());
 
   sendPacketFn_ = [this](
@@ -253,7 +253,7 @@ void PacketModifierSocket::initSendAndReceiveFns() {
     bool tosWasSet = false;
     if (ecnValue.has_value()) {
       VLOG(1) << fmt::format(
-          "PacketModifierSocket: Detected ECN-marked packet with value 0x{:02X}",
+          "WireChannel: Detected ECN-marked packet with value 0x{:02X}",
           ecnValue.value());
       // Preserve DSCP bits (upper 6) while setting ECN bits (lower 2)
       uint8_t tosValue =
@@ -263,7 +263,7 @@ void PacketModifierSocket::initSendAndReceiveFns() {
         tosWasSet = true;
       } catch (const std::exception& e) {
         LOG(WARNING) << fmt::format(
-            "PacketModifierSocket: Failed to set ECN marking: {}", e.what());
+            "WireChannel: Failed to set ECN marking: {}", e.what());
       }
     }
 
@@ -276,8 +276,7 @@ void PacketModifierSocket::initSendAndReceiveFns() {
         datagramSocket_->setTosOrTrafficClass(unmodifiedTosOrTrafficClass_);
       } catch (const std::exception& e) {
         LOG(WARNING) << fmt::format(
-            "PacketModifierSocket: Failed to reset TOS after packet send: {}",
-            e.what());
+            "WireChannel: Failed to reset TOS after packet send: {}", e.what());
       }
     }
     if (bytesWritten == -1) {
@@ -300,7 +299,7 @@ void PacketModifierSocket::initSendAndReceiveFns() {
   };
 }
 
-void PacketModifierSocket::onDatagram(
+void WireChannel::onDatagram(
     std::unique_ptr<folly::IOBuf> data,
     const folly::SocketAddress& source,
     uint8_t tos) noexcept {
@@ -335,7 +334,7 @@ void PacketModifierSocket::onDatagram(
   }
 }
 
-ssize_t PacketModifierSocket::write(
+ssize_t WireChannel::write(
     const folly::SocketAddress& remoteAddr,
     std::unique_ptr<Packet> packet) {
   if (modifier_) {
@@ -347,7 +346,7 @@ ssize_t PacketModifierSocket::write(
   return sendPacketFn_(remoteAddr, std::move(packet), std::nullopt);
 }
 
-void PacketModifierSocket::beginGsoBatch() noexcept {
+void WireChannel::beginGsoBatch() noexcept {
   // Batching only on the plain path: a modifier may delay or reorder sends,
   // which a single batched syscall cannot express.
   if (modifier_) {
@@ -362,7 +361,7 @@ void PacketModifierSocket::beginGsoBatch() noexcept {
   batchSendMode_ = BatchSendMode::Gso;
 }
 
-ssize_t PacketModifierSocket::flushGsoBatch() noexcept {
+ssize_t WireChannel::flushGsoBatch() noexcept {
   if (gsoSegCount_ == 0) {
     resetGsoBatch();
     return 0;
@@ -408,12 +407,12 @@ ssize_t PacketModifierSocket::flushGsoBatch() noexcept {
   return ret;
 }
 
-void PacketModifierSocket::abortGsoBatch() noexcept {
+void WireChannel::abortGsoBatch() noexcept {
   // Drop the accumulated batch unsent; the next beginGsoBatch starts clean.
   resetGsoBatch();
 }
 
-void PacketModifierSocket::resetGsoBatch() noexcept {
+void WireChannel::resetGsoBatch() noexcept {
   batchSendMode_ = BatchSendMode::None;
   gsoSegSize_ = 0;
   gsoSegCount_ = 0;
@@ -422,7 +421,7 @@ void PacketModifierSocket::resetGsoBatch() noexcept {
   gsoQueue_.move();
 }
 
-void PacketModifierSocket::beginWritemBatch() noexcept {
+void WireChannel::beginWritemBatch() noexcept {
   // Batching only on the plain path: a modifier may delay or reorder sends,
   // which a single batched syscall cannot express.
   if (modifier_) {
@@ -436,7 +435,7 @@ void PacketModifierSocket::beginWritemBatch() noexcept {
   batchSendMode_ = BatchSendMode::Writem;
 }
 
-int PacketModifierSocket::flushWritemBatch() noexcept {
+int WireChannel::flushWritemBatch() noexcept {
   DCHECK(batchSendMode_ != BatchSendMode::Gso)
       << "the writem flush resets the shared batchSendMode_, which would "
          "orphan an accumulating GSO batch";
@@ -495,18 +494,18 @@ int PacketModifierSocket::flushWritemBatch() noexcept {
   return ret;
 }
 
-void PacketModifierSocket::abortWritemBatch() noexcept {
+void WireChannel::abortWritemBatch() noexcept {
   // Drop the accumulated batch unsent; the next beginWritemBatch starts clean.
   resetWritemBatch();
 }
 
-void PacketModifierSocket::resetWritemBatch() noexcept {
+void WireChannel::resetWritemBatch() noexcept {
   batchSendMode_ = BatchSendMode::None;
   writemBufs_.clear();
   writemAddrs_.clear();
 }
 
-void PacketModifierSocket::checkRcvBuf() {
+void WireChannel::checkRcvBuf() {
   if (FLAGS_libsoftmetaroce_socket_rcvbuf == 0) {
     return;
   }
@@ -528,7 +527,7 @@ void PacketModifierSocket::checkRcvBuf() {
   }
 }
 
-void PacketModifierSocket::sizeSndBufBeforeBind() {
+void WireChannel::sizeSndBufBeforeBind() {
   const uint32_t desired = FLAGS_libsoftmetaroce_socket_sndbuf;
   // Skip transports with no kernel send buffer (e.g. raw Ethernet); on those
   // getSndBuf() is not even callable before bind().
@@ -543,7 +542,7 @@ void PacketModifierSocket::sizeSndBufBeforeBind() {
   }
 }
 
-void PacketModifierSocket::checkSndBuf() {
+void WireChannel::checkSndBuf() {
   if (FLAGS_libsoftmetaroce_socket_sndbuf == 0 || !supportsSndBuf()) {
     return;
   }
@@ -565,13 +564,13 @@ void PacketModifierSocket::checkSndBuf() {
   }
 }
 
-// Test-only: see PacketModifierSocket.h comment.
-folly::AsyncUDPSocket* PacketModifierSocket::getSocket() {
+// Test-only: see WireChannel.h comment.
+folly::AsyncUDPSocket* WireChannel::getSocket() {
   auto* udp = dynamic_cast<UdpDatagramSocket*>(datagramSocket_.get());
   return udp ? udp->getUdpSocket() : nullptr;
 }
 
-std::unique_ptr<Packet> PacketModifierSocket::parsePacketFromBuffer(
+std::unique_ptr<Packet> WireChannel::parsePacketFromBuffer(
     const std::unique_ptr<folly::IOBuf>& buffer) {
   folly::io::Cursor cursor(buffer.get());
   return codec_->parse(cursor, *encapsulation_);

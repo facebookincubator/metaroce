@@ -17,14 +17,14 @@
 #include <fmt/core.h>
 #include <net/if.h>
 #include <libsoftmetaroce/EgressProfile.h>
-#include <libsoftmetaroce/PacketSocketFactory.h>
 #include <libsoftmetaroce/RawDatagramSocket.h>
 #include <libsoftmetaroce/UdpDatagramSocket.h>
+#include <libsoftmetaroce/WireChannelFactory.h>
 #include <stdexcept>
 
 namespace libsoftmetaroce {
 
-std::unique_ptr<PacketModifierSocket> makePacketModifierSocket(
+std::unique_ptr<WireChannel> makeWireChannel(
     folly::EventBase* evb,
     const ibv_gid_entry& entry,
     const std::function<std::pair<
@@ -77,7 +77,7 @@ std::unique_ptr<PacketModifierSocket> makePacketModifierSocket(
         std::make_unique<RawEthernetSocket>(evb, ifName, ethertype),
         rawEncapsulation,
         ethertype);
-    return std::make_unique<PacketModifierSocket>(
+    return std::make_unique<WireChannel>(
         evb,
         std::move(datagramSocket),
         std::move(encapsulation),
@@ -87,7 +87,7 @@ std::unique_ptr<PacketModifierSocket> makePacketModifierSocket(
   auto [udpSocket, modifier] = socketMaker(evb);
   auto datagramSocket =
       std::make_unique<UdpDatagramSocket>(std::move(udpSocket));
-  return std::make_unique<PacketModifierSocket>(
+  return std::make_unique<WireChannel>(
       evb,
       std::move(datagramSocket),
       std::move(encapsulation),

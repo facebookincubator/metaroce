@@ -23,9 +23,9 @@
 #include <folly/io/async/AsyncUDPSocket.h>
 #include <folly/io/async/EventBase.h>
 #include <libsoftmetaroce/Ecn.h>
-#include <libsoftmetaroce/PacketModifierSocket.h>
 #include <libsoftmetaroce/QpArbiter.h>
 #include <libsoftmetaroce/Sender.h>
+#include <libsoftmetaroce/WireChannel.h>
 #include <libsoftmetaroce/codec/AckHeader.h>
 #include <libsoftmetaroce/codec/BaseHeader.h>
 

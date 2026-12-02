@@ -14,9 +14,9 @@
  * limitations under the License.
  */
 
-#include <libsoftmetaroce/PacketSocketFactory.h>
 #include <libsoftmetaroce/PingController.h>
 #include <libsoftmetaroce/Qp.h>
+#include <libsoftmetaroce/WireChannelFactory.h>
 #include <libsoftmetaroce/codec/ControlHeader.h>
 #include <libsoftmetaroce/codec/Packet.h>
 
@@ -66,7 +66,7 @@ PingController::~PingController() {
   LOG(INFO) << "PingController destroyed";
 }
 
-PacketModifierSocket* PingController::getSocketForAddress(
+WireChannel* PingController::getSocketForAddress(
     LockedSendSockets& sendSockets,
     folly::IPAddress localAddr,
     const ibv_gid_entry& entry) {
@@ -75,7 +75,7 @@ PacketModifierSocket* PingController::getSocketForAddress(
     return it->second.get();
   }
 
-  auto socket = makePacketModifierSocket(&evb_, entry, socketMaker_);
+  auto socket = makeWireChannel(&evb_, entry, socketMaker_);
   sendSockets->sourcePorts.bindNext(*socket, localAddr);
 
   auto* rawPtr = socket.get();

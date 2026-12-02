@@ -23,10 +23,10 @@
 #include <gflags/gflags_declare.h>
 #include <libsoftmetaroce/Constants.h>
 #include <libsoftmetaroce/Ecn.h>
-#include <libsoftmetaroce/PacketModifierSocket.h>
 #include <libsoftmetaroce/Qp.h>
 #include <libsoftmetaroce/RxFlow.h>
 #include <libsoftmetaroce/TxFlow.h>
+#include <libsoftmetaroce/WireChannel.h>
 #include <libsoftmetaroce/codec/BaseHeader.h>
 #include <libsoftmetaroce/codec/DataHeader.h>
 #include <libsoftmetaroce/codec/PingHeader.h>
@@ -45,7 +45,7 @@ class PingController;
 
 inline constexpr uint8_t kHrnrBackoffTimeExp = kDefaultRnrBackoffTimeExp;
 
-class Receiver : public PacketModifierSocket::ReadCallback,
+class Receiver : public WireChannel::ReadCallback,
                  public folly::NonCopyableNonMovable {
  public:
   // Constructor for multiple local addresses (multi-GID support). With
@@ -77,6 +77,9 @@ class Receiver : public PacketModifierSocket::ReadCallback,
       PingController& pingController,
       const ibv_gid_entry& gidEntry = ibv_gid_entry{},
       const std::atomic<uint16_t>* activePortSet = nullptr);
+
+  Receiver(Receiver&&) = delete;
+  Receiver& operator=(Receiver&&) = delete;
 
   ~Receiver() override;
 
@@ -113,7 +116,7 @@ class Receiver : public PacketModifierSocket::ReadCallback,
   }
 
  private:
-  // PacketModifierSocket::ReadCallback, on a reader thread; processes inline.
+  // WireChannel::ReadCallback, on a reader thread; processes inline.
   void onDataAvailable(
       std::unique_ptr<IngressPacket> ingressPacket) noexcept override;
 
@@ -175,7 +178,7 @@ class Receiver : public PacketModifierSocket::ReadCallback,
     folly::EventBase evb;
     std::thread thread;
     // One socket per local GID (address), all on this thread's EventBase.
-    std::vector<std::unique_ptr<PacketModifierSocket>> sockets;
+    std::vector<std::unique_ptr<WireChannel>> sockets;
   };
 
   // Helper to create and bind a socket for a given local address on a reader.

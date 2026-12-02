@@ -17,7 +17,7 @@
 #include <arpa/inet.h>
 #include <gtest/gtest.h>
 #include <libsoftmetaroce/Constants.h>
-#include <libsoftmetaroce/PacketSocketFactory.h>
+#include <libsoftmetaroce/WireChannelFactory.h>
 #include <libsoftmetaroce/WireProfiles.h>
 
 namespace libsoftmetaroce {
@@ -46,22 +46,21 @@ constexpr uint16_t kMtuNoInterfaceCarries = 65535;
 
 } // namespace
 
-TEST(MakePacketModifierSocket, UdpEntryCreatesSocket) {
+TEST(MakeWireChannel, UdpEntryCreatesSocket) {
   folly::EventBase evb;
   const auto entry = makeUdpEntry();
-  auto socket = makePacketModifierSocket(&evb, entry, defaultSocketMaker());
-  ASSERT_NE(socket, nullptr)
-      << "UDP entry should produce a valid PacketModifierSocket";
+  auto socket = makeWireChannel(&evb, entry, defaultSocketMaker());
+  ASSERT_NE(socket, nullptr) << "UDP entry should produce a valid WireChannel";
   // UDP sockets expose the underlying AsyncUDPSocket via getSocket().
   EXPECT_NE(socket->getSocket(), nullptr)
       << "UDP-backed socket should have a non-null AsyncUDPSocket";
   socket->close();
 }
 
-TEST(MakePacketModifierSocket, DefaultEntryCreatesUdpSocket) {
+TEST(MakeWireChannel, DefaultEntryCreatesUdpSocket) {
   folly::EventBase evb;
   const ibv_gid_entry entry{};
-  auto socket = makePacketModifierSocket(&evb, entry, defaultSocketMaker());
+  auto socket = makeWireChannel(&evb, entry, defaultSocketMaker());
   ASSERT_NE(socket, nullptr) << "zero gid_type should fall through to UDP path";
   EXPECT_NE(socket->getSocket(), nullptr)
       << "default entry should create a UDP-backed socket";
@@ -72,7 +71,7 @@ TEST(MakePacketModifierSocket, DefaultEntryCreatesUdpSocket) {
 // AF_PACKET socket creation. It is tested end-to-end by the vmtests
 // (lsmr_ethernet, lsmr_ethernet_multiplane) which run as root.
 
-TEST(MakePacketModifierSocket, InvalidIfindexThrows) {
+TEST(MakeWireChannel, InvalidIfindexThrows) {
   // This test bypasses verbs construction, so install the Ethernet profile
   // explicitly; otherwise lookup falls back to UDP.
   installWireProfiles();
@@ -83,8 +82,7 @@ TEST(MakePacketModifierSocket, InvalidIfindexThrows) {
   inet_pton(AF_INET6, "fe80::211:22ff:fe33:4455", entry.gid.raw);
   entry.ndev_ifindex = 99999;
   EXPECT_THROW(
-      makePacketModifierSocket(&evb, entry, defaultSocketMaker()),
-      std::runtime_error)
+      makeWireChannel(&evb, entry, defaultSocketMaker()), std::runtime_error)
       << "unresolvable ifindex should throw";
 }
 

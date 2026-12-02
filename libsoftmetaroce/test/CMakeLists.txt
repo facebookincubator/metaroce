@@ -59,8 +59,6 @@ set(LSMR_TEST_SRCS
     ModifierTest.cpp
     MultiUnboundedQueueTest.cpp
     NakTest.cpp
-    PacketModifierSocketTest.cpp
-    PacketSocketFactoryTest.cpp
     PingControllerTest.cpp
     PingReceiverTest.cpp
     QpArbiterTest.cpp
@@ -87,6 +85,8 @@ set(LSMR_TEST_SRCS
     UdpEncapsulationTest.cpp
     WatchdogTest.cpp
     WatchdogTimerTest.cpp
+    WireChannelFactoryTest.cpp
+    WireChannelTest.cpp
     WireProfilesTest.cpp
     WqeTest.cpp
     WrappingMapIteratorTest.cpp

@@ -30,7 +30,7 @@ class RawDatagramSocket : public DatagramSocket,
                           private RawEthernetSocket::ReadCallback {
  public:
   // rawEncap is a non-owning pointer to the encapsulation owned by
-  // PacketModifierSocket. It must outlive this socket.
+  // WireChannel. It must outlive this socket.
   RawDatagramSocket(
       std::unique_ptr<RawEthernetSocket> rawSocket,
       RawEncapsulation* rawEncap,

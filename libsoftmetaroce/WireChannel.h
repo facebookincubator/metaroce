@@ -44,7 +44,7 @@ DECLARE_string(libsoftmetaroce_send);
 
 namespace libsoftmetaroce {
 
-class PacketModifierSocket : private DatagramSocket::ReadHandler {
+class WireChannel : private DatagramSocket::ReadHandler {
  public:
   class ReadCallback {
    public:
@@ -54,7 +54,7 @@ class PacketModifierSocket : private DatagramSocket::ReadHandler {
   };
 
   // Primary constructor: takes a DatagramSocket directly.
-  PacketModifierSocket(
+  WireChannel(
       folly::EventBase* evb,
       std::unique_ptr<DatagramSocket> datagramSocket,
       std::unique_ptr<Encapsulation> encapsulation,
@@ -63,7 +63,7 @@ class PacketModifierSocket : private DatagramSocket::ReadHandler {
 
   // Backwards-compatible constructor: wraps AsyncUDPSocket in
   // UdpDatagramSocket.
-  explicit PacketModifierSocket(
+  explicit WireChannel(
       folly::EventBase* evb,
       const std::function<std::pair<
           std::unique_ptr<folly::AsyncUDPSocket>,

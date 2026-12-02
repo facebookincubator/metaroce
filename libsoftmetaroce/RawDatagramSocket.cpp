@@ -44,14 +44,14 @@ ssize_t RawDatagramSocket::write(
     const folly::SocketAddress& /* dest */,
     std::unique_ptr<folly::IOBuf> data) {
   // Destination MAC resolution and Ethernet header construction are
-  // handled by PacketModifierSocket before the buffer reaches here.
+  // handled by WireChannel before the buffer reaches here.
   struct sockaddr_ll ll = {};
   ll.sll_family = AF_PACKET;
   ll.sll_protocol = htons(ethertype_);
   ll.sll_ifindex = rawSocket_->ifIndex();
   // sll_addr is not set: for SOCK_RAW the kernel sends the frame as-is
   // from the buffer, which already contains the Ethernet header with
-  // the destination MAC set by PacketModifierSocket before framing.
+  // the destination MAC set by WireChannel before framing.
 
   return rawSocket_->write(ll, std::move(data));
 }

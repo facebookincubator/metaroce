@@ -195,8 +195,6 @@ set(LSMR_LIB_SRCS
     HighResTimer.cpp
     MemoryRegions.cpp
     MetaRoceVerbs.cpp
-    PacketModifierSocket.cpp
-    PacketSocketFactory.cpp
     PingController.cpp
     ProtocolCompatibility.cpp
     Qp.cpp
@@ -220,6 +218,8 @@ set(LSMR_LIB_SRCS
     UdpDatagramSocket.cpp
     UdpEncapsulation.cpp
     WatchdogTimer.cpp
+    WireChannel.cpp
+    WireChannelFactory.cpp
     WireProfiles.cpp
     Wqe.cpp
     codec/AckHeader.h
@@ -282,8 +282,6 @@ set(LSMR_LIB_SRCS
     MultiUnboundedQueue.h
     NextFreeId.h
     PacketId.h
-    PacketModifierSocket.h
-    PacketSocketFactory.h
     PingController.h
     PosnAuditor.h
     ProtocolCompatibility.h
@@ -314,6 +312,8 @@ set(LSMR_LIB_SRCS
     UdpDatagramSocket.h
     UdpEncapsulation.h
     WatchdogTimer.h
+    WireChannel.h
+    WireChannelFactory.h
     WireProfiles.h
     Wqe.h
     WrappingCompare.h

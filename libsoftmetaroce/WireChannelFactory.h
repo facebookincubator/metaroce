@@ -19,17 +19,17 @@
 #include <folly/io/async/AsyncUDPSocket.h>
 #include <folly/io/async/EventBase.h>
 #include <infiniband/verbs.h>
-#include <libsoftmetaroce/PacketModifierSocket.h>
+#include <libsoftmetaroce/WireChannel.h>
 #include <functional>
 #include <memory>
 
 namespace libsoftmetaroce {
 
-// Create a PacketModifierSocket for the given GID entry. For Ethernet
+// Create a WireChannel for the given GID entry. For Ethernet
 // entries this creates a RawDatagramSocket over AF_PACKET; for all
 // others it creates a UdpDatagramSocket via socketMaker.
 // Never returns null; throws on failure.
-std::unique_ptr<PacketModifierSocket> makePacketModifierSocket(
+std::unique_ptr<WireChannel> makeWireChannel(
     folly::EventBase* evb,
     const ibv_gid_entry& entry,
     const std::function<std::pair<

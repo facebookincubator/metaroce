@@ -24,9 +24,9 @@
 #include <folly/system/ThreadName.h>
 #include <libsoftmetaroce/Constants.h>
 #include <libsoftmetaroce/EgressProfile.h>
-#include <libsoftmetaroce/PacketSocketFactory.h>
 #include <libsoftmetaroce/PingController.h>
 #include <libsoftmetaroce/Receiver.h>
+#include <libsoftmetaroce/WireChannelFactory.h>
 
 DECLARE_uint32(libsoftmetaroce_socket_rcvbuf);
 
@@ -77,7 +77,7 @@ int systemDefaultRcvBuf() {
 }
 
 void writeOnSocket(
-    PacketModifierSocket& socket,
+    WireChannel& socket,
     const folly::SocketAddress& dest,
     std::unique_ptr<Packet> packet) {
   try {
@@ -182,7 +182,7 @@ Receiver::~Receiver() {
   for (auto& reader : readerThreads_) {
     reader.evb.runInEventBaseThreadAndWait([&]() {
       for (auto& ownedSocket : reader.sockets) {
-        PacketModifierSocket& socket = *CHECK_NOTNULL(ownedSocket.get());
+        WireChannel& socket = *CHECK_NOTNULL(ownedSocket.get());
         socket.pauseRead();
         socket.close();
       }
@@ -204,7 +204,7 @@ void Receiver::createSocketForAddress(
         std::unique_ptr<Modifier>>(folly::EventBase*)>& socketMaker,
     const uint16_t metaRoceBindToPort,
     const ibv_gid_entry& entry) {
-  auto ownedSocket = makePacketModifierSocket(&reader.evb, entry, socketMaker);
+  auto ownedSocket = makeWireChannel(&reader.evb, entry, socketMaker);
   auto& socket = *CHECK_NOTNULL(ownedSocket.get());
   // Read ToS from MSG_ERRQUEUE for received packets. This must come before
   // bind(). This allows reading ECN marks; we do not write on this socket.
@@ -604,7 +604,7 @@ void Receiver::writeReplyPacket(
     if (reader.evb.inRunningEventBaseThread()) {
       DCHECK(!reader.sockets.empty())
           << "a reader is created with a socket per local GID, never empty here";
-      PacketModifierSocket& socket = *CHECK_NOTNULL(reader.sockets[0].get());
+      WireChannel& socket = *CHECK_NOTNULL(reader.sockets[0].get());
       writeOnSocket(socket, dest, std::move(packet));
       return;
     }

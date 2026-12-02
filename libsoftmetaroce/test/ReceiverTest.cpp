@@ -38,11 +38,11 @@
 #include <libsoftmetaroce/EgressPacket.h>
 #include <libsoftmetaroce/Encapsulation.h>
 #include <libsoftmetaroce/IngressPacket.h>
-#include <libsoftmetaroce/PacketModifierSocket.h>
 #include <libsoftmetaroce/PingController.h>
 #include <libsoftmetaroce/Qp.h>
 #include <libsoftmetaroce/Receiver.h>
 #include <libsoftmetaroce/SharedReceiveQueue.h>
+#include <libsoftmetaroce/WireChannel.h>
 #include <libsoftmetaroce/codec/AckHeader.h>
 #include <libsoftmetaroce/codec/AtomicHeader.h>
 #include <libsoftmetaroce/codec/BaseHeader.h>
@@ -368,9 +368,9 @@ class MockHrnrReceiver {
     // Create a source address
     folly::SocketAddress sourceAddr("2001:db8::1", sourcePort);
 
-    // Get the PacketModifierSocket::ReadCallback interface
+    // Get the WireChannel::ReadCallback interface
     auto readCallback =
-        static_cast<PacketModifierSocket::ReadCallback*>(receiver_.get());
+        static_cast<WireChannel::ReadCallback*>(receiver_.get());
 
     // Create an IngressPacket
     auto ingressPacket = std::make_unique<IngressPacket>(

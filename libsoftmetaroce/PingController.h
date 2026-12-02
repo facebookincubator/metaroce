@@ -24,8 +24,8 @@
 #include <folly/io/async/AsyncUDPSocket.h>
 #include <folly/io/async/EventBase.h>
 #include <infiniband/verbs.h>
-#include <libsoftmetaroce/PacketModifierSocket.h>
 #include <libsoftmetaroce/SourcePortCounter.h>
+#include <libsoftmetaroce/WireChannel.h>
 #include <libsoftmetaroce/codec/PingHeader.h>
 #include <atomic>
 #include <chrono>
@@ -142,15 +142,14 @@ class PingController : public folly::NonCopyableNonMovable {
 
   // Send-only sockets, one per local address, and the source ports they bind.
   struct SendSockets {
-    folly::F14FastMap<folly::IPAddress, std::unique_ptr<PacketModifierSocket>>
-        sockets;
+    folly::F14FastMap<folly::IPAddress, std::unique_ptr<WireChannel>> sockets;
     SourcePortCounter sourcePorts;
   };
   using LockedSendSockets =
       folly::Synchronized<SendSockets, std::mutex>::LockedPtr;
 
   // Get or create send-only socket for local address
-  PacketModifierSocket* getSocketForAddress(
+  WireChannel* getSocketForAddress(
       LockedSendSockets& sendSockets,
       folly::IPAddress localAddr,
       const ibv_gid_entry& entry);
@@ -160,7 +159,7 @@ class PingController : public folly::NonCopyableNonMovable {
   uint16_t sendToPort_;
 
   // Event base for socket construction (not actively looped;
-  // PacketModifierSocket::write() is synchronous)
+  // WireChannel::write() is synchronous)
   folly::EventBase evb_;
 
   folly::Synchronized<SendSockets, std::mutex> sendSockets_;

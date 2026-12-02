@@ -306,6 +306,11 @@ raw Ethernet, before deframing and parsing or after serialization and framing.
 flow's tracked transmission unit (the levels table above), distinct from a
 socket datagram.
 
+**Wire channel** (`WireChannel`) -- the boundary that converts between
+datagrams on a `DatagramSocket` and decoded packets using an `Encapsulation`,
+a `Codec`, and an optional `Modifier`, and handles egress batching (GSO and
+`writem`).
+
 ## Drain
 
 **"Drain" means emptying a queue we control, synchronously, now.** That is its

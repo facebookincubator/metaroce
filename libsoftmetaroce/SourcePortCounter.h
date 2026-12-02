@@ -17,7 +17,7 @@
 #pragma once
 
 #include <folly/IPAddress.h>
-#include <libsoftmetaroce/PacketModifierSocket.h>
+#include <libsoftmetaroce/WireChannel.h>
 #include <cstdint>
 #include <limits>
 
@@ -34,9 +34,7 @@ class SourcePortCounter {
   SourcePortCounter();
   explicit SourcePortCounter(uint16_t firstPort);
 
-  void bindNext(
-      PacketModifierSocket& socket,
-      const folly::IPAddress& localAddr);
+  void bindNext(WireChannel& socket, const folly::IPAddress& localAddr);
 
  private:
   uint32_t next_;

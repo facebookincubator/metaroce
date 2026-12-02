@@ -32,7 +32,7 @@ SourcePortCounter::SourcePortCounter()
 SourcePortCounter::SourcePortCounter(uint16_t firstPort) : next_{firstPort} {}
 
 void SourcePortCounter::bindNext(
-    PacketModifierSocket& socket,
+    WireChannel& socket,
     const folly::IPAddress& localAddr) {
   // A port is in use where the bind trying it fails with EADDRINUSE.
   const auto bound = nextFreeId(

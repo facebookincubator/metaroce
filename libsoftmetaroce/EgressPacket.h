@@ -22,7 +22,7 @@
 
 namespace libsoftmetaroce {
 
-class PacketModifierSocket;
+class WireChannel;
 
 // A buffer and the metadata to send one packet, including its resolved send
 // socket. Every field but keepBuildOrder is set by the constructor.
@@ -34,7 +34,7 @@ struct EgressPacket {
 
   EgressPacket(
       std::unique_ptr<Packet> packet,
-      PacketModifierSocket* socketToSendOn,
+      WireChannel* socketToSendOn,
       folly::IPAddress remoteAddr,
       uint32_t qpNum,
       RxmitType rxmitType)
@@ -46,7 +46,7 @@ struct EgressPacket {
 
   std::unique_ptr<Packet> packet;
   // Non-owning; the socket outlives the packet (owned by the Sender).
-  PacketModifierSocket* const socketToSendOn;
+  WireChannel* const socketToSendOn;
   const folly::IPAddress remoteAddr;
   const uint32_t qpNum;
   const RxmitType rxmitType;

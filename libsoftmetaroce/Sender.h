@@ -26,9 +26,9 @@
 #include <folly/io/async/EventBase.h>
 #include <infiniband/verbs.h>
 #include <libsoftmetaroce/EgressPacket.h>
-#include <libsoftmetaroce/PacketModifierSocket.h>
 #include <libsoftmetaroce/QpArbiterIface.h>
 #include <libsoftmetaroce/SourcePortCounter.h>
+#include <libsoftmetaroce/WireChannel.h>
 #include <array>
 #include <atomic>
 #include <functional>
@@ -101,9 +101,7 @@ class Sender : public folly::NonCopyableNonMovable {
       const ibv_gid_entry& entry);
 
   // Lock-free hot path: sockets_ is fixed storage.
-  PacketModifierSocket* getSendSocket(
-      uint16_t socketId,
-      EgressPacket::Kind kind) {
+  WireChannel* getSendSocket(uint16_t socketId, EgressPacket::Kind kind) {
     return socketForKind(sockets_[socketId], kind);
   }
 
@@ -169,11 +167,11 @@ class Sender : public folly::NonCopyableNonMovable {
 
   // Holds the pair of per-CoS sender sockets
   struct PerCosSockets {
-    std::unique_ptr<PacketModifierSocket> data;
-    std::unique_ptr<PacketModifierSocket> ack;
+    std::unique_ptr<WireChannel> data;
+    std::unique_ptr<WireChannel> ack;
   };
 
-  static PacketModifierSocket* socketForKind(
+  static WireChannel* socketForKind(
       const PerCosSockets& perCosSockets,
       EgressPacket::Kind kind) {
     return kind == EgressPacket::Kind::Ack ? perCosSockets.ack.get()

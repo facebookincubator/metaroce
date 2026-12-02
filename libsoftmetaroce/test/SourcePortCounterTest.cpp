@@ -17,8 +17,8 @@
 #include <folly/io/async/AsyncSocketException.h>
 #include <folly/io/async/EventBase.h>
 #include <gtest/gtest.h>
-#include <libsoftmetaroce/PacketSocketFactory.h>
 #include <libsoftmetaroce/SourcePortCounter.h>
+#include <libsoftmetaroce/WireChannelFactory.h>
 #include <libsoftmetaroce/test/SourcePortRecorder.h>
 #include <vector>
 
@@ -31,8 +31,8 @@ class SourcePortCounterTest : public ::testing::Test {
  protected:
   void bindSockets(SourcePortCounter& counter, int count) {
     for (int made = 0; made < count; ++made) {
-      auto socket = makePacketModifierSocket(
-          &evb_, ibv_gid_entry{}, ports_.socketMaker());
+      auto socket =
+          makeWireChannel(&evb_, ibv_gid_entry{}, ports_.socketMaker());
       counter.bindNext(*socket, kLocalAddr);
     }
   }

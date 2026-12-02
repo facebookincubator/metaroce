@@ -2448,7 +2448,7 @@ namespace {
 std::unique_ptr<EgressPacket> makeAckEgressPacket(
     const uint32_t qpNum,
     const uint16_t flowId,
-    PacketModifierSocket* socket,
+    WireChannel* socket,
     folly::IPAddress remoteAddr) {
   return std::make_unique<EgressPacket>(
       std::make_unique<AckPacket>(

@@ -32,12 +32,12 @@
 #include <libsoftmetaroce/EthernetEncapsulation.h>
 #include <libsoftmetaroce/GidDiscovery.h>
 #include <libsoftmetaroce/MetaRoceVerbs.h>
-#include <libsoftmetaroce/PacketSocketFactory.h>
 #include <libsoftmetaroce/QpState.h>
 #include <libsoftmetaroce/RenamedFlag.h>
 #include <libsoftmetaroce/SequenceNumbers.h>
 #include <libsoftmetaroce/SgeList.h>
 #include <libsoftmetaroce/WatchdogTimer.h>
+#include <libsoftmetaroce/WireChannelFactory.h>
 #include <libsoftmetaroce/WireProfiles.h>
 #include <libsoftmetaroce/Wqe.h>
 #include <libsoftmetaroce/congestion_control/Flags.h>
