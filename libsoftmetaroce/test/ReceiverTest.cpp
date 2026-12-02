@@ -43,7 +43,6 @@
 #include <libsoftmetaroce/Qp.h>
 #include <libsoftmetaroce/Receiver.h>
 #include <libsoftmetaroce/SharedReceiveQueue.h>
-#include <libsoftmetaroce/UdpEncapsulation.h>
 #include <libsoftmetaroce/WireChannel.h>
 #include <libsoftmetaroce/codec/AckHeader.h>
 #include <libsoftmetaroce/codec/AtomicHeader.h>
@@ -71,7 +70,6 @@ static std::
 }
 
 namespace {
-constexpr uint16_t kMetaRoceBindToPort = 0xace;
 constexpr uint16_t kMetaRoceSendToPort = 0xace;
 // Away from zero, so a case must use the base its receives were given.
 constexpr uint16_t kFixtureRxCsn = 101;
@@ -337,49 +335,30 @@ std::unique_ptr<DataPacket> buildTestReadRequestPacket(
 
 } // namespace
 
-// Mock class for testing HRNR functionality
 class MockHrnrReceiver {
  public:
   explicit MockHrnrReceiver(
       folly::IPAddress localAddr,
       folly::Synchronized<folly::F14FastMap<uint32_t, std::unique_ptr<Qp>>>&
           qpNumToQp,
-      NiceMock<MockUDPSocket>* mockSocket,
       PingController& pingController,
-      ControlSender& controlSender) {
-    // Create a socket maker that returns our mock socket
-    auto socketMaker = [mockSocket](folly::EventBase*) {
-      return std::make_pair(
-          std::unique_ptr<folly::AsyncUDPSocket>(mockSocket), nullptr);
-    };
+      ControlSender& controlSender)
+      : localAddr_(std::move(localAddr)),
+        receiver_(
+            std::make_unique<Receiver>(
+                qpNumToQp,
+                pingController,
+                kMetaRoceSendToPort,
+                controlSender.makeReplySender())) {}
 
-    // Create the receiver with default port
-    receiver_ = std::make_unique<Receiver>(
-        localAddr,
-        qpNumToQp,
-        socketMaker,
-        kMetaRoceBindToPort,
-        kMetaRoceSendToPort,
-        pingController,
-        controlSender.makeReplySender());
-  }
-
-  // Method to simulate receiving a packet
   void simulateReceivePacket(
       std::unique_ptr<Packet> packet,
       uint8_t tos,
       uint16_t sourcePort = 12345) {
-    // Create a source address
     folly::SocketAddress sourceAddr("2001:db8::1", sourcePort);
-
-    // Create an IngressPacket
     auto ingressPacket = std::make_unique<IngressPacket>(
         IngressPacket{std::move(packet), sourceAddr, tos});
-
-    // Drive processIngress on the reader's EventBase thread, as production
-    // does, so reply writes run on the owning thread.
-    receiver_->readerEventBaseForTest().runInEventBaseThreadAndWait(
-        [&] { receiver_->processIngressForTest(std::move(ingressPacket)); });
+    receiver_->onPacket(std::move(ingressPacket), localAddr_, ibv_gid_entry{});
   }
 
   [[nodiscard]] const Receiver& receiver() const {
@@ -387,19 +366,16 @@ class MockHrnrReceiver {
   }
 
  private:
+  folly::IPAddress localAddr_;
   std::unique_ptr<Receiver> receiver_;
 };
 
 class ReceiverTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    // Create an EventBase for the mock socket
     evb_ = std::make_unique<folly::EventBase>();
+    mockSocket_ = std::make_unique<NiceMock<MockUDPSocket>>(evb_.get());
 
-    // Create a mock socket with the EventBase
-    mockSocket_ = new NiceMock<MockUDPSocket>(evb_.get());
-
-    // Create a receiver with an empty QP map
     createReceiver();
 
     retxTimer = std::make_shared<HighResTimer>();
@@ -471,16 +447,16 @@ class ReceiverTest : public ::testing::Test {
     // order
     mockReceiver_.reset();
 
+    mockSocket_.reset();
+
     // Clean up the EventBase
     evb_.reset();
   }
 
-  // Helper method to create a receiver with the mock socket
   void createReceiver() {
     mockReceiver_ = std::make_unique<MockHrnrReceiver>(
         folly::IPAddress("fc00::1"),
         qpNumToQp_,
-        mockSocket_,
         *pingController_,
         *controlSender_);
   }
@@ -489,14 +465,14 @@ class ReceiverTest : public ::testing::Test {
   folly::Synchronized<folly::F14FastMap<uint32_t, std::unique_ptr<Qp>>>
       qpNumToQp_;
 
-  // Raw pointer to the mock socket
-  NiceMock<MockUDPSocket>* mockSocket_ = nullptr;
+  // Owned mock socket that receives forwarded control writes.
+  std::unique_ptr<NiceMock<MockUDPSocket>> mockSocket_;
 
   // EventBase for the mock socket
   std::unique_ptr<folly::EventBase> evb_;
 
-  // Shared control sender; forwards writes so expectations set on mockSocket_
-  // see them.
+  // Shared control sender; forwards writes so expectations set on
+  // mockSocket_ see them.
   std::unique_ptr<ControlSender> controlSender_{
       std::make_unique<ControlSender>([this](folly::EventBase* evb) {
         auto socket = std::make_unique<NiceMock<MockUDPSocket>>(evb);
@@ -2786,284 +2762,6 @@ TEST_F(ReceiverTest, AcceptZeroPayloadSend) {
       << "the posted recv WQE should complete with the zero-byte SEND";
 }
 
-// Tests for multi-GID Receiver functionality.
-// The Receiver now supports listening on multiple local addresses (GIDs)
-// on a single thread to avoid race conditions when processing packets
-// from the same QP across different paths.
-
-// TrackingMockSocket extends MockUDPSocket to track bind calls.
-class TrackingMockSocket : public NiceMock<MockUDPSocket> {
- public:
-  explicit TrackingMockSocket(
-      folly::EventBase* evb,
-      std::vector<folly::SocketAddress>& boundAddresses,
-      std::vector<folly::EventBase*>& socketEventBases)
-      : NiceMock<MockUDPSocket>(evb),
-        boundAddresses_(boundAddresses),
-        socketEventBases_(socketEventBases) {
-    // Record the EventBase this socket is associated with.
-    socketEventBases_.push_back(evb);
-
-    // Set up the mock to track bind calls via bindImpl.
-    ON_CALL(*this, bindImpl(::testing::_))
-        .WillByDefault([this](const folly::SocketAddress& address) {
-          boundAddresses_.push_back(address);
-        });
-  }
-
- private:
-  std::vector<folly::SocketAddress>& boundAddresses_;
-  std::vector<folly::EventBase*>& socketEventBases_;
-};
-
-class MultiGidReceiverTest : public ::testing::Test {
- protected:
-  void SetUp() override {
-    evb_ = std::make_unique<folly::EventBase>();
-    boundAddresses_.clear();
-    socketEventBases_.clear();
-    resumeReadCallCount_ = 0;
-  }
-
-  void TearDown() override {
-    qpNumToQp_.wlock()->clear();
-    evb_.reset();
-  }
-
-  // Create a socket maker that tracks bind calls.
-  std::function<std::pair<
-      std::unique_ptr<folly::AsyncUDPSocket>,
-      std::unique_ptr<Modifier>>(folly::EventBase*)>
-  makeTrackingSocketMaker() {
-    return [this](folly::EventBase* evb) {
-      return std::make_pair(
-          std::make_unique<TrackingMockSocket>(
-              evb, boundAddresses_, socketEventBases_),
-          nullptr);
-    };
-  }
-
-  Receiver::ReplySender makeReplySender() {
-    return CHECK_NOTNULL(controlSender_.get())->makeReplySender();
-  }
-
-  folly::Synchronized<folly::F14FastMap<uint32_t, std::unique_ptr<Qp>>>
-      qpNumToQp_;
-  std::unique_ptr<folly::EventBase> evb_;
-  std::unique_ptr<ControlSender> controlSender_{
-      std::make_unique<ControlSender>(mockUDPSocketMaker)};
-  std::unique_ptr<PingController> pingController_{
-      std::make_unique<PingController>(*controlSender_, kMetaRoceSendToPort)};
-  std::vector<folly::SocketAddress> boundAddresses_;
-  std::vector<folly::EventBase*> socketEventBases_;
-  int resumeReadCallCount_ = 0;
-};
-
-// Test creating a Receiver with multiple local addresses verifies socket
-// creation and binding.
-TEST_F(MultiGidReceiverTest, CreateReceiverWithMultipleAddresses) {
-  std::vector<folly::IPAddress> localAddrs = {
-      folly::IPAddress("fc00::1"),
-      folly::IPAddress("fc00::2"),
-      folly::IPAddress("fc00::3"),
-  };
-
-  auto trackingSocketMaker = makeTrackingSocketMaker();
-
-  auto receiver = std::make_unique<Receiver>(
-      localAddrs,
-      qpNumToQp_,
-      trackingSocketMaker,
-      kMetaRoceBindToPort,
-      kMetaRoceSendToPort,
-      *pingController_,
-      makeReplySender());
-
-  // Verify all addresses are registered.
-  EXPECT_TRUE(receiver->hasLocalAddress(folly::IPAddress("fc00::1")));
-  EXPECT_TRUE(receiver->hasLocalAddress(folly::IPAddress("fc00::2")));
-  EXPECT_TRUE(receiver->hasLocalAddress(folly::IPAddress("fc00::3")));
-
-  // Verify address not in the list is not registered.
-  EXPECT_FALSE(receiver->hasLocalAddress(folly::IPAddress("fc00::99")));
-
-  // Verify that exactly 3 sockets were created and bound.
-  EXPECT_EQ(boundAddresses_.size(), 3);
-
-  // Verify each address was bound with the correct port.
-  std::set<std::string> expectedAddrs = {"fc00::1", "fc00::2", "fc00::3"};
-  std::set<std::string> actualAddrs;
-  for (const auto& addr : boundAddresses_) {
-    EXPECT_EQ(addr.getPort(), kMetaRoceBindToPort);
-    actualAddrs.insert(addr.getIPAddress().str());
-  }
-  EXPECT_EQ(actualAddrs, expectedAddrs);
-
-  // Verify all sockets share the same EventBase (single-threaded).
-  EXPECT_EQ(socketEventBases_.size(), 3);
-  folly::EventBase* firstEvb = socketEventBases_[0];
-  for (auto* evb : socketEventBases_) {
-    EXPECT_EQ(evb, firstEvb);
-  }
-}
-
-// Test creating a Receiver with a single address (backwards compatibility).
-TEST_F(MultiGidReceiverTest, CreateReceiverWithSingleAddress) {
-  auto trackingSocketMaker = makeTrackingSocketMaker();
-
-  auto receiver = std::make_unique<Receiver>(
-      folly::IPAddress("fc00::1"),
-      qpNumToQp_,
-      trackingSocketMaker,
-      kMetaRoceBindToPort,
-      kMetaRoceSendToPort,
-      *pingController_,
-      makeReplySender());
-
-  EXPECT_TRUE(receiver->hasLocalAddress(folly::IPAddress("fc00::1")));
-  EXPECT_FALSE(receiver->hasLocalAddress(folly::IPAddress("fc00::2")));
-
-  // Verify exactly 1 socket was created and bound.
-  EXPECT_EQ(boundAddresses_.size(), 1);
-  EXPECT_EQ(boundAddresses_[0].getIPAddress().str(), "fc00::1");
-  EXPECT_EQ(boundAddresses_[0].getPort(), kMetaRoceBindToPort);
-}
-
-// Test adding local addresses dynamically to an existing Receiver.
-TEST_F(MultiGidReceiverTest, AddLocalAddressDynamically) {
-  auto trackingSocketMaker = makeTrackingSocketMaker();
-
-  auto receiver = std::make_unique<Receiver>(
-      folly::IPAddress("fc00::1"),
-      qpNumToQp_,
-      trackingSocketMaker,
-      kMetaRoceBindToPort,
-      kMetaRoceSendToPort,
-      *pingController_,
-      makeReplySender());
-
-  // Initially only one address and one socket.
-  EXPECT_TRUE(receiver->hasLocalAddress(folly::IPAddress("fc00::1")));
-  EXPECT_FALSE(receiver->hasLocalAddress(folly::IPAddress("fc00::2")));
-  EXPECT_EQ(boundAddresses_.size(), 1);
-
-  // Add a new address dynamically.
-  receiver->addLocalAddress(
-      folly::IPAddress("fc00::2"), trackingSocketMaker, kMetaRoceBindToPort);
-
-  // Now both addresses should be registered.
-  EXPECT_TRUE(receiver->hasLocalAddress(folly::IPAddress("fc00::1")));
-  EXPECT_TRUE(receiver->hasLocalAddress(folly::IPAddress("fc00::2")));
-
-  // Verify a second socket was created and bound.
-  EXPECT_EQ(boundAddresses_.size(), 2);
-
-  // All sockets should share the same EventBase.
-  EXPECT_EQ(socketEventBases_.size(), 2);
-  EXPECT_EQ(socketEventBases_[0], socketEventBases_[1]);
-}
-
-// Test that adding a duplicate address is a no-op.
-TEST_F(MultiGidReceiverTest, AddDuplicateAddressIsNoOp) {
-  auto trackingSocketMaker = makeTrackingSocketMaker();
-
-  auto receiver = std::make_unique<Receiver>(
-      folly::IPAddress("fc00::1"),
-      qpNumToQp_,
-      trackingSocketMaker,
-      kMetaRoceBindToPort,
-      kMetaRoceSendToPort,
-      *pingController_,
-      makeReplySender());
-
-  // Initially one socket bound.
-  EXPECT_EQ(boundAddresses_.size(), 1);
-
-  // Add the same address again - should not create a new socket.
-  receiver->addLocalAddress(
-      folly::IPAddress("fc00::1"), trackingSocketMaker, kMetaRoceBindToPort);
-
-  EXPECT_TRUE(receiver->hasLocalAddress(folly::IPAddress("fc00::1")));
-
-  // Verify no new socket was created (still just 1).
-  EXPECT_EQ(boundAddresses_.size(), 1);
-}
-
-TEST_F(
-    MultiGidReceiverTest,
-    AReplyLeavesFromTheLocalAddressThePacketArrivedOn) {
-  const folly::IPAddress ipv6Local("fc00::1");
-  const folly::IPAddress ipv4Local("10.0.0.1");
-  std::vector<folly::AsyncUDPSocket::ReadCallback*> callbacks;
-  auto capturingSocketMaker = [&callbacks](folly::EventBase* evb) {
-    auto socket = std::make_unique<NiceMock<MockUDPSocket>>(evb);
-    ON_CALL(*socket, resumeRead(_))
-        .WillByDefault([&callbacks](folly::AsyncUDPSocket::ReadCallback* cb) {
-          callbacks.push_back(cb);
-        });
-    return std::make_pair(
-        std::unique_ptr<folly::AsyncUDPSocket>(std::move(socket)), nullptr);
-  };
-
-  folly::Synchronized<
-      std::vector<std::pair<folly::IPAddress, folly::SocketAddress>>>
-      sentReplies;
-  auto receiver = std::make_unique<Receiver>(
-      std::vector<folly::IPAddress>{ipv6Local, ipv4Local},
-      qpNumToQp_,
-      capturingSocketMaker,
-      kMetaRoceBindToPort,
-      kMetaRoceSendToPort,
-      *pingController_,
-      [&sentReplies](
-          const folly::IPAddress& localAddr,
-          const ibv_gid_entry&,
-          const folly::SocketAddress& dest,
-          std::unique_ptr<Packet>) {
-        sentReplies.wlock()->emplace_back(localAddr, dest);
-      });
-  ASSERT_EQ(callbacks.size(), 2u)
-      << "precondition: both local addresses register a read callback";
-
-  // Frame a data packet for an unknown QP so the receiver sends an HRNR.
-  auto dataPacket = buildTestDataPacket(
-      /*srcQp=*/123, /*dstQp=*/456, /*flowId=*/0, /*fsn=*/10, /*msn=*/20);
-  folly::IOBufQueue framed{folly::IOBufQueue::cacheChainLength()};
-  {
-    folly::io::QueueAppender appender(&framed, dataPacket->getSizeBytes());
-    dataPacket->serialize(appender);
-  }
-  UdpEncapsulation udpEncap;
-  udpEncap.frameOutgoing(framed, std::nullopt);
-  auto wireBytes = framed.move();
-  wireBytes->coalesce();
-
-  const folly::SocketAddress ipv4Peer("10.0.0.2", 50000);
-  receiver->readerEventBaseForTest().runInEventBaseThreadAndWait([&]() {
-    void* buf = nullptr;
-    size_t len = 0;
-    callbacks[1]->getReadBuffer(&buf, &len);
-    ASSERT_GE(len, wireBytes->length())
-        << "precondition: socket read buffer holds the test packet";
-    std::memcpy(buf, wireBytes->data(), wireBytes->length());
-    folly::AsyncUDPSocket::ReadCallback::OnDataAvailableParams params;
-    params.tos = kEcnECT0;
-    callbacks[1]->onDataAvailable(
-        ipv4Peer, wireBytes->length(), /*truncated=*/false, params);
-  });
-
-  auto replies = sentReplies.rlock();
-  ASSERT_EQ(replies->size(), 1u)
-      << "a data packet for an unknown QP must produce an HRNR reply";
-  EXPECT_EQ((*replies)[0].first, ipv4Local)
-      << "the reply must leave from the IPv4 local address the packet arrived "
-         "on rather than the first address registered on the receiver";
-  EXPECT_EQ(
-      (*replies)[0].second,
-      folly::SocketAddress(ipv4Peer.getIPAddress(), kMetaRoceSendToPort))
-      << "the HRNR must target the peer's MetaRoCE receive port";
-}
-
 /*
  * Tests that a BRNR (Buffer Receiver Not Ready) ACK is generated when
  * the receiver gets a data packet with an unregistered tag.
@@ -4659,232 +4357,6 @@ TEST_F(ReceiverTest, RnrCancelBeforeFlowsExistIsDropped) {
          "before its tag is looked up without the lock that adds Tags";
 }
 
-TEST_F(ReceiverTest, ConstructorThrowsOnBindFailureInsteadOfAborting) {
-  folly::Synchronized<folly::F14FastMap<uint32_t, std::unique_ptr<Qp>>>
-      emptyQpMap;
-
-  auto failingSocketMaker = [](folly::EventBase* evb) {
-    auto socket = std::make_unique<NiceMock<MockUDPSocket>>(evb);
-    ON_CALL(*socket, bindImpl(::testing::_))
-        .WillByDefault(
-            ::testing::Throw(
-                folly::AsyncSocketException(
-                    folly::AsyncSocketException::NOT_OPEN,
-                    "test: address already in use",
-                    98 /*EADDRINUSE*/)));
-    return std::make_pair(
-        std::unique_ptr<folly::AsyncUDPSocket>(std::move(socket)), nullptr);
-  };
-
-  EXPECT_THROW(
-      Receiver(
-          folly::IPAddress("fc00::1"),
-          emptyQpMap,
-          failingSocketMaker,
-          kMetaRoceBindToPort,
-          kMetaRoceSendToPort,
-          *pingController_,
-          [](const folly::IPAddress&,
-             const ibv_gid_entry&,
-             const folly::SocketAddress&,
-             std::unique_ptr<Packet>) {}),
-      folly::AsyncSocketException)
-      << "bind failure should propagate as an exception, not abort";
-}
-
-TEST_F(ReceiverTest, ABindFailureOnALaterReaderThrowsWithNoReaderLeftRunning) {
-  gflags::FlagSaver saver;
-  gflags::SetCommandLineOption("libsoftmetaroce_recv_threads", "4");
-  folly::Synchronized<folly::F14FastMap<uint32_t, std::unique_ptr<Qp>>>
-      emptyQpMap;
-  constexpr int kReadersBoundBeforeTheFailure = 2;
-  std::atomic<int> socketsMade{0};
-  auto laterFailingSocketMaker = [&socketsMade](folly::EventBase* evb) {
-    auto socket = std::make_unique<NiceMock<MockUDPSocket>>(evb);
-    if (socketsMade.fetch_add(1) == kReadersBoundBeforeTheFailure) {
-      ON_CALL(*socket, bindImpl(::testing::_))
-          .WillByDefault(
-              ::testing::Throw(
-                  folly::AsyncSocketException(
-                      folly::AsyncSocketException::NOT_OPEN,
-                      "test: address already in use",
-                      98 /*EADDRINUSE*/)));
-    }
-    return std::make_pair(
-        std::unique_ptr<folly::AsyncUDPSocket>(std::move(socket)), nullptr);
-  };
-
-  EXPECT_THROW(
-      Receiver(
-          folly::IPAddress("fc00::1"),
-          emptyQpMap,
-          laterFailingSocketMaker,
-          kMetaRoceBindToPort,
-          kMetaRoceSendToPort,
-          *pingController_,
-          [](const folly::IPAddress&,
-             const ibv_gid_entry&,
-             const folly::SocketAddress&,
-             std::unique_ptr<Packet>) {}),
-      folly::AsyncSocketException)
-      << "a bind failing after earlier readers bound reaches the caller; a "
-         "reader thread left joinable as the receiver unwinds would terminate "
-         "the process instead";
-  EXPECT_EQ(socketsMade.load(), kReadersBoundBeforeTheFailure + 1)
-      << "the failure stops construction, so no reader after the failing one "
-         "is set up";
-}
-
-TEST_F(ReceiverTest, ADrainRightAfterConstructionWaitsForTheReaders) {
-  gflags::FlagSaver saver;
-  gflags::SetCommandLineOption("libsoftmetaroce_recv_threads", "8");
-  folly::Synchronized<folly::F14FastMap<uint32_t, std::unique_ptr<Qp>>>
-      emptyQpMap;
-  // Each round drains before its reader threads have had time to start their
-  // loops, which is when a loop not yet running could be taken for this one.
-  constexpr int kRounds = 20;
-  int drained = 0;
-  for (int round = 0; round < kRounds; ++round) {
-    Receiver receiver(
-        folly::IPAddress("fc00::1"),
-        emptyQpMap,
-        mockUDPSocketMaker,
-        kMetaRoceBindToPort,
-        kMetaRoceSendToPort,
-        *pingController_,
-        [](const folly::IPAddress&,
-           const ibv_gid_entry&,
-           const folly::SocketAddress&,
-           std::unique_ptr<Packet>) {});
-    receiver.drainInFlightReceives();
-    ++drained;
-  }
-  EXPECT_EQ(drained, kRounds)
-      << "a drain from the constructing thread runs on no reader, so it waits "
-         "for each reader's loop to start rather than aborting before it does";
-}
-
-namespace {
-
-// A receive modifier that holds the packet so a test can release it from a
-// thread other than the reader thread.
-class HoldingReceiveModifier final : public Modifier {
- public:
-  explicit HoldingReceiveModifier(folly::Function<void()>& release)
-      : Modifier(
-            std::make_unique<ModifierConfig>(
-                ModifierConfig::ModifierType::Unknown,
-                ModifierConfig::ModifierFilter(
-                    ModifierConfig::ModifierFilter::Direction::Rx,
-                    ModifierConfig::ModifierFilter::PacketType::Data,
-                    folly::F14FastMap<std::string, FieldConditions>{}),
-                /*modificationTimes=*/std::nullopt)),
-        release_(release) {}
-
-  ssize_t modifyTxPacket(SendPacketFn&, std::unique_ptr<TxPacketWithMetadata>)
-      override {
-    ADD_FAILURE() << "the modifier only acts on receive";
-    return -1;
-  }
-
-  void modifyRxPacket(
-      ReceivePacketFn& receivePacketFn,
-      std::unique_ptr<IngressPacket> ingressPacket) override {
-    release_ = [&receivePacketFn, held = std::move(ingressPacket)]() mutable {
-      receivePacketFn(std::move(held));
-    };
-  }
-
-  void onPacketSent() override {}
-
-  [[nodiscard]] bool mayDeferReceive() const noexcept override {
-    return true;
-  }
-
- private:
-  folly::Function<void()>& release_;
-};
-
-} // namespace
-
-TEST_F(
-    ReceiverTest,
-    APacketReleasedOffTheReaderThreadGetsItsReplyThroughTheReplySender) {
-  folly::Synchronized<folly::F14FastMap<uint32_t, std::unique_ptr<Qp>>>
-      emptyQpMap;
-  folly::Function<void()> releaseHeldPacket;
-  folly::AsyncUDPSocket::ReadCallback* readCallback = nullptr;
-  auto deferringSocketMaker = [&releaseHeldPacket,
-                               &readCallback](folly::EventBase* evb) {
-    auto socket = std::make_unique<NiceMock<MockUDPSocket>>(evb);
-    ON_CALL(*socket, resumeRead(_))
-        .WillByDefault(
-            [&readCallback](folly::AsyncUDPSocket::ReadCallback* cb) {
-              readCallback = cb;
-            });
-    return std::make_pair(
-        std::unique_ptr<folly::AsyncUDPSocket>(std::move(socket)),
-        std::unique_ptr<Modifier>(
-            std::make_unique<HoldingReceiveModifier>(releaseHeldPacket)));
-  };
-
-  std::vector<folly::SocketAddress> replyDestinations;
-  Receiver receiver(
-      folly::IPAddress("fc00::1"),
-      emptyQpMap,
-      deferringSocketMaker,
-      kMetaRoceBindToPort,
-      kMetaRoceSendToPort,
-      *pingController_,
-      [&replyDestinations](
-          const folly::IPAddress&,
-          const ibv_gid_entry&,
-          const folly::SocketAddress& dest,
-          std::unique_ptr<Packet>) { replyDestinations.push_back(dest); });
-  ASSERT_NE(readCallback, nullptr)
-      << "precondition: the receiver installs a read callback on its socket";
-
-  auto dataPacket = buildTestDataPacket(srcQp, dstQp, flowId, fsn, msn);
-  folly::IOBufQueue framed{folly::IOBufQueue::cacheChainLength()};
-  {
-    folly::io::QueueAppender appender(&framed, dataPacket->getSizeBytes());
-    dataPacket->serialize(appender);
-  }
-  UdpEncapsulation udpEncap;
-  udpEncap.frameOutgoing(framed, std::nullopt);
-  auto wireBytes = framed.move();
-  wireBytes->coalesce();
-
-  const folly::SocketAddress peer("fc00::9", 50001);
-  receiver.readerEventBaseForTest().runInEventBaseThreadAndWait([&]() {
-    void* buf = nullptr;
-    size_t len = 0;
-    readCallback->getReadBuffer(&buf, &len);
-    ASSERT_GE(len, wireBytes->length())
-        << "precondition: socket read buffer holds the test packet";
-    std::memcpy(buf, wireBytes->data(), wireBytes->length());
-    folly::AsyncUDPSocket::ReadCallback::OnDataAvailableParams params;
-    params.tos = kEcnECT0;
-    readCallback->onDataAvailable(
-        peer, wireBytes->length(), /*truncated=*/false, params);
-  });
-  ASSERT_TRUE(releaseHeldPacket)
-      << "precondition: the receive modifier holds the packet for later "
-         "delivery";
-
-  // Release from this thread (not the reader thread): replies go through the
-  // reply sender rather than requiring the reader thread's socket.
-  releaseHeldPacket();
-
-  ASSERT_EQ(replyDestinations.size(), 1u)
-      << "a packet released off the reader thread must still emit its HRNR "
-         "reply";
-  EXPECT_EQ(
-      replyDestinations[0],
-      folly::SocketAddress(peer.getIPAddress(), kMetaRoceSendToPort))
-      << "the HRNR must target the peer's MetaRoCE receive port";
-}
-
 TEST_F(ReceiverTest, DirectIngressDeliversReplyOnCallersThreadWithoutSockets) {
   folly::Synchronized<folly::F14FastMap<uint32_t, std::unique_ptr<Qp>>>
       emptyQpMap;
@@ -4921,7 +4393,8 @@ TEST_F(ReceiverTest, DirectIngressDeliversReplyOnCallersThreadWithoutSockets) {
       << "delivering a data packet for an unknown QP must produce one HRNR "
          "reply through the injected reply sender";
   EXPECT_EQ(std::get<0>(replies[0]), localAddr)
-      << "the reply sender must receive the local address passed to onPacket";
+      << "the reply sender must receive the local address passed to "
+         "onPacket";
   EXPECT_EQ(
       std::get<1>(replies[0]),
       folly::SocketAddress(sourceAddr.getIPAddress(), kMetaRoceSendToPort))

@@ -47,7 +47,6 @@ static std::
 }
 
 namespace {
-constexpr uint16_t kMetaRoceBindToPort = 0xace;
 constexpr uint16_t kMetaRoceSendToPort = 0xace;
 constexpr uint32_t kDefaultControlHeaderTimestamp = 12345;
 
@@ -93,62 +92,43 @@ std::unique_ptr<PingPacket> buildTestPingPacket(
 }
 } // namespace
 
-// Mock class wrapping Receiver for ping testing
+// Wrapper around a threadless Receiver for ping testing.
 class MockPingReceiver {
  public:
   explicit MockPingReceiver(
       folly::IPAddress localAddr,
       folly::Synchronized<folly::F14FastMap<uint32_t, std::unique_ptr<Qp>>>&
           qpNumToQp,
-      NiceMock<MockUDPSocket>* mockSocket,
       PingController& pingController,
-      ControlSender& controlSender) {
-    // Create a socket maker that returns our mock socket
-    auto socketMaker = [mockSocket](folly::EventBase*) {
-      return std::make_pair(
-          std::unique_ptr<folly::AsyncUDPSocket>(mockSocket), nullptr);
-    };
+      ControlSender& controlSender)
+      : localAddr_(std::move(localAddr)),
+        receiver_(
+            std::make_unique<Receiver>(
+                qpNumToQp,
+                pingController,
+                kMetaRoceSendToPort,
+                controlSender.makeReplySender())) {}
 
-    // Create the receiver with default port
-    receiver_ = std::make_unique<Receiver>(
-        localAddr,
-        qpNumToQp,
-        socketMaker,
-        kMetaRoceBindToPort,
-        kMetaRoceSendToPort,
-        pingController,
-        controlSender.makeReplySender());
-  }
-
-  // Method to simulate receiving a packet
   void simulateReceivePacket(
       std::unique_ptr<Packet> packet,
       uint8_t tos,
       folly::SocketAddress sourceAddr) {
-    // Create an IngressPacket
     auto ingressPacket = std::make_unique<IngressPacket>(
         IngressPacket{std::move(packet), std::move(sourceAddr), tos});
-
-    // Drive processIngress on the reader's EventBase thread, as production
-    // does, so reply writes run on the owning thread.
-    receiver_->readerEventBaseForTest().runInEventBaseThreadAndWait(
-        [&] { receiver_->processIngressForTest(std::move(ingressPacket)); });
+    receiver_->onPacket(std::move(ingressPacket), localAddr_, ibv_gid_entry{});
   }
 
  private:
+  folly::IPAddress localAddr_;
   std::unique_ptr<Receiver> receiver_;
 };
 
 class PingReceiverTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    // Create an EventBase for the mock socket
     evb_ = std::make_unique<folly::EventBase>();
+    mockSocket_ = std::make_unique<NiceMock<MockUDPSocket>>(evb_.get());
 
-    // Create a mock socket with the EventBase
-    mockSocket_ = new NiceMock<MockUDPSocket>(evb_.get());
-
-    // Create a receiver with an empty QP map
     createReceiver();
 
     retxTimer = std::make_shared<HighResTimer>();
@@ -181,15 +161,14 @@ class PingReceiverTest : public ::testing::Test {
     retxTimer.reset();
     arbiter.reset();
     cq.reset();
+    mockSocket_.reset();
     evb_.reset();
   }
 
-  // Helper method to create a receiver with the mock socket
   void createReceiver() {
     mockReceiver_ = std::make_unique<MockPingReceiver>(
         folly::IPAddress("fc00::1"),
         qpNumToQp_,
-        mockSocket_,
         *pingController_,
         *controlSender_);
   }
@@ -198,14 +177,14 @@ class PingReceiverTest : public ::testing::Test {
   folly::Synchronized<folly::F14FastMap<uint32_t, std::unique_ptr<Qp>>>
       qpNumToQp_;
 
-  // Raw pointer to the mock socket
-  NiceMock<MockUDPSocket>* mockSocket_ = nullptr;
+  // Owned mock socket that receives forwarded control writes.
+  std::unique_ptr<NiceMock<MockUDPSocket>> mockSocket_;
 
   // EventBase for the mock socket
   std::unique_ptr<folly::EventBase> evb_;
 
-  // Shared control sender; forwards writes so expectations set on mockSocket_
-  // see them.
+  // Shared control sender; forwards writes so expectations set on
+  // mockSocket_ see them.
   std::unique_ptr<ControlSender> controlSender_{
       std::make_unique<ControlSender>([this](folly::EventBase* evb) {
         auto socket = std::make_unique<NiceMock<MockUDPSocket>>(evb);

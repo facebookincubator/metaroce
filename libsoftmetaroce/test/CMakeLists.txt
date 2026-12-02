@@ -78,6 +78,7 @@ set(LSMR_TEST_SRCS
     SgeListTest.cpp
     SharedReceiveQueueTest.cpp
     ShiftableBitsetTest.cpp
+    SocketReceiveLoopTest.cpp
     SourcePortCounterTest.cpp
     StaticQwndTest.cpp
     StripedMessageWaveModifierTest.cpp
