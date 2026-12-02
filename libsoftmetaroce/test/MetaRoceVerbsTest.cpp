@@ -2853,6 +2853,101 @@ TEST_F(VerbsTest, ACapQueryReportsOneCapThroughBothOutputs) {
   EXPECT_EQ(verbs_.ibv_destroy_srq(srq), 0);
 }
 
+TEST_F(VerbsTest, AQueryReportsTheQueuePairsPathMtuAndDestinationQp) {
+  struct ibv_qp_init_attr init{.send_cq = cq_, .recv_cq = cq_};
+  struct ibv_qp* tag0 = verbs_.ibv_create_qp(pd_, &init);
+  ASSERT_NE(tag0, nullptr);
+  struct ibv_qp_init_attr_ex tag1Attr{
+      .send_cq = cq_,
+      .recv_cq = cq_,
+      .qp_type = IBV_QPT_RC,
+      .comp_mask = IBV_QP_INIT_ATTR_CREATE_FLAGS,
+      .pd = pd_,
+      .create_flags = IBV_QP_CREATE_SOURCE_QPN,
+      .source_qpn = MetaRoceVerbs::combineQpAndTag(
+          MetaRoceVerbs::qpAndTagToQp(tag0->qp_num), 1)};
+  struct ibv_qp* tag1 = verbs_.ibv_create_qp_ex(&context_, &tag1Attr);
+  ASSERT_NE(tag1, nullptr);
+  SCOPE_EXIT {
+    EXPECT_EQ(verbs_.ibv_destroy_qp(tag1), 0);
+    EXPECT_EQ(verbs_.ibv_destroy_qp(tag0), 0);
+  };
+  auto expectReported = [this](
+                            struct ibv_qp* handle,
+                            enum ibv_mtu pathMtu,
+                            uint32_t destQpNum,
+                            std::string_view scenario) {
+    SCOPED_TRACE(scenario);
+    // Valid values other than the reported ones expose a field the query
+    // leaves unchanged.
+    struct ibv_qp_attr attr{.path_mtu = IBV_MTU_512, .dest_qp_num = 1};
+    struct ibv_qp_init_attr queried{};
+    EXPECT_EQ(
+        verbs_.ibv_query_qp(
+            handle, &attr, IBV_QP_PATH_MTU | IBV_QP_DEST_QPN, &queried),
+        0)
+        << "precondition: the query succeeds, or attr holds whatever it held "
+           "before";
+    EXPECT_EQ(attr.path_mtu, pathMtu)
+        << "ibv_query_qp(3) reports the path MTU the queue pair sends at, or a "
+           "caller sizing its messages by the answer sizes them for another "
+           "MTU";
+    EXPECT_EQ(attr.dest_qp_num, destQpNum)
+        << "ibv_query_qp(3) reports the remote queue pair this one sends to";
+  };
+
+  struct ibv_qp_attr toInit{.qp_state = IBV_QPS_INIT};
+  ASSERT_EQ(verbs_.ibv_modify_qp(tag0, &toInit, IBV_QP_STATE), 0)
+      << "precondition: the queue pair reaches INIT, or it cannot move to RTR";
+  expectReported(
+      tag0,
+      IBV_MTU_1024,
+      0,
+      "in INIT, the queue pair sends at the default path MTU and has no remote "
+      "queue pair");
+
+  struct ibv_qp_attr toRtr{
+      .qp_state = IBV_QPS_RTR,
+      .path_mtu = static_cast<enum ibv_mtu>(IBV_MTU_4096 + 1),
+      .dest_qp_num =
+          MetaRoceVerbs::combineQpAndTag(kDestQpNum, kMetaRoceInitialTag)};
+  memcpy(
+      toRtr.ah_attr.grh.dgid.raw,
+      folly::IPAddressV6("fc00::1").toBinary().data(),
+      16);
+  ASSERT_EQ(
+      verbs_.ibv_modify_qp(
+          tag0,
+          &toRtr,
+          IBV_QP_STATE | IBV_QP_AV | IBV_QP_PATH_MTU | IBV_QP_DEST_QPN),
+      0)
+      << "precondition: the queue pair accepts the RTR attributes, or the "
+         "queries below have no configured values to report";
+  expectReported(
+      tag0,
+      toRtr.path_mtu,
+      toRtr.dest_qp_num,
+      "in RTR, the queue pair reports the 8192-byte path MTU and the "
+      "destination set with the move to RTR");
+  expectReported(
+      tag1,
+      toRtr.path_mtu,
+      toRtr.dest_qp_num,
+      "the path MTU and destination belong to the queue pair, so another "
+      "Tag's handle reports the ones set through the first");
+
+  struct ibv_qp_attr toErr{.qp_state = IBV_QPS_ERR};
+  ASSERT_EQ(verbs_.ibv_modify_qp(tag0, &toErr, IBV_QP_STATE), 0)
+      << "precondition: the queue pair enters ERR, or the query below asks "
+         "about the state before it";
+  expectReported(
+      tag0,
+      toRtr.path_mtu,
+      toRtr.dest_qp_num,
+      "in ERR, the queue pair keeps the path MTU and destination it was "
+      "given");
+}
+
 TEST_F(VerbsTest, ASendDepthPastTheDeviceMaximumIsRefused) {
   struct ibv_qp_init_attr init{.send_cq = cq_, .recv_cq = cq_};
   init.cap.max_send_wr = kMaxQpWorkRequests + 1;

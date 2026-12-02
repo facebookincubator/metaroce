@@ -54,6 +54,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include <algorithm>
+#include <bit>
 #include <cerrno>
 #include <cstddef>
 #include <filesystem>
@@ -2162,6 +2163,13 @@ int MetaRoceVerbs::ibv_query_qp(
     // on the QP, so no single address vector exists to return.
     attr->ah_attr = {};
     attr->ah_attr.sl = tag->getServiceLevel();
+  }
+  if (attr_mask & IBV_QP_PATH_MTU) {
+    attr->path_mtu = static_cast<enum ibv_mtu>(
+        std::countr_zero(qp->getMtu()) - kMtuEnumShift);
+  }
+  if (attr_mask & IBV_QP_DEST_QPN) {
+    attr->dest_qp_num = qp->getRemoteQpNum();
   }
   return 0;
 }
