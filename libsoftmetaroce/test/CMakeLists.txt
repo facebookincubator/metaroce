@@ -62,6 +62,7 @@ set(LSMR_TEST_SRCS
     NakTest.cpp
     PingControllerTest.cpp
     PingReceiverTest.cpp
+    PtpTimerPollerTest.cpp
     QpArbiterTest.cpp
     QpPacerTest.cpp
     QpTest.cpp

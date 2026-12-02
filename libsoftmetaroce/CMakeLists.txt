@@ -198,6 +198,7 @@ set(LSMR_LIB_SRCS
     MetaRoceVerbs.cpp
     PingController.cpp
     ProtocolCompatibility.cpp
+    PtpTimerPoller.cpp
     Qp.cpp
     QpArbiter.cpp
     QpPacer.cpp
@@ -288,6 +289,7 @@ set(LSMR_LIB_SRCS
     PingController.h
     PosnAuditor.h
     ProtocolCompatibility.h
+    PtpTimerPoller.h
     Qp.h
     QpArbiter.h
     QpArbiterIface.h
