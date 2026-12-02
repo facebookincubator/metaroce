@@ -146,11 +146,9 @@ class Sender : public folly::NonCopyableNonMovable {
       EgressPacket::Kind kind);
 
  protected:
-  // Called under socketAssignment_, so an override must not lock; the result is
-  // clamped to kMaxNumSockets.
-  virtual size_t socketLimit() const {
-    return kMaxNumSockets;
-  }
+  // Caps how many sockets this sender may create (clamped to
+  // [1, kMaxNumSockets]). Takes effect for subsequent allocations.
+  void setSocketLimit(size_t limit);
 
   // What decides which socket a flow is given, or whether a new one is made.
   struct SocketAssignment {
@@ -161,6 +159,7 @@ class Sender : public folly::NonCopyableNonMovable {
     SourcePortCounter sourcePorts;
     // How many entries of sockets_ are built.
     uint16_t socketCount{0};
+    size_t maxSockets{kMaxNumSockets};
   };
   using LockedSocketAssignment =
       folly::Synchronized<SocketAssignment, std::mutex>::LockedPtr;

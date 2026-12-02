@@ -58,7 +58,11 @@ class LimitedTestSender : public Sender {
             sendToPort,
             !disableSendLoop,
             /*numSendingThreads=*/1,
-            sendBatch) {}
+            sendBatch) {
+    // Some unit tests expect no new sockets to be created, so the default limit
+    // is smaller than Sender's.
+    setSocketLimit(1);
+  }
 
   // constructor using default UDP socket from folly, implemented in terms of
   // the first
@@ -77,23 +81,12 @@ class LimitedTestSender : public Sender {
             disableSendLoop,
             sendBatch) {}
 
-  // set the (smaller) limit to the max socket cnt. Setup only: call it before
-  // the sender is shared between threads.
+  // set the (smaller) limit to the max socket cnt.
   void setLimitNumSockets(unsigned int limit) {
     if (limit < kMaxNumSockets) {
-      sockMaxLimit_ = limit; // zero = no limit
+      setSocketLimit(limit == kMaxSocketsNoLimit ? kMaxNumSockets : limit);
     }
   }
-
- protected:
-  // Some unit tests expect no new sockets to be created, so the limit is
-  // smaller than Sender's.
-  size_t socketLimit() const override {
-    return sockMaxLimit_ == kMaxSocketsNoLimit ? kMaxNumSockets : sockMaxLimit_;
-  }
-
- private:
-  unsigned int sockMaxLimit_{1};
 }; // LimitedTestSender
 
 } // namespace libsoftmetaroce

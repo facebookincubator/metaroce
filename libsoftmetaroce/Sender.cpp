@@ -122,9 +122,15 @@ uint16_t Sender::getSocketIdFromAddress(
   return getLeastUsedSocketId(assignment, localAddr);
 }
 
+void Sender::setSocketLimit(size_t limit) {
+  auto assignment = socketAssignment_.lock();
+  assignment->maxSockets =
+      std::clamp<size_t>(limit, 1, static_cast<size_t>(kMaxNumSockets));
+}
+
 bool Sender::hasRoomForSocket(const LockedSocketAssignment& assignment) const {
   return assignment->socketCount <
-      std::min<size_t>(socketLimit(), kMaxNumSockets);
+      std::min<size_t>(assignment->maxSockets, kMaxNumSockets);
 }
 
 folly::IPAddress Sender::getAddressFromSocketId(const uint16_t socketId) {
