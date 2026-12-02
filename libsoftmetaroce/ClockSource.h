@@ -114,6 +114,12 @@ class PTPClockSource : public ClockSource {
 std::unique_ptr<ClockSource> getClockSourceInstance();
 uint32_t getNowNs();
 
+// Replaces a zero reading with an adjacent non-zero value so outgoing data
+// packets never stamp zero on the wire.
+constexpr uint32_t nonZeroWireTimestamp(uint32_t timestampNs) noexcept {
+  return timestampNs == 0 ? 1u : timestampNs;
+}
+
 uint32_t nextPtpTimerId();
 
 // The protocol/timer clock at full width, for deadlines that must not wrap.

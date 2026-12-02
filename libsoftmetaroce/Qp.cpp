@@ -159,7 +159,7 @@ std::unique_ptr<DataPacket> Qp::buildDataPacket(
                                     .setDstQp(remoteQpNum)
                                     .setSrcQp(localQpNum)
                                     .build();
-  const auto nowNs = getNowNs();
+  const auto nowNs = nonZeroWireTimestamp(getNowNs());
   const DataHeader dataHeader =
       DataHeader::DataHeaderBuilder()
           .setFsn(sndNxt)

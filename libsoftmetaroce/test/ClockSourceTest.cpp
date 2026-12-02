@@ -18,6 +18,8 @@
 #include <libsoftmetaroce/ClockSource.h>
 
 #include <chrono>
+#include <cstdint>
+#include <limits>
 #include <memory>
 
 namespace libsoftmetaroce {
@@ -111,6 +113,20 @@ TEST_F(ClockSourceTest, GetNowNsPTPClock) {
   // since we set ptp dev to /dev/null, getNowNs should throw
   setClockSourcePTP();
   EXPECT_THROW(getNowNs(), std::runtime_error);
+}
+
+TEST(NonZeroWireTimestampTest, ReplacesZeroAndPreservesNonZeroValues) {
+  constexpr uint32_t kMax = std::numeric_limits<uint32_t>::max();
+  const uint32_t replaced = nonZeroWireTimestamp(0u);
+  EXPECT_TRUE(replaced == 1u || replaced == kMax)
+      << "a zero clock reading must be replaced with +1 or -1 (got " << replaced
+      << ") so sent data packets never stamp zero";
+  EXPECT_EQ(nonZeroWireTimestamp(1u), 1u)
+      << "a non-zero reading must be preserved unchanged";
+  EXPECT_EQ(nonZeroWireTimestamp(42u), 42u)
+      << "a non-zero reading must be preserved unchanged";
+  EXPECT_EQ(nonZeroWireTimestamp(kMax), kMax)
+      << "the maximum 32-bit reading before wrap must be preserved unchanged";
 }
 
 } // namespace libsoftmetaroce

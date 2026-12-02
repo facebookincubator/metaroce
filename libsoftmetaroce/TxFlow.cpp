@@ -408,7 +408,7 @@ std::unique_ptr<DataPacket> TxFlow::tryGetRetransmissionPacket(
     }
 
     resetRtoExpiry(sndCurHeld);
-    retxPacket->getDataHeader().setTimestamp(getNowNs());
+    retxPacket->getDataHeader().setTimestamp(nonZeroWireTimestamp(getNowNs()));
     VLOG(1) << "Sending retx packet for qp: " << qp_.getLocalQpNum()
             << " fsn: " << retxPacket->getDataHeader().getFsn()
             << " msn: " << retxPacket->getDataHeader().getMsn()
@@ -951,6 +951,9 @@ void TxFlow::processAckPacket(const AckHeader& ack, uint32_t nowNs) {
   // fsn.  any ack that arrives more than 64 rtts late should not be trusted.
   // Treat the rtt as srtt+mdev to be permissive for the first few acks, since
   // those are not excessively delayed.
+  // Data packets never send timestamp 0; a zero timestamp on an ACK means the
+  // receiver did not echo a send time. Accept the ACK while bypassing the
+  // timestamp-based age check and RTT updates so it does not skew RTT.
   const auto rttNs = computeRttNs(ack.getTimestamp(), nowNs);
   if (ack.getTimestamp()) {
     const uint64_t maxRtoLimitNs = uint64_t{kDefaultMaxRtoNs} << 2;
