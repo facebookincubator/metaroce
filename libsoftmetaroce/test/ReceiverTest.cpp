@@ -14,9 +14,11 @@
  * limitations under the License.
  */
 
+#include <array>
 #include <atomic>
 #include <cstring>
 #include <functional>
+#include <latch>
 #include <limits>
 #include <set>
 #include <thread>
@@ -4421,6 +4423,87 @@ TEST_F(ReceiverTest, EmptyReplySenderFailsCheck) {
       "a Receiver needs a reply sender")
       << "an empty reply sender would fail inside noexcept onPacket on "
          "the first NAK, HRNR, or ping reply";
+}
+
+TEST_F(ReceiverTest, ConcurrentOnPacketSerializesPerQpReceiveState) {
+  constexpr uint16_t kMessages = 64;
+  std::array<char, kMessages> recvBuffers{};
+  const uint32_t lkey = mrs.reg_mr(
+                               nullptr,
+                               recvBuffers.data(),
+                               recvBuffers.size(),
+                               IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE)
+                            ->lkey;
+  {
+    auto lockedMap = qpNumToQp_.rlock();
+    auto* qp = lockedMap->at(dstQp).get();
+    auto tag = qp->getTag(kMetaRoceInitialTag);
+    for (uint16_t i = 0; i < kMessages; ++i) {
+      auto rwqe = std::make_unique<ReceiveWqe>(
+          /*workReqId=*/i, oneSge(&recvBuffers[i], 1, lkey), qp->getMtu());
+      postToTag(*tag, std::move(rwqe), qp->getMtu());
+    }
+  }
+
+  std::array<char, kMessages> sendPayloads{};
+  std::vector<std::unique_ptr<DataPacket>> evenPackets;
+  std::vector<std::unique_ptr<DataPacket>> oddPackets;
+  evenPackets.reserve(kMessages / 2);
+  oddPackets.reserve(kMessages / 2);
+  for (uint16_t i = 0; i < kMessages; ++i) {
+    sendPayloads[i] = static_cast<char>(i);
+    auto packet = buildTestDataPacket(
+        srcQp,
+        dstQp,
+        flowId,
+        /*fsn=*/static_cast<uint16_t>(fsn + i),
+        /*msn=*/static_cast<uint16_t>(msn + i),
+        /*tag=*/0,
+        /*posn=*/0,
+        &sendPayloads[i],
+        /*payloadSize=*/1,
+        BaseHeader::Opcode::OperationType::SEND_IMM_P,
+        /*maybeImmData=*/static_cast<uint32_t>(i),
+        /*padding=*/0,
+        /*csn=*/static_cast<uint16_t>(kFixtureRxCsn + i),
+        /*una=*/fsn);
+    if (i % 2 == 0) {
+      evenPackets.push_back(std::move(packet));
+    } else {
+      oddPackets.push_back(std::move(packet));
+    }
+  }
+
+  EXPECT_CALL(*mockSocket_, write(_, _)).Times(0);
+
+  std::latch start(2);
+  auto deliver = [&](std::vector<std::unique_ptr<DataPacket>>& packets) {
+    start.arrive_and_wait();
+    for (auto& packet : packets) {
+      mockReceiver_->simulateReceivePacket(std::move(packet), kEcnECT0);
+    }
+  };
+  std::thread evenThread(deliver, std::ref(evenPackets));
+  std::thread oddThread(deliver, std::ref(oddPackets));
+  evenThread.join();
+  oddThread.join();
+
+  EXPECT_NE(ibvQpStorage.state, IBV_QPS_ERR)
+      << "concurrent onPacket calls on the same QP must stay serialized "
+         "without faulting the QP";
+  ASSERT_EQ(cq->getNumCompletedWqes(), kMessages)
+      << "every message delivered across concurrent threads must complete";
+  for (uint16_t i = 0; i < kMessages; ++i) {
+    const auto cqe = folly::coro::blockingWait(cq->pollCq());
+    EXPECT_EQ(cqe.status, kSuccess)
+        << "message " << i << " must complete without error";
+    EXPECT_EQ(cqe.workReqId, i)
+        << "completions must retire in message order at index " << i;
+    EXPECT_EQ(cqe.maybeImmData, static_cast<uint32_t>(i))
+        << "immediate data must match the message at index " << i;
+    EXPECT_EQ(recvBuffers[i], static_cast<char>(i))
+        << "payload byte must land in receive buffer " << i;
+  }
 }
 
 /*

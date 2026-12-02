@@ -124,12 +124,6 @@ class WireChannel : private DatagramSocket::ReadHandler {
     return !modifier_ && datagramSocket_->supportsWritem();
   }
 
-  // Whether a packet read here may be delivered from a timer thread instead of
-  // the one that read it, so the reader can stop relying on being alone.
-  [[nodiscard]] bool mayDeferReceive() const noexcept {
-    return modifier_ && modifier_->mayDeferReceive();
-  }
-
   void close() {
     // Destroy modifier first to cancel any pending timer callbacks
     // before closing the socket.

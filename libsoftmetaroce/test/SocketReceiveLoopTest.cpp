@@ -150,10 +150,6 @@ class HoldingReceiveModifier final : public Modifier {
 
   void onPacketSent() override {}
 
-  [[nodiscard]] bool mayDeferReceive() const noexcept override {
-    return true;
-  }
-
  private:
   folly::Function<void()>& release_;
 };

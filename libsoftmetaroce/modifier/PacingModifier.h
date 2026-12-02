@@ -46,10 +46,6 @@ class PacingModifier : public Modifier {
 
   void onPacketSent() override {}
 
-  [[nodiscard]] bool mayDeferReceive() const noexcept override {
-    return actsOnReceive();
-  }
-
   void stopTimers() override {
     deadlineQueue_.stop();
   }

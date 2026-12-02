@@ -69,12 +69,6 @@ class Modifier {
   virtual void onPacketSent() = 0;
   virtual void onPacketReceived() {}
 
-  // Whether a received packet may be delivered from a timer thread rather than
-  // the reader thread that took it off the socket.
-  [[nodiscard]] virtual bool mayDeferReceive() const noexcept {
-    return false;
-  }
-
   // Cancel this modifier's timers and join their threads, leaving it intact.
   virtual void stopTimers() {}
 
@@ -150,8 +144,6 @@ class CompositeModifier : public Modifier {
       override;
 
   void onPacketSent() override;
-
-  [[nodiscard]] bool mayDeferReceive() const noexcept override;
 
   void stopTimers() override;
 

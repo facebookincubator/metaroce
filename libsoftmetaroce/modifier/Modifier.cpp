@@ -277,13 +277,6 @@ void CompositeModifier::stopTimers() {
   }
 }
 
-bool CompositeModifier::mayDeferReceive() const noexcept {
-  return std::any_of(
-      modifiers_.begin(), modifiers_.end(), [](const auto& modifier) {
-        return modifierRef(modifier).mayDeferReceive();
-      });
-}
-
 void CompositeModifier::buildTxChains() {
   for (size_t i = 0; i < modifiers_.size(); ++i) {
     txChainFns_[i] = [this, i](

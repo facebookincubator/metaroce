@@ -56,10 +56,6 @@ class ReorderModifier : public Modifier {
   void onPacketSent() override;
   void onPacketReceived() override;
 
-  [[nodiscard]] bool mayDeferReceive() const noexcept override {
-    return actsOnReceive();
-  }
-
   void stopTimers() override {
     deadlineQueue_.stop();
   }

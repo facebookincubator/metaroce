@@ -32,7 +32,6 @@
 #include <libsoftmetaroce/codec/MetaRoceCodec.h>
 #include <libsoftmetaroce/codec/Packet.h>
 #include <libsoftmetaroce/modifier/Modifier.h>
-#include <libsoftmetaroce/modifier/PacingModifier.h>
 #include <libsoftmetaroce/modifier/ReorderModifier.h>
 #include <atomic>
 #include <cerrno>
@@ -1029,52 +1028,6 @@ TEST(WireChannelConcurrencyTest, InlineAndTimerSendsAreSerialized) {
   EXPECT_EQ(probed.writeCount(), kExpectedWrites)
       << "every inline packet and every deferred clone should reach the socket "
          "exactly once";
-}
-
-// The Receiver reads this to decide whether to take the QP's receive lock, so
-// the socket has to pass the modifier's answer through unchanged.
-TEST(WireChannelDeferredReceiveTest, DeferredReceiveIsReportedToTheReader) {
-  folly::EventBase evb;
-  std::vector<std::unique_ptr<WireChannel>> sockets;
-  const auto makeSocket =
-      [&](std::unique_ptr<Modifier> modifier) -> WireChannel& {
-    sockets.push_back(
-        std::make_unique<WireChannel>(
-            &evb,
-            std::make_unique<CapturingDatagramSocket>(),
-            std::make_unique<UdpEncapsulation>(),
-            std::make_unique<MetaRoceCodec>(),
-            std::move(modifier)));
-    return *CHECK_NOTNULL(sockets.back().get());
-  };
-  const auto pacingFor = [](ModifierConfig::ModifierFilter::Direction dir) {
-    return std::make_unique<PacingModifier>(
-        std::make_unique<PacingModifierConfig>(
-            ModifierConfig::ModifierFilter(
-                dir,
-                ModifierConfig::ModifierFilter::PacketType::Data,
-                folly::F14FastMap<std::string, FieldConditions>{}),
-            /*modificationTimes=*/std::nullopt,
-            /*intervalUs=*/1000));
-  };
-
-  auto& withRx =
-      makeSocket(pacingFor(ModifierConfig::ModifierFilter::Direction::Rx));
-  EXPECT_TRUE(withRx.mayDeferReceive())
-      << "an rx timer modifier delivers off the reader thread, and the reader "
-         "cannot know that without being told";
-  withRx.close();
-
-  auto& withTx =
-      makeSocket(pacingFor(ModifierConfig::ModifierFilter::Direction::Tx));
-  EXPECT_FALSE(withTx.mayDeferReceive())
-      << "a tx modifier leaves the receive path on one thread";
-  withTx.close();
-
-  auto& without = makeSocket(nullptr);
-  EXPECT_FALSE(without.mayDeferReceive())
-      << "no modifier, nothing to defer, no lock to pay for";
-  without.close();
 }
 
 } // namespace libsoftmetaroce
