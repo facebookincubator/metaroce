@@ -1588,6 +1588,14 @@ SenderWake Qp::processRnrRetryExceeded() {
   return tagErrorWake;
 }
 
+folly::coro::Task<void> Qp::co_processWatchdogExpiry() {
+  auto token = co_await folly::coro::co_current_cancellation_token;
+  if (token.isCancellationRequested()) {
+    co_return;
+  }
+  processWatchdogExpiry();
+}
+
 void Qp::processWatchdogExpiryAsync() {
   // Use test-and-set to ensure only one watchdog expiry is scheduled.
   // Multiple timer callbacks (retx, HRNR, BRNR) may all detect the expiry.
@@ -1606,18 +1614,7 @@ void Qp::processWatchdogExpiryAsync() {
               // Safe: destructor calls asyncScope_.joinAsync() after requesting
               // cancellation, ensuring this coroutine completes before Qp is
               // destroyed.
-              // NOLINTNEXTLINE(facebook-folly-coro-temporary-by-ref)
-              [this]() -> folly::coro::Task<void> {
-                // Check for cancellation before doing any work.
-                // This prevents use-after-free if the QP is being destroyed.
-                auto token =
-                    co_await folly::coro::co_current_cancellation_token;
-                if (token.isCancellationRequested()) {
-                  co_return;
-                }
-                processWatchdogExpiry();
-                co_return;
-              }())));
+              co_processWatchdogExpiry())));
 }
 
 } // namespace libsoftmetaroce

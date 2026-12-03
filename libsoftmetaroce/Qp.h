@@ -875,6 +875,8 @@ class Qp {
   // absent input; a zero burst takes one send batch of full-size frames.
   void refreshPacerRate();
 
+  folly::coro::Task<void> co_processWatchdogExpiry();
+
   // Instrumentation.
   // Accumulate per-QP window-blocked time: open a stall while windowBlocked,
   // fold the finished interval into qwndBlockedNs_ when it clears.
