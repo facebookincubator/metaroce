@@ -24,6 +24,7 @@
 #include <vector>
 
 #include <libsoftmetaroce/Encapsulation.h>
+#include <libsoftmetaroce/UdpEncapsulation.h>
 #include <libsoftmetaroce/codec/BitVector.h>
 #include <libsoftmetaroce/codec/MetaRoceCodec.h>
 #include <libsoftmetaroce/codec/Packet.h>
@@ -111,6 +112,37 @@ TEST(MetaRoceCodecTest, ParseRemovesDisclosedPayloadPadding) {
       << "the disclosed padding count must survive parsing";
   EXPECT_EQ(dataPacket->getPayloadSizeBytes(), payload.size())
       << "disclosed padding must not inflate the delivered payload length";
+  std::array<uint8_t, 1> delivered{};
+  dataPacket->deliverPayload(delivered.data(), delivered.size());
+  EXPECT_EQ(delivered, payload)
+      << "only the application payload must be delivered";
+}
+
+TEST(MetaRoceCodecTest, UdpPayloadExcludesItsPaddingAndTheMcrc) {
+  const std::array<uint8_t, 1> payload = {0xAB};
+  const DataPacket packet(
+      makeBaseHeader(BaseHeader::Opcode::OperationType::SEND),
+      makeDataHeaderWithPadding(3),
+      payload.data(),
+      payload.size());
+  folly::IOBufQueue queue{folly::IOBufQueue::cacheChainLength()};
+  queue.append(serializePacket(packet));
+  UdpEncapsulation encapsulation;
+  encapsulation.frameOutgoing(queue, std::nullopt);
+  auto frame = queue.move();
+  ASSERT_TRUE(frame->isChained())
+      << "precondition: the mCRC sits in a buffer of its own, so the parser "
+         "reads the packet across a chain";
+  folly::io::Cursor cursor(frame.get());
+  const MetaRoceCodec codec;
+
+  auto parsed = codec.parse(cursor, encapsulation);
+  auto* dataPacket = dynamic_cast<DataPacket*>(parsed.get());
+  ASSERT_NE(dataPacket, nullptr)
+      << "a padded SEND over UDP must parse as a data packet";
+  EXPECT_EQ(dataPacket->getPayloadSizeBytes(), payload.size())
+      << "the receiver must take the payload from the bytes ahead of the "
+         "mCRC, less the disclosed padding";
   std::array<uint8_t, 1> delivered{};
   dataPacket->deliverPayload(delivered.data(), delivered.size());
   EXPECT_EQ(delivered, payload)
@@ -458,6 +490,127 @@ TEST(MetaRoceCodecTest, TruncatedFrameIsDroppedNotThrown) {
     EXPECT_EQ(codec.parse(cursor, encapsulation), nullptr)
         << "a frame truncated to " << length
         << " bytes should be dropped, not throw out of the receive loop";
+  }
+}
+
+TEST(MetaRoceCodecTest, UdpPacketShortOfItsOpcodeHeadersIsDropped) {
+  using OperationType = BaseHeader::Opcode::OperationType;
+  const ReadWriteHeader readWriteHeader(0x1122334455667788, 0x99AA, 0xBBCC);
+  std::vector<std::pair<std::string, std::unique_ptr<Packet>>> packets;
+  packets.emplace_back(
+      "rnr cancel",
+      std::make_unique<RnrCancelPacket>(
+          makeBaseHeader(OperationType::RNR_CANCEL),
+          RnrCancelHeader(1, 0, 2, 0)));
+  packets.emplace_back(
+      "send",
+      std::make_unique<DataPacket>(
+          makeBaseHeader(OperationType::SEND), makeDataHeader(), nullptr, 0));
+  packets.emplace_back(
+      "send with immediate",
+      std::make_unique<DataPacket>(
+          makeBaseHeader(OperationType::SEND_IMM_P),
+          makeDataHeader(),
+          nullptr,
+          0,
+          0xFEED));
+  packets.emplace_back(
+      "write",
+      std::make_unique<ReadWritePacket>(
+          makeBaseHeader(OperationType::WRITE),
+          makeDataHeader(),
+          readWriteHeader,
+          nullptr,
+          0));
+  packets.emplace_back(
+      "write with immediate",
+      std::make_unique<ReadWritePacket>(
+          makeBaseHeader(OperationType::WRITE_IMM_P),
+          makeDataHeader(),
+          readWriteHeader,
+          nullptr,
+          0,
+          0xFEED));
+  packets.emplace_back(
+      "read",
+      std::make_unique<ReadWritePacket>(
+          makeBaseHeader(OperationType::READ),
+          makeDataHeader(),
+          readWriteHeader,
+          nullptr,
+          0));
+  packets.emplace_back(
+      "compare and swap",
+      std::make_unique<AtomicPacket>(
+          makeBaseHeader(OperationType::ATOMIC_CMP_SWP),
+          makeDataHeader(),
+          AtomicHeader(0x1122334455667788, 0x99AA, 0xBBCC, 0xDDEE)));
+  packets.emplace_back(
+      "atomic ack",
+      std::make_unique<AtomicAckPacket>(
+          makeBaseHeader(OperationType::ATOMIC_ACK_RESP),
+          makeDataHeader(),
+          AtomicAckHeader(0x1122334455667788)));
+  packets.emplace_back(
+      "ping",
+      std::make_unique<PingPacket>(
+          makeBaseHeader(OperationType::RELIABLE_CONTROL),
+          ControlHeader(
+              static_cast<uint16_t>(ControlPacketType::PING), 0, 0x1234),
+          PingHeader(0, 0, 4),
+          nullptr,
+          0));
+  packets.emplace_back(
+      "selective ack",
+      std::make_unique<AckPacket>(
+          makeBaseHeader(OperationType::SEL_ACK),
+          AckHeader::AckHeaderBuilder()
+              .setCnpCE(0)
+              .setTag(0)
+              .setCumulativeFsn(1)
+              .setMaxRcvdFsn(2)
+              .setAckStatus(AckStatus::ACK)
+              .setCumulRespDeliveredMsn(3)
+              .setActivePortSet(0)
+              .setRateHints(0)
+              .setTimestamp(4)
+              .build()));
+
+  const MetaRoceCodec codec;
+  UdpEncapsulation encapsulation;
+  auto withMcrc = [&encapsulation](const folly::IOBuf& pdu, size_t length) {
+    folly::IOBufQueue queue{folly::IOBufQueue::cacheChainLength()};
+    queue.append(folly::IOBuf::copyBuffer(pdu.data(), length));
+    encapsulation.frameOutgoing(queue, std::nullopt);
+    auto frame = queue.move();
+    EXPECT_TRUE(encapsulation.deframeIncoming(frame).has_value())
+        << "precondition: the receiver accepts the packet's mCRC, so only its "
+           "length can drop it";
+    return frame;
+  };
+  for (const auto& [name, packet] : packets) {
+    SCOPED_TRACE(name);
+    auto pdu = serializeWithCodec(codec, *packet);
+    ASSERT_NE(pdu, nullptr);
+    pdu->coalesce();
+    for (size_t length = 1; length < pdu->length(); ++length) {
+      SCOPED_TRACE(length);
+      auto frame = withMcrc(*pdu, length);
+      folly::io::Cursor cursor(frame.get());
+      EXPECT_EQ(codec.parse(cursor, encapsulation), nullptr)
+          << "a packet shorter than its opcode's fixed headers must be "
+             "dropped rather than parsed";
+    }
+    auto frame = withMcrc(*pdu, pdu->length());
+    folly::io::Cursor cursor(frame.get());
+    auto parsed = codec.parse(cursor, encapsulation);
+    ASSERT_NE(parsed, nullptr)
+        << "a packet carrying every header its opcode requires must parse";
+    auto reserialized = serializeWithCodec(codec, *parsed);
+    ASSERT_NE(reserialized, nullptr);
+    EXPECT_EQ(pdu->coalesce(), reserialized->coalesce())
+        << "the parser must read every header field from the packet's own "
+           "bytes, so a re-serialize reproduces them";
   }
 }
 

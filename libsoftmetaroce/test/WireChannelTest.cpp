@@ -353,6 +353,8 @@ TEST_F(WireChannelTest, ParsePacketFromBufferParsesRnrCancel) {
   auto packet = makeRnrCancelPacket();
   folly::io::QueueAppender appender(&bufferQueue, packet->getSizeBytes());
   packet->serialize(appender);
+  // The fixture's socket parses with UDP framing, which ends in an mCRC.
+  UdpEncapsulation().frameOutgoing(bufferQueue, std::nullopt);
   auto buffer = bufferQueue.move();
 
   std::unique_ptr<Packet> result = nullptr;

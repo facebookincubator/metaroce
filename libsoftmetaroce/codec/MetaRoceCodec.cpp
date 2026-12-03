@@ -105,8 +105,10 @@ void MetaRoceCodec::serializeToMinimumFrame(
 }
 
 std::unique_ptr<Packet> MetaRoceCodec::parse(
-    folly::io::Cursor& cursor,
+    folly::io::Cursor& cursorWithTrailer,
     const Encapsulation& encapsulation) const {
+  folly::io::Cursor cursor(
+      cursorWithTrailer, encapsulation.payloadSize(cursorWithTrailer));
   if (!hasBytes(cursor, BaseHeader::kBaseHeaderSizeBytes)) {
     return nullptr;
   }
@@ -118,14 +120,11 @@ std::unique_ptr<Packet> MetaRoceCodec::parse(
   }
 
   if (opcode.isAnAck()) {
-    // Bounded to the ack's own bytes, so a trailing mCRC is not read as part
-    // of a bit vector.
-    folly::io::Cursor ackBytes(cursor, encapsulation.payloadSize(cursor));
-    if (!hasBytes(ackBytes, AckHeader::kMainAckHeaderSizeBytes)) {
+    if (!hasBytes(cursor, AckHeader::kMainAckHeaderSizeBytes)) {
       return nullptr;
     }
     // An ack's bit vectors may be abbreviated, so its length is not fixed.
-    AckHeader ackHeader(ackBytes);
+    AckHeader ackHeader(cursor);
     return std::make_unique<AckPacket>(
         std::move(baseHeader), std::move(ackHeader));
   }
@@ -155,7 +154,7 @@ std::unique_ptr<Packet> MetaRoceCodec::parse(
         maybeImmData = cursor.read<uint32_t>();
       }
 
-      const auto payloadSize = encapsulation.payloadSize(cursor);
+      const auto payloadSize = cursor.totalLength();
       auto ownedPayload = deepCopyPayloadFromCursor(
           cursor, payloadSize, dataHeader.getPadding());
       if (!ownedPayload) {
@@ -174,7 +173,7 @@ std::unique_ptr<Packet> MetaRoceCodec::parse(
         return nullptr;
       }
       const uint32_t immData = cursor.read<uint32_t>();
-      const auto payloadSize = encapsulation.payloadSize(cursor);
+      const auto payloadSize = cursor.totalLength();
       auto ownedPayload = deepCopyPayloadFromCursor(
           cursor, payloadSize, dataHeader.getPadding());
       if (!ownedPayload) {
@@ -211,7 +210,7 @@ std::unique_ptr<Packet> MetaRoceCodec::parse(
             BaseHeader::Opcode::OperationType::SEND_LAST ||
         opcode.operationType() ==
             BaseHeader::Opcode::OperationType::READ_RESP) {
-      const auto payloadSize = encapsulation.payloadSize(cursor);
+      const auto payloadSize = cursor.totalLength();
       auto ownedPayload = deepCopyPayloadFromCursor(
           cursor, payloadSize, dataHeader.getPadding());
       if (!ownedPayload) {
@@ -225,7 +224,7 @@ std::unique_ptr<Packet> MetaRoceCodec::parse(
 
     // The only place opcodes are classified, so tag an undecodable data
     // opcode here and let the responder NAK it.
-    const auto payloadSize = encapsulation.payloadSize(cursor);
+    const auto payloadSize = cursor.totalLength();
     auto ownedPayload = deepCopyPayloadFromCursor(cursor, payloadSize);
     return std::make_unique<UnsupportedPacket>(
         std::move(baseHeader), std::move(dataHeader), std::move(ownedPayload));
@@ -241,7 +240,7 @@ std::unique_ptr<Packet> MetaRoceCodec::parse(
         return nullptr;
       }
       PingHeader pingHeader(cursor);
-      const auto payloadSize = encapsulation.payloadSize(cursor);
+      const auto payloadSize = cursor.totalLength();
       auto ownedPayload = deepCopyPayloadFromCursor(cursor, payloadSize);
       return std::make_unique<PingPacket>(
           std::move(baseHeader),
