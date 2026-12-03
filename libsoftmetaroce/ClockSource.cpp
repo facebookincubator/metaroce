@@ -18,7 +18,11 @@
 
 #include "libsoftmetaroce/ClockSource.h"
 
+#include <folly/Indestructible.h>
+#include <folly/Synchronized.h>
+
 #include <atomic>
+#include <utility>
 
 namespace libsoftmetaroce {
 DEFINE_string(
@@ -26,13 +30,48 @@ DEFINE_string(
     "",
     "PTP device to use for clock source.");
 
-std::unique_ptr<ClockSource> getClockSourceInstance() {
-  if (FLAGS_libsoftmetaroce_ptp_dev != "") {
-    return std::make_unique<PTPClockSource>(FLAGS_libsoftmetaroce_ptp_dev);
-  } else {
-    return std::make_unique<ClockSource>();
-  }
+namespace {
+
+struct ClockFactoryConfig {
+  ClockSourceFactory supplied;
+  bool selected{false};
 };
+
+folly::Synchronized<ClockFactoryConfig>& clockFactoryConfig() {
+  static folly::Indestructible<folly::Synchronized<ClockFactoryConfig>> config;
+  return *config;
+}
+
+ClockSourceFactory selectClockSourceFactory() {
+  auto config = clockFactoryConfig().wlock();
+  config->selected = true;
+
+  const auto& ptpDev = FLAGS_libsoftmetaroce_ptp_dev;
+  if (config->supplied) {
+    CHECK(ptpDev.empty())
+        << "Choose either a clock factory or --libsoftmetaroce_ptp_dev";
+    return std::move(config->supplied);
+  }
+  if (!ptpDev.empty()) {
+    return
+        [device = ptpDev] { return std::make_unique<PTPClockSource>(device); };
+  }
+  return [] { return std::make_unique<ClockSource>(); };
+}
+
+} // namespace
+
+void setClockSourceFactory(ClockSourceFactory factory) {
+  auto config = clockFactoryConfig().wlock();
+  CHECK(!config->selected) << "The protocol clock factory is already selected";
+  config->supplied = std::move(factory);
+}
+
+std::unique_ptr<ClockSource> getClockSourceInstance() {
+  static const folly::Indestructible<ClockSourceFactory> factory{
+      selectClockSourceFactory()};
+  return (*factory)();
+}
 
 uint64_t getNowNs64() {
   static auto clk_src = getClockSourceInstance();

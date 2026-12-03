@@ -19,9 +19,11 @@ bits. `steadyNowNs()` shares an epoch with neither.
 
 ## The protocol clock
 
-`getClockSourceInstance()` picks it from `--libsoftmetaroce_ptp_dev`: empty
-gives `ClockSource`, reading `high_resolution_clock` and reporting
-`CLOCK_REALTIME`; a device path gives `PTPClockSource`, reading that device.
+The first `getClockSourceInstance()` call fixes how the process makes its
+protocol clock. A factory passed to `setClockSourceFactory()` before that call
+makes it; without one, `--libsoftmetaroce_ptp_dev` picks it: empty gives
+`ClockSource`, reading `high_resolution_clock` and reporting `CLOCK_REALTIME`;
+a device path gives `PTPClockSource`, reading that device.
 
 **A wire timestamp is opaque to the peer.** The sender writes its own reading,
 the receiver echoes it unchanged, and the sender subtracts it from a later

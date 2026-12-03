@@ -35,6 +35,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -109,6 +110,10 @@ class PTPClockSource : public ClockSource {
   std::string dev_;
   clockid_t clockid_{-1};
 };
+
+using ClockSourceFactory = std::function<std::unique_ptr<ClockSource>()>;
+// Register the factory before the first getClockSourceInstance() call.
+void setClockSourceFactory(ClockSourceFactory factory);
 
 // clock-domains.md records which of the three readings below to use.
 std::unique_ptr<ClockSource> getClockSourceInstance();

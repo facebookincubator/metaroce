@@ -19,6 +19,8 @@
 
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <memory>
 
@@ -96,23 +98,35 @@ TEST_F(ClockSourceTest, GetClockSourceInstanceDefault) {
   EXPECT_EQ(typeid(ref), typeid(ClockSource));
 }
 
-TEST_F(ClockSourceTest, GetClockSourceInstancePTP) {
-  setClockSourcePTP();
-  const auto clockSource = getClockSourceInstance();
-  ASSERT_NE(clockSource, nullptr);
-  const auto& ref = *clockSource;
-  EXPECT_EQ(typeid(ref), typeid(PTPClockSource));
-}
-
 TEST_F(ClockSourceTest, GetNowNsDefault) {
   setClockSourceSystem();
   EXPECT_NO_THROW(getNowNs());
 }
 
-TEST_F(ClockSourceTest, GetNowNsPTPClock) {
-  // since we set ptp dev to /dev/null, getNowNs should throw
-  setClockSourcePTP();
-  EXPECT_THROW(getNowNs(), std::runtime_error);
+TEST_F(ClockSourceTest, PtpFlagSelectsTheProtocolClock) {
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  EXPECT_EXIT(
+      {
+        setClockSourcePTP();
+        const auto clock = getClockSourceInstance();
+        if (dynamic_cast<PTPClockSource*>(clock.get()) == nullptr) {
+          std::fputs("the selector did not return a PTPClockSource\n", stderr);
+          std::_Exit(EXIT_FAILURE);
+        }
+        try {
+          (void)getNowNs();
+        } catch (const std::runtime_error&) {
+          std::_Exit(EXIT_SUCCESS);
+        }
+        std::fputs(
+            "getNowNs() read a time instead of throwing for the PTP device\n",
+            stderr);
+        std::_Exit(EXIT_FAILURE);
+      },
+      ::testing::ExitedWithCode(EXIT_SUCCESS),
+      "")
+      << "the selector and protocol reads must both use the configured "
+         "PTP device, whose clock cannot be read through /dev/null";
 }
 
 TEST(NonZeroWireTimestampTest, ReplacesZeroAndPreservesNonZeroValues) {
