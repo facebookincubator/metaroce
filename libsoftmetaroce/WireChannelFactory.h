@@ -19,22 +19,38 @@
 #include <folly/io/async/AsyncUDPSocket.h>
 #include <folly/io/async/EventBase.h>
 #include <infiniband/verbs.h>
+#include <libsoftmetaroce/DatagramSocket.h>
 #include <libsoftmetaroce/WireChannel.h>
 #include <functional>
 #include <memory>
+#include <utility>
 
 namespace libsoftmetaroce {
 
-// Create a WireChannel for the given GID entry. For Ethernet
-// entries this creates a RawDatagramSocket over AF_PACKET; for all
-// others it creates a UdpDatagramSocket via socketMaker.
-// Never returns null; throws on failure.
+using DatagramSocketWithModifier =
+    std::pair<std::unique_ptr<DatagramSocket>, std::unique_ptr<Modifier>>;
+using DatagramSocketMaker =
+    std::function<DatagramSocketWithModifier(folly::EventBase*)>;
+
+using UdpSocketWithModifier = std::
+    pair<std::unique_ptr<folly::AsyncUDPSocket>, std::unique_ptr<Modifier>>;
+using UdpSocketMaker = std::function<UdpSocketWithModifier(folly::EventBase*)>;
+
+DatagramSocketMaker wrapUdpSocketMaker(UdpSocketMaker udpSocketMaker);
+DatagramSocketMaker defaultUdpDatagramSocketMaker();
+
+// Ethernet entries create a RawDatagramSocket over AF_PACKET, bypassing
+// datagramSocketMaker. All other entries require datagramSocketMaker to return
+// a non-null DatagramSocket. Never returns null; throws on failure.
 std::unique_ptr<WireChannel> makeWireChannel(
     folly::EventBase* evb,
     const ibv_gid_entry& entry,
-    const std::function<std::pair<
-        std::unique_ptr<folly::AsyncUDPSocket>,
-        std::unique_ptr<Modifier>>(folly::EventBase*)>& socketMaker);
+    const DatagramSocketMaker& datagramSocketMaker);
+
+std::unique_ptr<WireChannel> makeWireChannel(
+    folly::EventBase* evb,
+    const ibv_gid_entry& entry,
+    const UdpSocketMaker& udpSocketMaker);
 
 // Check whether a MetaRoCE MTU is supported for the given GID entry.
 // Returns true if the MTU fits, false with an error log if not.

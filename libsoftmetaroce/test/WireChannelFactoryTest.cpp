@@ -17,12 +17,94 @@
 #include <arpa/inet.h>
 #include <gtest/gtest.h>
 #include <libsoftmetaroce/Constants.h>
+#include <libsoftmetaroce/DatagramSocket.h>
 #include <libsoftmetaroce/WireChannelFactory.h>
 #include <libsoftmetaroce/WireProfiles.h>
+#include <libsoftmetaroce/codec/BaseHeader.h>
+#include <libsoftmetaroce/codec/DataHeader.h>
+#include <libsoftmetaroce/codec/Packet.h>
+#include <libsoftmetaroce/modifier/Modifier.h>
+#include <stdexcept>
+#include <vector>
 
 namespace libsoftmetaroce {
 
 namespace {
+
+class RecordingDatagramSocket final : public DatagramSocket {
+ public:
+  void resumeRead(ReadHandler*) override {}
+  void pauseRead() override {}
+  ssize_t write(
+      const folly::SocketAddress& dest,
+      std::unique_ptr<folly::IOBuf> data) override {
+    const size_t len = data->computeChainDataLength();
+    writtenDestinations.push_back(dest);
+    writtenSizes.push_back(len);
+    return static_cast<ssize_t>(len);
+  }
+  void bind(const folly::SocketAddress& address) override {
+    boundAddress = address;
+  }
+  void close() override {}
+
+  folly::SocketAddress boundAddress;
+  std::vector<folly::SocketAddress> writtenDestinations;
+  std::vector<size_t> writtenSizes;
+};
+
+class ConsumingTxModifier final : public Modifier {
+ public:
+  ConsumingTxModifier()
+      : Modifier(
+            std::make_unique<ModifierConfig>(
+                ModifierConfig::ModifierType::Drop,
+                ModifierConfig::ModifierFilter(
+                    ModifierConfig::ModifierFilter::Direction::Tx,
+                    ModifierConfig::ModifierFilter::PacketType::Data,
+                    folly::F14FastMap<std::string, FieldConditions>{}),
+                /*modificationTimes=*/std::nullopt)) {}
+
+  ssize_t modifyTxPacket(
+      SendPacketFn&,
+      std::unique_ptr<TxPacketWithMetadata> txPacketData) override {
+    consumedDestinations.push_back(txPacketData->remoteSocketAddr);
+    consumedPackets.push_back(std::move(txPacketData->packet));
+    return 1;
+  }
+  void modifyRxPacket(
+      ReceivePacketFn& receiveFn,
+      std::unique_ptr<IngressPacket> ingress) override {
+    receiveFn(std::move(ingress));
+  }
+  void onPacketSent() override {}
+
+  std::vector<folly::SocketAddress> consumedDestinations;
+  std::vector<std::unique_ptr<Packet>> consumedPackets;
+};
+
+std::unique_ptr<DataPacket> makeSampleDataPacket() {
+  return std::make_unique<DataPacket>(
+      BaseHeader::BaseHeaderBuilder()
+          .setOpcode(
+              BaseHeader::Opcode(BaseHeader::Opcode::OperationType::SEND))
+          .setVersion(kMetaRoceProtocolVersion)
+          .setFlowId(0)
+          .setDstQp(10)
+          .setSrcQp(20)
+          .build(),
+      DataHeader::DataHeaderBuilder()
+          .setFsn(1)
+          .setUna(0)
+          .setTag(0)
+          .setPosn(0)
+          .setMsn(0)
+          .setCsn(0)
+          .setTimestamp(1)
+          .build(),
+      nullptr,
+      0);
+}
 
 ibv_gid_entry makeUdpEntry() {
   ibv_gid_entry entry{};
@@ -32,12 +114,8 @@ ibv_gid_entry makeUdpEntry() {
   return entry;
 }
 
-auto defaultSocketMaker() {
-  return [](folly::EventBase* evb) {
-    return std::make_pair(
-        std::make_unique<folly::AsyncUDPSocket>(evb),
-        std::unique_ptr<Modifier>(nullptr));
-  };
+DatagramSocketMaker defaultSocketMaker() {
+  return defaultUdpDatagramSocketMaker();
 }
 
 // No interface carries this, so passing it shows the UDP policy does not
@@ -84,6 +162,108 @@ TEST(MakeWireChannel, InvalidIfindexThrows) {
   EXPECT_THROW(
       makeWireChannel(&evb, entry, defaultSocketMaker()), std::runtime_error)
       << "unresolvable ifindex should throw";
+}
+
+TEST(MakeWireChannel, FdFreeDatagramSocketWritesFramedBytes) {
+  folly::EventBase evb;
+  const auto entry = makeUdpEntry();
+  const folly::SocketAddress dest("2001:db8::2", 0xace);
+
+  RecordingDatagramSocket* backendPtr = nullptr;
+  auto channel = makeWireChannel(
+      &evb,
+      entry,
+      [&backendPtr](folly::EventBase*) -> DatagramSocketWithModifier {
+        auto backend = std::make_unique<RecordingDatagramSocket>();
+        backendPtr = backend.get();
+        return {std::move(backend), nullptr};
+      });
+  ASSERT_NE(channel, nullptr);
+  ASSERT_NE(backendPtr, nullptr);
+  EXPECT_FALSE(channel->isRaw())
+      << "a UDP GID entry must stay non-raw with an fd-free DatagramSocket";
+  EXPECT_EQ(channel->getSocket(), nullptr)
+      << "an fd-free DatagramSocket must not wrap an AsyncUDPSocket";
+  EXPECT_GT(channel->write(dest, makeSampleDataPacket()), 0)
+      << "an unmodified write on an fd-free channel must serialize and reach "
+         "the supplied DatagramSocket";
+  ASSERT_EQ(backendPtr->writtenDestinations.size(), 1u)
+      << "one write must emit one datagram to the backend";
+  EXPECT_EQ(backendPtr->writtenDestinations[0], dest)
+      << "the datagram must preserve the requested destination";
+  EXPECT_GT(backendPtr->writtenSizes[0], 0u)
+      << "the backend must receive non-empty framed bytes";
+  channel->close();
+}
+
+TEST(MakeWireChannel, FdFreeDatagramSocketAppliesTxModifier) {
+  folly::EventBase evb;
+  const auto entry = makeUdpEntry();
+  const folly::SocketAddress dest("2001:db8::2", 0xace);
+
+  RecordingDatagramSocket* backendPtr = nullptr;
+  ConsumingTxModifier* modifierPtr = nullptr;
+  auto channel = makeWireChannel(
+      &evb,
+      entry,
+      [&backendPtr,
+       &modifierPtr](folly::EventBase*) -> DatagramSocketWithModifier {
+        auto backend = std::make_unique<RecordingDatagramSocket>();
+        backendPtr = backend.get();
+        auto modifier = std::make_unique<ConsumingTxModifier>();
+        modifierPtr = modifier.get();
+        return {std::move(backend), std::move(modifier)};
+      });
+  ASSERT_NE(channel, nullptr);
+  ASSERT_NE(backendPtr, nullptr);
+  ASSERT_NE(modifierPtr, nullptr);
+  channel->write(dest, makeSampleDataPacket());
+  EXPECT_TRUE(backendPtr->writtenDestinations.empty())
+      << "a TX modifier consuming the packet must prevent any byte write to "
+         "the fd-free backend";
+  ASSERT_EQ(modifierPtr->consumedDestinations.size(), 1u)
+      << "the TX modifier must receive the packet";
+  EXPECT_EQ(modifierPtr->consumedDestinations[0], dest)
+      << "the TX modifier must receive the destination address";
+  channel->close();
+}
+
+TEST(MakeWireChannel, NullDatagramSocketThrows) {
+  folly::EventBase evb;
+  EXPECT_THROW(
+      makeWireChannel(
+          &evb,
+          makeUdpEntry(),
+          [](folly::EventBase*) -> DatagramSocketWithModifier {
+            return {nullptr, nullptr};
+          }),
+      std::invalid_argument)
+      << "a factory returning a null DatagramSocket must be rejected at "
+         "channel creation";
+}
+
+TEST(MakeWireChannel, LegacyUdpSocketMakerPreservesMutableStateAcrossCalls) {
+  folly::EventBase evb;
+  const auto entry = makeUdpEntry();
+  std::vector<int> observedCalls;
+  const UdpSocketMaker statefulMaker =
+      [calls = 0, &observedCalls](
+          folly::EventBase* loop) mutable -> UdpSocketWithModifier {
+    observedCalls.push_back(++calls);
+    return {std::make_unique<folly::AsyncUDPSocket>(loop), nullptr};
+  };
+
+  auto first = makeWireChannel(&evb, entry, statefulMaker);
+  auto second = makeWireChannel(&evb, entry, statefulMaker);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  first->close();
+  second->close();
+
+  const std::vector<int> expected{1, 2};
+  EXPECT_EQ(observedCalls, expected)
+      << "the legacy AsyncUDPSocket overload must invoke the caller's factory "
+         "without copying it per call, so mutable factory state advances";
 }
 
 TEST(ValidateMtuForEntry, ReachesTheDefaultRegistrysUdpPolicy) {

@@ -24,12 +24,29 @@
 
 namespace libsoftmetaroce {
 
+DatagramSocketMaker wrapUdpSocketMaker(UdpSocketMaker udpSocketMaker) {
+  return [udpSocketMaker = std::move(udpSocketMaker)](
+             folly::EventBase* evb) -> DatagramSocketWithModifier {
+    auto [udpSocket, modifier] = udpSocketMaker(evb);
+    return {
+        std::make_unique<UdpDatagramSocket>(std::move(udpSocket)),
+        std::move(modifier)};
+  };
+}
+
+DatagramSocketMaker defaultUdpDatagramSocketMaker() {
+  return [](folly::EventBase* evb) -> DatagramSocketWithModifier {
+    return {
+        std::make_unique<UdpDatagramSocket>(
+            std::make_unique<folly::AsyncUDPSocket>(evb)),
+        nullptr};
+  };
+}
+
 std::unique_ptr<WireChannel> makeWireChannel(
     folly::EventBase* evb,
     const ibv_gid_entry& entry,
-    const std::function<std::pair<
-        std::unique_ptr<folly::AsyncUDPSocket>,
-        std::unique_ptr<Modifier>>(folly::EventBase*)>& socketMaker) {
+    const DatagramSocketMaker& datagramSocketMaker) {
   const auto profile = defaultEgressRegistry().getProfile(entry.gid_type);
 
   char ifName[IF_NAMESIZE]{};
@@ -84,15 +101,25 @@ std::unique_ptr<WireChannel> makeWireChannel(
         std::move(codec));
   }
 
-  auto [udpSocket, modifier] = socketMaker(evb);
-  auto datagramSocket =
-      std::make_unique<UdpDatagramSocket>(std::move(udpSocket));
+  auto [datagramSocket, modifier] = datagramSocketMaker(evb);
+  if (!datagramSocket) {
+    throw std::invalid_argument(
+        "datagramSocketMaker returned a null DatagramSocket");
+  }
   return std::make_unique<WireChannel>(
       evb,
       std::move(datagramSocket),
       std::move(encapsulation),
       std::move(codec),
       std::move(modifier));
+}
+
+std::unique_ptr<WireChannel> makeWireChannel(
+    folly::EventBase* evb,
+    const ibv_gid_entry& entry,
+    const UdpSocketMaker& udpSocketMaker) {
+  return makeWireChannel(
+      evb, entry, wrapUdpSocketMaker(std::cref(udpSocketMaker)));
 }
 
 bool validateMtuForEntry(const ibv_gid_entry& entry, uint16_t mtu) {
