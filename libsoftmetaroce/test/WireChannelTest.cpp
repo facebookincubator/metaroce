@@ -116,11 +116,15 @@ class CapturingDatagramSocket : public DatagramSocket {
   }
   void bind(const folly::SocketAddress&) override {}
   void close() override {}
-  int fd() const override {
-    return -1;
-  }
-  void setRcvBuf(int) override {}
   int getRcvBuf() override {
+    ++rcvBufQueries;
+    return 0;
+  }
+  void setSndBuf(int) override {
+    ++sndBufQueries;
+  }
+  int getSndBuf() override {
+    ++sndBufQueries;
     return 0;
   }
   // Report GSO available so getGSO() reflects WireChannel's own latch.
@@ -160,11 +164,14 @@ class CapturingDatagramSocket : public DatagramSocket {
   }
 
   ReadHandler* readHandler{nullptr};
+  folly::SocketAddress boundAddress;
   std::vector<CapturedWrite> captured;
   int gsoCalls{0};
   int gsoSegSize{0};
   int writemCalls{0};
   size_t writemCount{0};
+  int rcvBufQueries{0};
+  int sndBufQueries{0};
   bool writemSupported{true};
   // Set to force a short send or a failure instead of accepting every datagram.
   std::optional<int> writemResult;
@@ -548,6 +555,48 @@ TEST(WireChannelEthernetTest, EachFrameGetsCorrectDstMac) {
   pms->close();
 }
 
+TEST(WireChannelMetadataTest, FdFreeUdpAndRawChannelsReportMetadata) {
+  folly::EventBase evb;
+  const folly::SocketAddress boundAddr("fc00::1", 50000);
+
+  auto udpBackend = std::make_unique<CapturingDatagramSocket>();
+  const auto* udpCap = udpBackend.get();
+  WireChannel udpChannel(
+      &evb,
+      std::move(udpBackend),
+      std::make_unique<UdpEncapsulation>(),
+      std::make_unique<MetaRoceCodec>());
+  udpChannel.sizeSndBufBeforeBind();
+  udpChannel.bind(boundAddr);
+  udpChannel.checkSndBuf();
+  udpChannel.checkRcvBuf();
+
+  EXPECT_EQ(udpCap->sndBufQueries, 0)
+      << "an fd-free backend with supportsSndBuf() == false must skip "
+         "send-buffer sizing and queries";
+  EXPECT_EQ(udpCap->rcvBufQueries, 0)
+      << "an fd-free backend with supportsRcvBuf() == false must skip "
+         "receive-buffer queries";
+  EXPECT_FALSE(udpChannel.isRaw())
+      << "an fd-free UDP channel must report non-raw so source-port rotation "
+         "stays enabled even when getSocket() is null";
+  EXPECT_EQ(udpChannel.getSocket(), nullptr)
+      << "an fd-free DatagramSocket has no underlying AsyncUDPSocket";
+  udpChannel.close();
+
+  const auto srcMac = folly::MacAddress("02:00:00:00:00:01");
+  const auto dstMac = folly::MacAddress("02:00:00:00:00:02");
+  WireChannel rawChannel(
+      &evb,
+      std::make_unique<CapturingDatagramSocket>(),
+      std::make_unique<EthernetEncapsulation>(srcMac, dstMac),
+      std::make_unique<MetaRoceCodec>());
+  EXPECT_TRUE(rawChannel.isRaw())
+      << "a channel with RawEncapsulation must report raw so UDP source-port "
+         "rotation is skipped";
+  rawChannel.close();
+}
+
 // Between beginGsoBatch/flushGsoBatch, framed PDUs accumulate and flush as one
 // writeGSO of equal-size segments (the GSO fast path that amortizes sendmsg).
 TEST(WireChannelGsoTest, BatchEmitsOneWriteGsoOfEqualSegments) {
@@ -918,13 +967,6 @@ class ConcurrencyProbeSocket : public DatagramSocket {
   }
   void bind(const folly::SocketAddress&) override {}
   void close() override {}
-  int fd() const override {
-    return -1;
-  }
-  void setRcvBuf(int) override {}
-  int getRcvBuf() override {
-    return 0;
-  }
   // A modifier turns GSO off anyway; reporting it unavailable keeps every send
   // on the plain write path.
   int getGSO() noexcept override {

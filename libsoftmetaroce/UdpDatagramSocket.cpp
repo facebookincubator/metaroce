@@ -67,10 +67,6 @@ void UdpDatagramSocket::close() {
   socket_->close();
 }
 
-int UdpDatagramSocket::fd() const {
-  return socket_->getNetworkSocket().toFd();
-}
-
 void UdpDatagramSocket::setTosOrTrafficClass(uint8_t tos) {
   socket_->setTosOrTrafficClass(tos);
 }

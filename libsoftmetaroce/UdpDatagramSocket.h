@@ -49,13 +49,15 @@ class UdpDatagramSocket : public DatagramSocket,
       size_t count) override;
   void bind(const folly::SocketAddress& address) override;
   void close() override;
-  int fd() const override;
 
   void setTosOrTrafficClass(uint8_t tos) override;
   void setRecvTos(bool recvTos) override;
   void setAdditionalCmsgsFunc(
       folly::Function<folly::Optional<folly::SocketCmsgMap>()>&& func) override;
   void setRxZeroChksum6(bool bVal) override;
+  bool supportsRcvBuf() override {
+    return true;
+  }
   void setRcvBuf(int bytes) override;
   int getRcvBuf() override;
   bool supportsSndBuf() override {

@@ -94,7 +94,7 @@ uint16_t SendChannelPool::getAlternateChannelImpl(
   // Channel creation populates both per-CoS entries or throws.
   auto& channel = *CHECK_NOTNULL(channelForKind(channels_[channelId], kind));
   // A raw transport has no UDP source port to vary.
-  if (channel.getSocket() == nullptr) {
+  if (channel.isRaw()) {
     return channelId;
   }
   const folly::IPAddress& localAddr =

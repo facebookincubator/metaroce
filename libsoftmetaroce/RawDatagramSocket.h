@@ -43,8 +43,10 @@ class RawDatagramSocket : public DatagramSocket,
       std::unique_ptr<folly::IOBuf> data) override;
   void bind(const folly::SocketAddress& address) override;
   void close() override;
-  int fd() const override;
 
+  bool supportsRcvBuf() override {
+    return true;
+  }
   void setRcvBuf(int bytes) override;
   int getRcvBuf() override;
 

@@ -80,15 +80,19 @@ class DatagramSocket {
   }
   virtual void bind(const folly::SocketAddress& address) = 0;
   virtual void close() = 0;
-  virtual int fd() const = 0;
 
   virtual void setTosOrTrafficClass(uint8_t) {}
   virtual void setRecvTos(bool) {}
   virtual void setAdditionalCmsgsFunc(
       folly::Function<folly::Optional<folly::SocketCmsgMap>()>&&) {}
   virtual void setRxZeroChksum6(bool) {}
-  virtual void setRcvBuf(int bytes) = 0;
-  virtual int getRcvBuf() = 0;
+  virtual bool supportsRcvBuf() {
+    return false;
+  }
+  virtual void setRcvBuf(int /*bytes*/) {}
+  virtual int getRcvBuf() {
+    return 0;
+  }
   // Whether this transport has a kernel send buffer to size (SO_SNDBUF). False
   // for transports that don't (e.g. raw Ethernet), so callers can skip sizing
   // without querying getSndBuf(), which may be uncallable before bind().

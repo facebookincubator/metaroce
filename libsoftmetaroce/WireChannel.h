@@ -77,6 +77,10 @@ class WireChannel : private DatagramSocket::ReadHandler {
     datagramSocket_->bind(address);
   }
 
+  [[nodiscard]] bool isRaw() const noexcept {
+    return rawEncap_ != nullptr;
+  }
+
   ssize_t write(
       const folly::SocketAddress& remoteAddr,
       std::unique_ptr<Packet> packet);

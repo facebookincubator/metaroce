@@ -503,7 +503,8 @@ void WireChannel::resetWritemBatch() noexcept {
 }
 
 void WireChannel::checkRcvBuf() {
-  if (FLAGS_libsoftmetaroce_socket_rcvbuf == 0) {
+  if (FLAGS_libsoftmetaroce_socket_rcvbuf == 0 ||
+      !datagramSocket_->supportsRcvBuf()) {
     return;
   }
   int recvBufferSize = getRcvBuf();

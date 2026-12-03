@@ -65,10 +65,6 @@ void RawDatagramSocket::close() {
   rawSocket_.reset();
 }
 
-int RawDatagramSocket::fd() const {
-  return rawSocket_->fd();
-}
-
 void RawDatagramSocket::setRcvBuf(int bytes) {
   if (bytes > 0) {
     int value = bytes;
