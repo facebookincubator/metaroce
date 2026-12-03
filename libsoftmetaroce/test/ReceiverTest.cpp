@@ -20,9 +20,12 @@
 #include <functional>
 #include <latch>
 #include <limits>
+#include <optional>
 #include <set>
+#include <string_view>
 #include <thread>
 #include <tuple>
+#include <vector>
 
 #include <folly/ScopeGuard.h>
 #include <folly/Synchronized.h>
@@ -35,6 +38,7 @@
 #include <gflags/gflags.h>
 #include <gmock/gmock-actions.h>
 #include <gtest/gtest.h>
+#include <libsoftmetaroce/ClockSource.h>
 #include <libsoftmetaroce/CompletionQueue.h>
 #include <libsoftmetaroce/ControlSender.h>
 #include <libsoftmetaroce/Ecn.h>
@@ -59,6 +63,8 @@
 #include <libsoftmetaroce/test/OneSge.h>
 #include <libsoftmetaroce/test/PostToTag.h>
 #include <libsoftmetaroce/test/SourcePortRecorder.h>
+
+DECLARE_bool(libsoftmetaroce_slow_receiver);
 
 using namespace testing;
 using testing::AtLeast;
@@ -399,7 +405,8 @@ class ReceiverTest : public ::testing::Test {
       SharedReceiveQueue* FOLLY_NULLABLE sharedReceiveQueue = nullptr,
       SocketMaker maker = mockUDPSocketMaker,
       unsigned socketLimit = 2,
-      uint32_t rxFlowCount = 1) {
+      uint32_t rxFlowCount = 1,
+      uint16_t remotePortCount = 1) {
     // A tag is added before RTR, so a case rebuilding the queue pair starts it
     // over from where a client's begins.
     ibvQpStorage.state = IBV_QPS_RESET;
@@ -418,7 +425,12 @@ class ReceiverTest : public ::testing::Test {
         sharedReceiveQueue);
     qp->setIbvQpState(IBV_QPS_INIT);
     qp->setMtu(4096);
-    qp->addPortPair(folly::IPAddress("fc00::1"), folly::IPAddress("fc00::101"));
+    const std::array<folly::IPAddress, 2> remoteAddrs{
+        folly::IPAddress("fc00::101"), folly::IPAddress("fc00::102")};
+    CHECK_LE(remotePortCount, remoteAddrs.size());
+    for (uint16_t remotePort = 0; remotePort < remotePortCount; ++remotePort) {
+      qp->addPortPair(folly::IPAddress("fc00::1"), remoteAddrs[remotePort]);
+    }
     qp->setRemoteQpNum(srcQp);
     // Create a path with ID 0 for the QP
     mockSender_ =
@@ -634,6 +646,20 @@ class ReceiverTest : public ::testing::Test {
             /*maybeImmData=*/std::nullopt,
             static_cast<int>(region.size())),
         kEcnECT0);
+  }
+
+  void receiveAck(uint16_t ackFlowId, const AckHeader& ackHeader) {
+    const BaseHeader baseHeader =
+        BaseHeader::BaseHeaderBuilder()
+            .setOpcode(
+                BaseHeader::Opcode(BaseHeader::Opcode::OperationType::SEL_ACK))
+            .setVersion(kMetaRoceProtocolVersion)
+            .setFlowId(ackFlowId)
+            .setDstQp(dstQp)
+            .setSrcQp(srcQp)
+            .build();
+    mockReceiver_->simulateReceivePacket(
+        std::make_unique<AckPacket>(baseHeader, ackHeader), kEcnECT0);
   }
 
   static AckStatus replyStatus(const std::unique_ptr<folly::IOBuf>& buf) {
@@ -865,28 +891,116 @@ TEST_F(ReceiverTest, AnAckForAFlowTheQpDoesNotHaveIsDropped) {
       << "precondition: the QP knows of no active remote port, so an applied "
          "ack would change the set";
 
-  const BaseHeader baseHeader =
-      BaseHeader::BaseHeaderBuilder()
-          .setOpcode(
-              BaseHeader::Opcode(BaseHeader::Opcode::OperationType::SEL_ACK))
-          .setVersion(kMetaRoceProtocolVersion)
-          .setFlowId(qp->getNumTxFlows())
-          .setDstQp(dstQp)
-          .setSrcQp(srcQp)
-          .build();
-  const AckHeader ackHeader = AckHeader::AckHeaderBuilder()
-                                  .setCumulativeFsn(0)
-                                  .setMaxRcvdFsn(0)
-                                  .setAckStatus(AckStatus::ACK)
-                                  .setActivePortSet(1)
-                                  .setTimestamp(0)
-                                  .build();
-  mockReceiver_->simulateReceivePacket(
-      std::make_unique<AckPacket>(baseHeader, ackHeader), kEcnECT0);
+  receiveAck(
+      qp->getNumTxFlows(),
+      AckHeader::AckHeaderBuilder()
+          .setCumulativeFsn(0)
+          .setMaxRcvdFsn(0)
+          .setAckStatus(AckStatus::ACK)
+          .setActivePortSet(1)
+          .setTimestamp(0)
+          .build());
 
   EXPECT_EQ(qp->getRemoteActivePortSet(), 0)
       << "an ack for a flow the QP lacks fails packet validation, so the QP "
          "should drop it without aborting and change no transmit state";
+}
+
+TEST_F(ReceiverTest, ANonAdvancingAckCanUpdateTheActivePortSet) {
+  gflags::FlagSaver flagSaver;
+  // The age criterion discards only with the slow-receiver allowance off.
+  FLAGS_libsoftmetaroce_slow_receiver = false;
+  constexpr uint16_t kBothRemotePortsActive = 0x3;
+  constexpr uint16_t kReportedPortSet = 0x1;
+  constexpr uint16_t kFrames = 3;
+
+  // An in-order ack whose CumulativeFSN and MaxFSN are both `fsn`.
+  auto ack = [](uint16_t sendMsn, uint16_t fsn, uint16_t activePortSet) {
+    return AckHeader::AckHeaderBuilder()
+        .setTag(kMetaRoceInitialTag)
+        .setAckStatus(AckStatus::ACK)
+        .setCumulativeFsn(fsn)
+        .setMaxRcvdFsn(fsn)
+        .setCumulRespDeliveredMsn(static_cast<uint16_t>(sendMsn - 1))
+        .setActivePortSet(activePortSet)
+        .setTimestamp(0);
+  };
+
+  // Each case's ack restates snd.una - 1 as both FSNs, acknowledging no data,
+  // and reports remote port 1 down.
+  struct NonAdvancingAck {
+    std::string_view discardedAs;
+    uint32_t echoedTimestampNs;
+  };
+  const std::vector<NonAdvancingAck> nonAdvancingAcks{
+      {"stale", 0},
+      {"older than the age limit", getNowNs() - 2 * kOneSecondNs},
+  };
+
+  for (const bool singleOwner : {false, true}) {
+    for (const NonAdvancingAck& nonAdvancingAck : nonAdvancingAcks) {
+      SCOPED_TRACE(
+          ::testing::Message() << "singleOwner=" << singleOwner << ": "
+                               << nonAdvancingAck.discardedAs);
+      FLAGS_libsoftmetaroce_single_owner_tx = singleOwner;
+      qpNumToQp_.wlock()->clear();
+      buildQp(
+          /*sharedReceiveQueue=*/nullptr,
+          mockUDPSocketMaker,
+          /*socketLimit=*/2,
+          /*rxFlowCount=*/1,
+          /*remotePortCount=*/2);
+      Qp* const qp = qpNumToQp_.rlock()->at(dstQp).get();
+      ASSERT_EQ(qp->usesSingleOwnerRxRing(), singleOwner)
+          << "precondition: the receiver applies each ack itself or hands it "
+             "to the sender, as the flag selects";
+      auto congestionController =
+          std::make_unique<NiceMock<MockCongestionController>>();
+      ON_CALL(*congestionController, getAvailableWindowSize(_))
+          .WillByDefault(Return(100));
+      qp->setCongestionController(std::move(congestionController));
+      // Stand in for the sender's visit, which applies an ack the receiver
+      // handed off.
+      auto receiveAndApply = [this, qp](const AckHeader& ackHeader) {
+        receiveAck(flowId, ackHeader);
+        qp->applyHandedOffAcks();
+      };
+
+      auto tag = qp->getTag(kMetaRoceInitialTag);
+      const uint16_t sendMsn = tag->getNextMsn();
+      std::vector<char> payload(kFrames * qp->getMtu());
+      postToTag(
+          *tag,
+          std::make_unique<SendWqe>(
+              /*workReqId=*/7, oneSge(payload), qp->getMtu()),
+          qp->getMtu());
+      std::optional<uint16_t> firstFsn;
+      for (uint16_t i = 0; i < kFrames; ++i) {
+        auto egress = qp->getNextPacketToSend();
+        ASSERT_NE(egress, nullptr) << "precondition: the send puts all "
+                                   << kFrames << " frames on the wire";
+        const auto* dataPacket =
+            dynamic_cast<DataPacket*>(egress->packet.get());
+        ASSERT_NE(dataPacket, nullptr);
+        firstFsn = firstFsn.value_or(dataPacket->getDataHeader().getFsn());
+      }
+
+      // The first frame is acknowledged, so snd.una - 1 is its fsn.
+      receiveAndApply(ack(sendMsn, *firstFsn, kBothRemotePortsActive).build());
+      ASSERT_EQ(qp->getRemoteActivePortSet(), kBothRemotePortsActive)
+          << "precondition: both remote ports are active, so a port set "
+             "reporting one down changes the set";
+
+      receiveAndApply(ack(sendMsn, *firstFsn, kReportedPortSet)
+                          .setTimestamp(nonAdvancingAck.echoedTimestampNs)
+                          .build());
+      EXPECT_EQ(qp->getRemoteActivePortSet(), kReportedPortSet)
+          << "the sender applies the active port set of an ack that "
+             "acknowledges no data, though it discards the ack as "
+          << nonAdvancingAck.discardedAs
+          << ", so a peer can report a port down without acknowledging data";
+    }
+  }
 }
 
 TEST_F(ReceiverTest, APacketFromAnotherSourceQpIsDiscardedSilently) {
