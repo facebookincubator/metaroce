@@ -73,6 +73,9 @@ class WireChannel : private DatagramSocket::ReadHandler {
     datagramSocket_->pauseRead();
   }
 
+  // Delivers a decoded packet through the receive modifier.
+  void deliver(std::unique_ptr<IngressPacket> packet) noexcept;
+
   void bind(const folly::SocketAddress& address) {
     datagramSocket_->bind(address);
   }

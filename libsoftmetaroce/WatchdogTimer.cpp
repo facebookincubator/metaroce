@@ -19,6 +19,7 @@
 #include <glog/logging.h>
 #include <libsoftmetaroce/Constants.h>
 #include <algorithm>
+#include <utility>
 
 DEFINE_uint32(
     libsoftmetaroce_qp_watchdog_interval_ms,
@@ -90,8 +91,11 @@ QpAttributeIntervals intervalsFromQpAttributes(
   return QpAttributeIntervals{.watchdogIntervalMs = intervalMs};
 }
 
-WatchdogTimer::WatchdogTimer()
-    : lastProgressTimeNs_(toNanos(std::chrono::steady_clock::now())) {
+WatchdogTimer::WatchdogTimer(WatchdogClock clock)
+    : clock_(clock ? std::move(clock) : WatchdogClock([] {
+        return std::chrono::steady_clock::now();
+      })),
+      lastProgressTimeNs_(toNanos(clock_())) {
   const std::chrono::milliseconds flagMs(
       FLAGS_libsoftmetaroce_qp_watchdog_interval_ms);
   const auto flooredMs = flooredInterval(flagMs);
@@ -107,7 +111,7 @@ WatchdogTimer::WatchdogTimer()
 }
 
 void WatchdogTimer::recordProgress() {
-  recordProgressAt(std::chrono::steady_clock::now());
+  recordProgressAt(clock_());
 }
 
 void WatchdogTimer::recordProgressAt(std::chrono::steady_clock::time_point at) {
@@ -117,7 +121,7 @@ void WatchdogTimer::recordProgressAt(std::chrono::steady_clock::time_point at) {
 bool WatchdogTimer::hasExpired() const {
   auto lastProgress =
       fromNanos(lastProgressTimeNs_.load(std::memory_order_relaxed));
-  auto elapsed = std::chrono::steady_clock::now() - lastProgress;
+  auto elapsed = clock_() - lastProgress;
   return elapsed > getIntervalMs();
 }
 

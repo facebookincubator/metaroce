@@ -238,4 +238,28 @@ TEST_F(WatchdogTimerTest, AConfiguredIntervalHoldsBackAnEarlyExpiry) {
          "pair back from failing work its peer may still ack";
 }
 
+TEST_F(WatchdogTimerTest, AWatchdogExpiresOnceItsClockPassesTheInterval) {
+  std::chrono::steady_clock::time_point clockReading{};
+  WatchdogTimer timer([&clockReading] { return clockReading; });
+  timer.configureInterval(std::chrono::milliseconds(50));
+
+  clockReading += std::chrono::milliseconds(51);
+
+  EXPECT_TRUE(timer.hasExpired())
+      << "a watchdog on a caller's clock has to expire on that clock's time, "
+         "however little real time passed";
+}
+
+TEST_F(WatchdogTimerTest, ProgressIsRecordedAtTheClocksReading) {
+  std::chrono::steady_clock::time_point clockReading{};
+  WatchdogTimer timer([&clockReading] { return clockReading; });
+  clockReading += std::chrono::milliseconds(7);
+
+  timer.recordProgress();
+
+  EXPECT_EQ(timer.getLastProgressTime(), clockReading)
+      << "progress measured on another clock would leave expiry comparing "
+         "readings of two clocks";
+}
+
 } // namespace libsoftmetaroce

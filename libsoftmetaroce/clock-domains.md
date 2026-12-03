@@ -59,8 +59,9 @@ survive a wrap, and zero recurs as a real reading every wrap.
 
 A deadline the protocol acts on is an absolute `getNowNs64()` reading. The
 watchdog is the exception: `WatchdogTimer` measures elapsed progress on
-`std::chrono::steady_clock`, so a clock step leaves it in place. The timer that
-wakes a thread to service a deadline is armed from a different basis.
+`std::chrono::steady_clock`, or on the clock a `VerbsRuntime` supplies, so a
+clock step leaves it in place. The timer that wakes a thread to service a
+deadline is armed from a different basis.
 
 Without a PTP device, `TimerFD` calls `timerfd_settime` with a flags argument
 of zero, arming a relative interval that a clock step leaves in place while the

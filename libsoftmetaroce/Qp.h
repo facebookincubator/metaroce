@@ -164,7 +164,8 @@ class Qp {
       uint32_t maxInlineData = 0,
       uint32_t sendQueueDepth = kMaxQpWorkRequests,
       uint32_t receiveQueueDepth = kMaxQpWorkRequests,
-      SharedReceiveQueue* FOLLY_NULLABLE sharedReceiveQueue = nullptr);
+      SharedReceiveQueue* FOLLY_NULLABLE sharedReceiveQueue = nullptr,
+      WatchdogClock watchdogClock = {});
 
   explicit Qp(
       uint32_t qpNum,
@@ -179,7 +180,8 @@ class Qp {
       uint32_t maxInlineData = 0,
       uint32_t sendQueueDepth = kMaxQpWorkRequests,
       uint32_t receiveQueueDepth = kMaxQpWorkRequests,
-      SharedReceiveQueue* FOLLY_NULLABLE sharedReceiveQueue = nullptr)
+      SharedReceiveQueue* FOLLY_NULLABLE sharedReceiveQueue = nullptr,
+      WatchdogClock watchdogClock = {})
       : Qp(qpNum,
            timer,
            arbiter,
@@ -193,7 +195,8 @@ class Qp {
            maxInlineData,
            sendQueueDepth,
            receiveQueueDepth,
-           sharedReceiveQueue) {}
+           sharedReceiveQueue,
+           std::move(watchdogClock)) {}
 
   // The queue pair keeps a reference to its executor binding. This overload
   // refuses a temporary binding, which is destroyed at the end of the

@@ -250,7 +250,8 @@ Qp::Qp(
     uint32_t maxInlineData,
     uint32_t sendQueueDepth,
     uint32_t receiveQueueDepth,
-    SharedReceiveQueue* FOLLY_NULLABLE sharedReceiveQueue)
+    SharedReceiveQueue* FOLLY_NULLABLE sharedReceiveQueue,
+    WatchdogClock watchdogClock)
     : retxTimer_(timer),
       arbiter_(arbiter),
       memoryRegions_(memoryRegions),
@@ -263,9 +264,12 @@ Qp::Qp(
       uniqueSender_{nullptr},
       // Capturing this is safe: a receive post is the only caller, and none
       // can reach a Qp still being constructed.
-      tagSet_{qpNum, [this](uint8_t tag, uint16_t postedCsn) {
-                this->scheduleRnrCancelPacket(tag, postedCsn);
-              }} {
+      tagSet_{
+          qpNum,
+          [this](uint8_t tag, uint16_t postedCsn) {
+            this->scheduleRnrCancelPacket(tag, postedCsn);
+          }},
+      watchdog_{std::move(watchdogClock)} {
   readySignal_ = arbiter.addQp(
       localQpNum_,
       [this]() { return this->getNextPacketToSend(); },

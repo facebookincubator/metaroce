@@ -21,6 +21,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 
 DECLARE_uint32(libsoftmetaroce_qp_watchdog_interval_ms);
 
@@ -50,12 +51,18 @@ struct QpAttributesForInterval {
     uint8_t localAckTimeoutExponent,
     uint8_t retryCount);
 
+// The clock a watchdog measures progress on. Only the differences between its
+// readings matter, and a later reading is never earlier. A watchdog reads it
+// from several threads at once.
+using WatchdogClock = std::function<std::chrono::steady_clock::time_point()>;
+
 // Thread-safe watchdog timer that tracks progress and detects stalls.
 // Uses atomic operations to safely handle concurrent reads and writes
 // from different threads (e.g., ACK processing thread and timer callbacks).
 class WatchdogTimer {
  public:
-  WatchdogTimer();
+  // An empty clock reads std::chrono::steady_clock.
+  explicit WatchdogTimer(WatchdogClock clock = {});
 
   void recordProgress();
 
@@ -89,6 +96,9 @@ class WatchdogTimer {
     return std::chrono::steady_clock::time_point(
         std::chrono::nanoseconds(nanos));
   }
+
+  // Injected dependencies.
+  const WatchdogClock clock_;
 
   // Configuration.
   std::atomic<uint64_t> intervalMs_;

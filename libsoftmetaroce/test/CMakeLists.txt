@@ -86,6 +86,7 @@ set(LSMR_TEST_SRCS
     TagSetTest.cpp
     TagTest.cpp
     UdpEncapsulationTest.cpp
+    VerbsRuntimeTest.cpp
     WatchdogTest.cpp
     WatchdogTimerTest.cpp
     WireChannelFactoryTest.cpp

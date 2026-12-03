@@ -321,13 +321,17 @@ void WireChannel::onDatagram(
     return;
   }
   const uint8_t ingressTos = applyFramingEcn(tos, ingressMetadata->ecn);
-  auto ingressPacket =
-      std::make_unique<IngressPacket>(std::move(packet), source, ingressTos);
+  deliver(
+      std::make_unique<IngressPacket>(std::move(packet), source, ingressTos));
+}
+
+void WireChannel::deliver(std::unique_ptr<IngressPacket> packet) noexcept {
+  CHECK(receivePacketFn_)
+      << "deliver() requires a receive callback from resumeRead()";
   if (modifier_) {
-    modifier_->modifyRxPacketIfMatches(
-        receivePacketFn_, std::move(ingressPacket));
+    modifier_->modifyRxPacketIfMatches(receivePacketFn_, std::move(packet));
   } else {
-    receivePacketFn_(std::move(ingressPacket));
+    receivePacketFn_(std::move(packet));
   }
 }
 

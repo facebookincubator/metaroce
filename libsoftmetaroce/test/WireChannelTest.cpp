@@ -287,6 +287,67 @@ TEST_F(WireChannelIngressTest, MissingMetadataEcnPreservesSocketTos) {
       << "absent framing ECN should preserve the full socket TOS byte";
 }
 
+// A channel whose receive function keeps the packet it is handed, for a caller
+// that delivers decoded packets rather than reading the channel's socket.
+class WireChannelDeliverTest : public ::testing::Test {
+ protected:
+  void build(std::unique_ptr<Modifier> modifier) {
+    channel_ = std::make_unique<WireChannel>(
+        &evb_,
+        std::make_unique<CapturingDatagramSocket>(),
+        std::make_unique<UdpEncapsulation>(),
+        std::make_unique<MetaRoceCodec>(),
+        std::move(modifier));
+    channel_->resumeRead([this](std::unique_ptr<IngressPacket> ingressPacket) {
+      received_ = std::move(ingressPacket);
+    });
+  }
+
+  void deliverDataPacket() {
+    channel_->deliver(
+        std::make_unique<IngressPacket>(makeDataPacket(), kSource, kTos));
+  }
+
+  static constexpr uint8_t kTos = 0x2a;
+  const folly::SocketAddress kSource{"2001:db8::1", 2766};
+  folly::EventBase evb_;
+  std::unique_ptr<IngressPacket> received_;
+  std::unique_ptr<WireChannel> channel_;
+};
+
+TEST_F(WireChannelDeliverTest, ADeliveredPacketReachesTheReceiveFunction) {
+  build(nullptr);
+
+  deliverDataPacket();
+
+  ASSERT_NE(received_, nullptr)
+      << "a caller that runs no receive loop hands the instance its packets "
+         "only through deliver()";
+  EXPECT_EQ(received_->sourceSocketAddress, kSource)
+      << "a reply goes to the packet's source, so deliver() has to keep it";
+  EXPECT_EQ(received_->tos, kTos)
+      << "the receiver reads ECN from the traffic class, so deliver() has to "
+         "keep it";
+}
+
+TEST_F(WireChannelDeliverTest, TheReceiveModifierSeesADeliveredPacketFirst) {
+  build(
+      std::make_unique<DropModifier>(std::make_unique<ModifierConfig>(
+          ModifierConfig::ModifierType::Unknown,
+          ModifierConfig::ModifierFilter(
+              ModifierConfig::ModifierFilter::Direction::Rx,
+              ModifierConfig::ModifierFilter::PacketType::Data,
+              folly::F14FastMap<std::string, FieldConditions>{}),
+          /*modificationTimes=*/std::nullopt)));
+
+  deliverDataPacket();
+
+  EXPECT_EQ(received_, nullptr)
+      << "a receive modifier that drops the packet keeps it from the receive "
+         "function, as it does for a packet the socket read, so a fault a "
+         "modifier injects applies to delivered traffic too";
+}
+
 TEST_F(WireChannelTest, ParsePacketFromBufferDropsCorruptedData) {
   // 8 bytes is short of the base header.
   auto truncatedBuffer = folly::IOBuf::copyBuffer(kRealMetaroceDataPacket, 8);

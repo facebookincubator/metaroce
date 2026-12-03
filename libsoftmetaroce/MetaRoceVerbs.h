@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <folly/CppAttributes.h>
 #include <folly/Executor.h>
 #include <folly/Synchronized.h>
 #include <folly/Utility.h>
@@ -41,6 +42,8 @@
 #include <libsoftmetaroce/Sender.h>
 #include <libsoftmetaroce/SharedReceiveQueue.h>
 #include <libsoftmetaroce/SocketReceiveLoop.h>
+#include <libsoftmetaroce/Timer.h>
+#include <libsoftmetaroce/WatchdogTimer.h>
 #include <libsoftmetaroce/congestion_control/CongestionControllerFactory.h>
 #include <atomic>
 #include <deque>
@@ -71,6 +74,28 @@ using facebook::neteng::ai::RdmaVerbs;
 using SocketWithModifier = std::
     pair<std::unique_ptr<folly::AsyncUDPSocket>, std::unique_ptr<Modifier>>;
 
+enum class ReceiveLoops {
+  RUN,
+  // The caller delivers decoded packets through WireChannel. Before destroying
+  // a QP or the instance, it stops delivery and waits for deliveries in
+  // progress.
+  OMIT,
+};
+
+// Empty fields retain the library's default behavior.
+struct VerbsRuntime {
+  // Must outlive the instance.
+  Timer* FOLLY_NULLABLE timer{nullptr};
+  // Must keep running work while ibv_destroy_qp or the instance's teardown
+  // waits for that work.
+  folly::Executor::KeepAlive<> executor;
+  // What the clock captures must outlive the instance.
+  WatchdogClock watchdogClock;
+  std::optional<std::vector<ibv_gid_entry>> gidTable;
+  std::function<SocketWithModifier(folly::EventBase*)> socketMaker;
+  ReceiveLoops receiveLoops{ReceiveLoops::RUN};
+};
+
 class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
  public:
   /*
@@ -88,6 +113,8 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
   // Modifiers.
   static std::function<SocketWithModifier(folly::EventBase*)>
   makeSocketMakerFromConfigFile(const std::string& modifierConfigFilePath);
+
+  explicit MetaRoceVerbs(VerbsRuntime runtime);
 
   explicit MetaRoceVerbs(
       const std::function<SocketWithModifier(folly::EventBase*)>& socketMaker);
@@ -429,13 +456,18 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
   void publishTagConfig(const AppliedTagConfig& config);
   void publishQpRetirement(uint32_t localQpNum);
 
+  // Throws std::invalid_argument for a table without entries.
+  void useGidTable(std::vector<ibv_gid_entry> gidTable);
+
   // Injected dependencies.
   std::function<SocketWithModifier(folly::EventBase*)> socketMaker_;
   std::vector<ConnectionObserver*> connectionObservers_;
+  const WatchdogClock watchdogClock_;
 
   // Configuration.
   const uint16_t metaRoceSendToPort_{};
   const uint16_t metaRoceBindToPort_{};
+  const ReceiveLoops receiveLoops_{ReceiveLoops::RUN};
 
   // Runtime state.
   std::vector<ibv_device*> devices_; // owned; freed in the destructor
@@ -446,7 +478,10 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
 
   // Owned subsystems and connection state; teardown depends on declaration
   // order (see arbiter_), so do not reorder.
-  HighResTimer timer_{"lsmrRetx"};
+  // Null where the caller supplies the timer.
+  std::unique_ptr<HighResTimer> ownedTimer_;
+  // The caller's timer or *ownedTimer_, so it is declared after ownedTimer_.
+  Timer& timer_;
   // QPs borrow this binding, so it must outlive qpNumToQp_.
   const folly::Executor::KeepAlive<> executor_;
   // QpArbiter or ConcurrentQpArbiter, chosen by

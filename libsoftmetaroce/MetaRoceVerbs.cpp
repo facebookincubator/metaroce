@@ -379,6 +379,13 @@ bool everyPageIsMapped(void* addr, size_t length) {
   return ::msync(start, spanned, MS_ASYNC) == 0;
 }
 
+// Makes the single device an instance reports. ~MetaRoceVerbs frees it.
+ibv_device* makeLsmrDevice() {
+  ibv_device* dev = new ibv_device();
+  strcpy(dev->name, "lsmr0");
+  return dev;
+}
+
 } // namespace
 
 MetaRoceVerbs::MetaRoceVerbs(const std::string& modifierConfigFilePath)
@@ -450,19 +457,36 @@ MetaRoceVerbs::makeSocketMakerFromConfigFile(
 
 MetaRoceVerbs::MetaRoceVerbs(
     const std::function<SocketWithModifier(folly::EventBase*)>& socketMaker)
-    : socketMaker_(socketMaker),
+    : MetaRoceVerbs(VerbsRuntime{.socketMaker = socketMaker}) {}
+
+MetaRoceVerbs::MetaRoceVerbs(VerbsRuntime runtime)
+    : socketMaker_(
+          runtime.socketMaker
+              ? std::move(runtime.socketMaker)
+              : makeSocketMakerFromConfigFile(modifierConfigFilePath())),
+      watchdogClock_(std::move(runtime.watchdogClock)),
       metaRoceSendToPort_(
           static_cast<uint16_t>(FLAGS_libsoftmetaroce_send_to_port)),
       metaRoceBindToPort_(
-          static_cast<uint16_t>(FLAGS_libsoftmetaroce_bind_to_port)) {
+          static_cast<uint16_t>(FLAGS_libsoftmetaroce_bind_to_port)),
+      receiveLoops_(runtime.receiveLoops),
+      ownedTimer_(
+          runtime.timer == nullptr ? std::make_unique<HighResTimer>("lsmrRetx")
+                                   : nullptr),
+      timer_(runtime.timer == nullptr ? *ownedTimer_ : *runtime.timer),
+      executor_(std::move(runtime.executor)) {
   // Pays the slow first heavy fence eagerly, before any traffic.
   folly::asymmetric_thread_fence_heavy(std::memory_order_seq_cst);
   installWireProfiles();
   attachConnectionObservers([this](ConnectionObserver& observer) {
     registerConnectionObserver(observer);
   });
-  // Populates devices_ and gid_table_.
-  getLocalAddrAndDevicesList();
+  if (runtime.gidTable.has_value()) {
+    useGidTable(std::move(*runtime.gidTable));
+  } else {
+    // Populates devices_ and gid_table_.
+    getLocalAddrAndDevicesList();
+  }
 
   if (gid_table_.empty()) {
     // Clean up devices_ allocated by getLocalAddrAndDevicesList() before
@@ -490,7 +514,7 @@ MetaRoceVerbs::MetaRoceVerbs(
   }
   sender_ = std::make_unique<Sender>(
       *arbiter_,
-      socketMaker,
+      socketMaker_,
       metaRoceSendToPort_,
       sendingThreads,
       FLAGS_libsoftmetaroce_send_batch);
@@ -508,6 +532,18 @@ MetaRoceVerbs::MetaRoceVerbs(
 }
 
 MetaRoceVerbs::MetaRoceVerbs() : MetaRoceVerbs(modifierConfigFilePath()) {}
+
+void MetaRoceVerbs::useGidTable(std::vector<ibv_gid_entry> gidTable) {
+  if (gidTable.empty()) {
+    throw std::invalid_argument(
+        "a supplied GID table needs at least one entry");
+  }
+  gid_table_ = std::move(gidTable);
+  for (size_t index = 0; index < gid_table_.size(); ++index) {
+    gid_table_[index].gid_index = static_cast<uint32_t>(index);
+  }
+  devices_.push_back(makeLsmrDevice());
+}
 
 void MetaRoceVerbs::publishTagConfig(const AppliedTagConfig& config) {
   if (!config.hasAppliedValue()) {
@@ -573,10 +609,8 @@ void MetaRoceVerbs::getLocalAddrAndDevicesList() {
 
   std::set<std::string> deviceNames;
 
-  ibv_device* dev = new ibv_device();
-  strcpy(dev->name, "lsmr0");
   devices_.clear();
-  devices_.push_back(dev);
+  devices_.push_back(makeLsmrDevice());
 
   gid_table_.clear();
   // Collect every eligible local IP. Also build a map from interface name to
@@ -1853,10 +1887,12 @@ int MetaRoceVerbs::ibv_modify_qp(
     auto localAddr = gidEntryToIPAddress(entry);
 
     // Make sure we have a receive loop listening on this local address
-    try {
-      (void)getReceiveLoop(localAddr, entry);
-    } catch (const folly::AsyncSocketException& e) {
-      return withErrno(socketFailureErrno(e, "ibv_modify_qp receiver"));
+    if (receiveLoops_ == ReceiveLoops::RUN) {
+      try {
+        (void)getReceiveLoop(localAddr, entry);
+      } catch (const folly::AsyncSocketException& e) {
+        return withErrno(socketFailureErrno(e, "ibv_modify_qp receiver"));
+      }
     }
 
     try {
@@ -2303,7 +2339,8 @@ struct ibv_qp* FOLLY_NULLABLE MetaRoceVerbs::ibv_create_qp(
           qp_init_attr->cap.max_inline_data,
           sendQueueDepth,
           receiveQueueDepth,
-          sharedReceiveQueue);
+          sharedReceiveQueue,
+          watchdogClock_);
       const Tag& tag = qp->existingTag(kMetaRoceInitialTag);
       initialTagConfig = {
           .localQpNum = thisQpn,
@@ -2965,7 +3002,9 @@ int MetaRoceVerbs::sendPing(
 
   // Ensure a receive loop exists for this local address so we can receive
   // the PING_RESPONSE from the remote side.
-  (void)getReceiveLoop(localAddr, entry);
+  if (receiveLoops_ == ReceiveLoops::RUN) {
+    (void)getReceiveLoop(localAddr, entry);
+  }
 
   try {
     auto result = folly::coro::blockingWait(pingController_->co_sendPing(
