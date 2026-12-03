@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include <folly/Executor.h>
 #include <gtest/gtest.h>
 #include <libsoftmetaroce/CompletionQueue.h>
 #include <libsoftmetaroce/Constants.h>
@@ -78,7 +79,8 @@ class RttEstimatorTest : public Test {
   // Both the QP and the flows read the initial-value flags when they are
   // constructed, so tests set those before building either.
   Qp& makeQp() {
-    qp_ = std::make_unique<Qp>(10, retxTimer_, arbiter_, mrs_, &cq_, &ibvQp_);
+    qp_ = std::make_unique<Qp>(
+        10, retxTimer_, arbiter_, executor_, mrs_, &cq_, &ibvQp_);
     qp_->addPortPair(localAddr_, remoteAddr_);
     qp_->setRemoteQpNum(100);
     qp_->setMtu(1000);
@@ -104,6 +106,7 @@ class RttEstimatorTest : public Test {
   gflags::FlagSaver flagSaver_;
   HighResTimer retxTimer_;
   QpArbiter arbiter_;
+  const folly::Executor::KeepAlive<> executor_;
   MemoryRegions mrs_;
   folly::IPAddress localAddr_{"fc00::1"};
   folly::IPAddress remoteAddr_{"fc00::101"};

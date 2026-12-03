@@ -19,6 +19,7 @@
 #include <array>
 #include <chrono>
 
+#include <folly/Executor.h>
 #include <folly/coro/BlockingWait.h>
 #include <folly/coro/Timeout.h>
 #include <gtest/gtest.h>
@@ -117,6 +118,7 @@ class QpTestBase : public ::testing::Test {
 
   HighResTimer retxTimer;
   QpArbiter arbiter;
+  const folly::Executor::KeepAlive<> executor;
   CompletionQueue cq;
   std::array<char, 4096 * 4> receiveBuffer{};
   MemoryRegions mrs;
@@ -128,7 +130,7 @@ class QpTestBase : public ::testing::Test {
   // while the Qp is being torn down, and a derived-class member would already
   // be gone by then.
   struct ibv_qp otherIbvQpStorage{.pd = &pd};
-  Qp qp{10 /*qpNum*/, retxTimer, arbiter, mrs, &cq, ibvQp};
+  Qp qp{10 /*qpNum*/, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
   Tag* initialTag{nullptr};
   uint16_t mtu{4096};
 };

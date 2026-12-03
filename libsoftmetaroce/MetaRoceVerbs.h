@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <folly/Executor.h>
 #include <folly/Synchronized.h>
 #include <folly/Utility.h>
 #include <folly/container/F14Set.h>
@@ -446,6 +447,8 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
   // Owned subsystems and connection state; teardown depends on declaration
   // order (see arbiter_), so do not reorder.
   HighResTimer timer_{"lsmrRetx"};
+  // QPs borrow this binding, so it must outlive qpNumToQp_.
+  const folly::Executor::KeepAlive<> executor_;
   // QpArbiter or ConcurrentQpArbiter, chosen by
   // FLAGS_libsoftmetaroce_sending_threads. ~Qp calls arbiter_->removeQp(), so
   // the arbiter must outlive the QPs.

@@ -27,6 +27,7 @@
 #include <tuple>
 #include <vector>
 
+#include <folly/Executor.h>
 #include <folly/ScopeGuard.h>
 #include <folly/Synchronized.h>
 #include <folly/container/F14Map.h>
@@ -415,6 +416,7 @@ class ReceiverTest : public ::testing::Test {
         kFixtureQpNum,
         *retxTimer,
         *arbiter,
+        executor,
         mrs,
         cq.get(),
         &ibvQpStorage,
@@ -527,6 +529,7 @@ class ReceiverTest : public ::testing::Test {
 
   std::shared_ptr<HighResTimer> retxTimer;
   std::shared_ptr<QpArbiter> arbiter;
+  const folly::Executor::KeepAlive<> executor;
   std::shared_ptr<CompletionQueue> cq;
   std::shared_ptr<LimitedTestSender> mockSender_;
   MemoryRegions mrs;
@@ -829,7 +832,7 @@ TEST_F(ReceiverTest, DataArrivingDuringSetupFlowsSendsHrnrNotFlowIdNak) {
     mockSender.setLimitNumSockets(2);
     struct ibv_qp raceIbvQp{};
     auto raceQp = std::make_unique<Qp>(
-        kRaceQpn, *retxTimer, *arbiter, mrs, cq.get(), &raceIbvQp);
+        kRaceQpn, *retxTimer, *arbiter, executor, mrs, cq.get(), &raceIbvQp);
     raceQp->setIbvQpState(IBV_QPS_INIT);
     raceQp->setMtu(4096);
     raceQp->addPortPair(
@@ -4339,7 +4342,7 @@ TEST_F(ReceiverTest, HrnrCancelOnBringUpEndToEnd) {
   constexpr uint32_t noFlowsQpn = 790;
   struct ibv_qp noFlowsIbvQp{};
   auto noFlowsQp = std::make_unique<Qp>(
-      noFlowsQpn, *retxTimer, *arbiter, mrs, cq.get(), &noFlowsIbvQp);
+      noFlowsQpn, *retxTimer, *arbiter, executor, mrs, cq.get(), &noFlowsIbvQp);
   noFlowsQp->setMtu(4096);
   noFlowsQp->addPortPair(
       folly::IPAddress("fc00::1"), folly::IPAddress("fc00::101"));
@@ -4401,7 +4404,7 @@ TEST_F(ReceiverTest, RtrTransitionSendsNoCancelWithoutPriorHrnr) {
   constexpr uint32_t noHrnrQpn = 793;
   struct ibv_qp noHrnrIbvQp{};
   auto noHrnrQp = std::make_unique<Qp>(
-      noHrnrQpn, *retxTimer, *arbiter, mrs, cq.get(), &noHrnrIbvQp);
+      noHrnrQpn, *retxTimer, *arbiter, executor, mrs, cq.get(), &noHrnrIbvQp);
   noHrnrQp->setMtu(4096);
   noHrnrQp->addPortPair(
       folly::IPAddress("fc00::1"), folly::IPAddress("fc00::101"));
@@ -4437,7 +4440,7 @@ TEST_F(ReceiverTest, HrnrAfterSetupFlowsBeforeRtrIsCancelledOnBringUp) {
   constexpr uint32_t raceQpn = 794;
   struct ibv_qp raceIbvQp{};
   auto raceQp = std::make_unique<Qp>(
-      raceQpn, *retxTimer, *arbiter, mrs, cq.get(), &raceIbvQp);
+      raceQpn, *retxTimer, *arbiter, executor, mrs, cq.get(), &raceIbvQp);
   raceQp->setMtu(4096);
   raceQp->addPortPair(
       folly::IPAddress("fc00::1"), folly::IPAddress("fc00::101"));
@@ -4542,7 +4545,7 @@ TEST_F(ReceiverTest, DataBeforeSetupWithErroredTagGetsHrnr) {
   constexpr uint32_t errQpn = 795;
   struct ibv_qp errIbvQp{};
   auto errQp = std::make_unique<Qp>(
-      errQpn, *retxTimer, *arbiter, mrs, cq.get(), &errIbvQp);
+      errQpn, *retxTimer, *arbiter, executor, mrs, cq.get(), &errIbvQp);
   errQp->setMtu(4096);
   errQp->addPortPair(
       folly::IPAddress("fc00::1"), folly::IPAddress("fc00::101"));
@@ -4605,7 +4608,7 @@ TEST_F(ReceiverTest, DataAfterSetupWithErroredTagGetsOperationalErrorNak) {
   constexpr uint32_t errQpn = 796;
   struct ibv_qp errIbvQp{};
   auto errQp = std::make_unique<Qp>(
-      errQpn, *retxTimer, *arbiter, mrs, cq.get(), &errIbvQp);
+      errQpn, *retxTimer, *arbiter, executor, mrs, cq.get(), &errIbvQp);
   errQp->setMtu(4096);
   errQp->addPortPair(
       folly::IPAddress("fc00::1"), folly::IPAddress("fc00::101"));
@@ -4654,7 +4657,7 @@ TEST_F(ReceiverTest, HrnrCancelCarriesThePostedCsn) {
   constexpr int kReceivesPosted = 3;
   struct ibv_qp noFlowsIbvQp{};
   auto noFlowsQp = std::make_unique<Qp>(
-      noFlowsQpn, *retxTimer, *arbiter, mrs, cq.get(), &noFlowsIbvQp);
+      noFlowsQpn, *retxTimer, *arbiter, executor, mrs, cq.get(), &noFlowsIbvQp);
   noFlowsQp->setMtu(4096);
   noFlowsQp->addPortPair(
       folly::IPAddress("fc00::1"), folly::IPAddress("fc00::101"));
@@ -4715,7 +4718,7 @@ TEST_F(ReceiverTest, RnrCancelIsHandedToTheSenderNotAppliedOnReceipt) {
   constexpr uint32_t cancelQpn = 791;
   struct ibv_qp cancelIbvQp{};
   auto cancelQp = std::make_unique<Qp>(
-      cancelQpn, *retxTimer, *arbiter, mrs, cq.get(), &cancelIbvQp);
+      cancelQpn, *retxTimer, *arbiter, executor, mrs, cq.get(), &cancelIbvQp);
   cancelQp->setMtu(4096);
   cancelQp->addPortPair(
       folly::IPAddress("fc00::1"), folly::IPAddress("fc00::101"));
@@ -4772,7 +4775,7 @@ TEST_F(ReceiverTest, RnrCancelBeforeFlowsExistIsDropped) {
   constexpr uint32_t cancelQpn = 792;
   struct ibv_qp cancelIbvQp{};
   auto cancelQp = std::make_unique<Qp>(
-      cancelQpn, *retxTimer, *arbiter, mrs, cq.get(), &cancelIbvQp);
+      cancelQpn, *retxTimer, *arbiter, executor, mrs, cq.get(), &cancelIbvQp);
   cancelQp->setRemoteQpNum(srcQp);
   auto* qpRawPtr = cancelQp.get();
   qpNumToQp_.wlock()->emplace(cancelQpn, std::move(cancelQp));

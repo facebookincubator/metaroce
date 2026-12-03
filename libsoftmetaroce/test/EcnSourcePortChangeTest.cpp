@@ -115,7 +115,7 @@ class EcnSourcePortChangeTest : public QpTestBase {
       rtoGate_ = std::make_shared<RtoGate>();
     }
     target_ = std::make_unique<Qp>(
-        30, retxTimer, arbiter, mrs, &cq, &otherIbvQpStorage);
+        30, retxTimer, arbiter, executor, mrs, &cq, &otherIbvQpStorage);
     target_->setMtu(mtu);
     target_->setRemoteQpNum(0);
     std::unique_ptr<Baseline> controller = rcn

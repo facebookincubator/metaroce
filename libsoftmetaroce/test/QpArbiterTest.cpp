@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include <folly/Executor.h>
 #include <folly/coro/GmockHelpers.h>
 #include <folly/coro/Task.h>
 #include <gtest/gtest.h>
@@ -46,6 +47,7 @@ testRoundRobin(int baseQpNum, int numQps, int numPacketsPerQp) {
   auto localAddr = folly::IPAddress("fc00::1");
   HighResTimer retxTimer;
   QpArbiter arbiter;
+  const folly::Executor::KeepAlive<> executor;
   MemoryRegions mrs;
   CompletionQueue cq;
   std::vector<std::shared_ptr<Qp>> qps;
@@ -56,7 +58,8 @@ testRoundRobin(int baseQpNum, int numQps, int numPacketsPerQp) {
 
   // Create Qps and add them to the arbiter.
   for (int qpNum = baseQpNum; qpNum < baseQpNum + numQps; ++qpNum) {
-    auto qp = std::make_shared<Qp>(qpNum, retxTimer, arbiter, mrs, &cq, ibvQp);
+    auto qp = std::make_shared<Qp>(
+        qpNum, retxTimer, arbiter, executor, mrs, &cq, ibvQp);
     qps.push_back(qp);
     qp->addPortPair(localAddr, remoteAddr);
     qp->setRemoteQpNum(qpNum);

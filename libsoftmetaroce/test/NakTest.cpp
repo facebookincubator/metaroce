@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include <folly/Executor.h>
 #include <folly/ScopeGuard.h>
 #include <folly/coro/BlockingWait.h>
 #include <gflags/gflags.h>
@@ -65,7 +66,8 @@ struct PacketInfo {
 class NakTest : public Test {
  protected:
   void SetUp() override {
-    qp = std::make_unique<Qp>(10, retxTimer, arbiter, mrs, &cq, &ibvQpStorage);
+    qp = std::make_unique<Qp>(
+        10, retxTimer, arbiter, executor, mrs, &cq, &ibvQpStorage);
     qp->addPortPair(localAddr, remoteAddr);
     qp->setRemoteQpNum(100);
     qp->setMtu(1000);
@@ -180,6 +182,7 @@ class NakTest : public Test {
 
   HighResTimer retxTimer;
   QpArbiter arbiter;
+  const folly::Executor::KeepAlive<> executor;
   MemoryRegions mrs;
   folly::IPAddress localAddr{"fc00::1"};
   folly::IPAddress remoteAddr{"fc00::101"};

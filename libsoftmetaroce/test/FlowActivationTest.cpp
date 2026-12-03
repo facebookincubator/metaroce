@@ -696,7 +696,7 @@ TEST_F(QpFlowActivationTest, GrowingWindowSendsAcrossEveryPortPair) {
         std::unique_ptr<Modifier>{});
   });
   sender.setLimitNumSockets(LimitedTestSender::kMaxSocketsNoLimit);
-  Qp target(30, retxTimer, arbiter, mrs, &cq, &otherIbvQpStorage);
+  Qp target(30, retxTimer, arbiter, executor, mrs, &cq, &otherIbvQpStorage);
   target.setMtu(mtu);
   target.setRemoteQpNum(0);
   target.setCongestionController(std::make_unique<Baseline>(128, 0));

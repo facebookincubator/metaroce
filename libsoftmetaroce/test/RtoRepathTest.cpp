@@ -201,7 +201,7 @@ class RtoRepathTest : public QpTestBase, public WithParamInterface<bool> {
       uint32_t qpNum = 30,
       uint32_t numFlows = 1) {
     auto result = std::make_unique<Qp>(
-        qpNum, retxTimer, arbiter, mrs, &cq, &otherIbvQpStorage);
+        qpNum, retxTimer, arbiter, executor, mrs, &cq, &otherIbvQpStorage);
     result->setMtu(mtu);
     result->setRemoteQpNum(0);
     result->configureWatchdogInterval(std::chrono::hours(1));

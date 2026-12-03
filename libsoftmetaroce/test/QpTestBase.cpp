@@ -18,6 +18,7 @@
 #include <folly/coro/Sleep.h>
 #include <folly/coro/Task.h>
 #include <folly/coro/WithCancellation.h>
+#include <folly/executors/GlobalExecutor.h>
 
 #include <libsoftmetaroce/test/OneSge.h>
 #include <libsoftmetaroce/test/QpTestBase.h>

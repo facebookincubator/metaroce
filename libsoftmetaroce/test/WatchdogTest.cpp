@@ -14,9 +14,11 @@
  * limitations under the License.
  */
 
+#include <folly/Executor.h>
 #include <folly/ScopeGuard.h>
 #include <folly/coro/BlockingWait.h>
 #include <folly/coro/Timeout.h>
+#include <folly/executors/ManualExecutor.h>
 #include <gflags/gflags.h>
 #include <gtest/gtest.h>
 #include <libsoftmetaroce/ClockSource.h>
@@ -36,6 +38,7 @@
 #include <array>
 #include <chrono>
 #include <set>
+#include <type_traits>
 
 // NOLINTNEXTLINE(facebook-hte-PreventUseOfDeclareGflag)
 DECLARE_bool(libsoftmetaroce_slow_receiver);
@@ -75,7 +78,8 @@ class WatchdogTest : public Test {
   void buildQp() {
     // Torn down first: two QPs sharing this number must not overlap.
     qp_.reset();
-    qp_ = std::make_unique<Qp>(10, retxTimer_, arbiter_, mrs_, &cq_, &ibvQp_);
+    qp_ = std::make_unique<Qp>(
+        10, retxTimer_, arbiter_, executor_, mrs_, &cq_, &ibvQp_);
     qp_->addPortPair(localAddr_, remoteAddr_);
     qp_->setRemoteQpNum(100);
     qp_->setMtu(1000);
@@ -142,6 +146,7 @@ class WatchdogTest : public Test {
 
   HighResTimer retxTimer_;
   QpArbiter arbiter_;
+  const folly::Executor::KeepAlive<> executor_;
   MemoryRegions mrs_;
   folly::IPAddress localAddr_{"fc00::1"};
   folly::IPAddress remoteAddr_{"fc00::101"};
@@ -500,6 +505,49 @@ TEST_F(WatchdogTest, WorkFailsAtTheConfiguredIntervalRatherThanTheFlag) {
   EXPECT_EQ(cqe.status, kWcRetryExcErr)
       << "a configured interval must drive the same expiry the flag does, or a "
          "client's interval is recorded and never applied";
+}
+
+// The two checks name the same arguments except the executor binding, so the
+// second one tests only how a Qp treats a temporary binding.
+static_assert(
+    std::is_constructible_v<
+        Qp,
+        uint32_t,
+        HighResTimer&,
+        QpArbiter&,
+        const folly::Executor::KeepAlive<>&,
+        MemoryRegions&,
+        CompletionQueue*,
+        struct ibv_qp*>,
+    "a Qp must accept an executor binding that its caller keeps alive");
+static_assert(
+    !std::is_constructible_v<
+        Qp,
+        uint32_t,
+        HighResTimer&,
+        QpArbiter&,
+        folly::Executor::KeepAlive<>,
+        MemoryRegions&,
+        CompletionQueue*,
+        struct ibv_qp*>,
+    "a Qp keeps a reference to its executor binding, so it must refuse a "
+    "temporary binding, which is destroyed when the expression that builds "
+    "the Qp ends");
+
+TEST_F(WatchdogTest, WatchdogExpiryRunsOnTheExecutorTheQpWasGiven) {
+  folly::ManualExecutor executor;
+  const folly::Executor::KeepAlive<> executorBinding{
+      folly::getKeepAliveToken(executor)};
+  struct ibv_qp ibvQp{};
+  Qp qp{11, retxTimer_, arbiter_, executorBinding, mrs_, &cq_, &ibvQp};
+
+  qp.processWatchdogExpiryAsync();
+  EXPECT_FALSE(qp.allTagsInState(IBV_QPS_ERR))
+      << "the caller controls when the QP handles watchdog expiry";
+
+  executor.drain();
+  EXPECT_TRUE(qp.allTagsInState(IBV_QPS_ERR))
+      << "the supplied executor must run watchdog expiry handling";
 }
 
 } // namespace libsoftmetaroce

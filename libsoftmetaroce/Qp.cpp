@@ -240,6 +240,7 @@ Qp::Qp(
     uint32_t qpNum,
     Timer& timer,
     QpArbiterIface& arbiter,
+    const folly::Executor::KeepAlive<>& executor,
     MemoryRegions& memoryRegions,
     CompletionQueue* sendCq,
     CompletionQueue* recvCq,
@@ -255,6 +256,7 @@ Qp::Qp(
       memoryRegions_(memoryRegions),
       sender_{nullptr},
       rcnRateHint_{rcnRateHint},
+      executor_{executor},
       localQpNum_{qpNum},
       remoteQpNum_{0},
       gsoEnabled_{FLAGS_libsoftmetaroce_send == "gso"},
@@ -1604,11 +1606,11 @@ void Qp::processWatchdogExpiryAsync() {
     return;
   }
 
-  // Schedule the watchdog expiry processing on a CPU executor to avoid
+  // Schedule the watchdog expiry processing on the QP's executor to avoid
   // blocking the timer thread. The coroutine respects cancellation.
   addToScopeIfOpen(
       folly::coro::co_withExecutor(
-          folly::getGlobalCPUExecutor(),
+          executorForWork(),
           folly::coro::co_withCancellation(
               cancellationSource_.getToken(),
               // Safe: destructor calls asyncScope_.joinAsync() after requesting

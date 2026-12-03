@@ -16,6 +16,7 @@
 
 #include <utility>
 
+#include <folly/Executor.h>
 #include <folly/Synchronized.h>
 #include <folly/container/F14Map.h>
 #include <folly/io/async/EventBase.h>
@@ -143,7 +144,13 @@ class PingReceiverTest : public ::testing::Test {
 
     // Create a qp
     auto qp = std::make_unique<Qp>(
-        456 /*qpNum*/, *retxTimer, *arbiter, mrs, cq.get(), &ibvQpStorage);
+        456 /*qpNum*/,
+        *retxTimer,
+        *arbiter,
+        executor,
+        mrs,
+        cq.get(),
+        &ibvQpStorage);
     qp->setMtu(4096);
     qp->addPortPair(folly::IPAddress("fc00::1"), folly::IPAddress("fc00::101"));
     // Create a path with ID 0 for the QP
@@ -213,6 +220,7 @@ class PingReceiverTest : public ::testing::Test {
 
   std::shared_ptr<HighResTimer> retxTimer;
   std::shared_ptr<QpArbiter> arbiter;
+  const folly::Executor::KeepAlive<> executor;
   std::shared_ptr<CompletionQueue> cq;
   MemoryRegions mrs;
   struct ibv_qp ibvQpStorage{};

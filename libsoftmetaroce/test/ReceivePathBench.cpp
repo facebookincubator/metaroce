@@ -18,6 +18,7 @@
 // payload is copied into the region its write targets.
 
 #include <folly/Benchmark.h>
+#include <folly/Executor.h>
 #include <folly/IPAddress.h>
 #include <folly/init/Init.h>
 #include <folly/io/async/AsyncUDPSocket.h>
@@ -63,6 +64,7 @@ mockUDPSocketMaker(folly::EventBase* evb) {
 struct ReceiveBenchFixture {
   HighResTimer retxTimer;
   QpArbiter arbiter;
+  const folly::Executor::KeepAlive<> executor;
   MemoryRegions mrs;
   CompletionQueue cq;
   struct ibv_qp ibvQp{};
@@ -75,8 +77,8 @@ struct ReceiveBenchFixture {
 
   explicit ReceiveBenchFixture(uint16_t packetCount)
       : region(static_cast<size_t>(packetCount) * kMtu), payload(kMtu, 'x') {
-    qp =
-        std::make_unique<Qp>(kLocalQpNum, retxTimer, arbiter, mrs, &cq, &ibvQp);
+    qp = std::make_unique<Qp>(
+        kLocalQpNum, retxTimer, arbiter, executor, mrs, &cq, &ibvQp);
     qp->setIbvQpState(IBV_QPS_INIT);
     qp->setMtu(kMtu);
     qp->addPortPair(folly::IPAddress("fc00::1"), folly::IPAddress("fc00::101"));

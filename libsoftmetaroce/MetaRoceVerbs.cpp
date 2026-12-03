@@ -2293,6 +2293,7 @@ struct ibv_qp* FOLLY_NULLABLE MetaRoceVerbs::ibv_create_qp(
           thisQpn,
           timer_,
           *arbiter_,
+          executor_,
           memoryRegions_,
           sendCq,
           recvCq,

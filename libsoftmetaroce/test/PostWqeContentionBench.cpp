@@ -26,6 +26,7 @@
 // they move as posting threads are added.
 
 #include <folly/Benchmark.h>
+#include <folly/Executor.h>
 #include <folly/init/Init.h>
 #include <folly/io/async/AsyncUDPSocket.h>
 #include <folly/portability/GMock.h>
@@ -92,6 +93,7 @@ mockUDPSocketMaker(folly::EventBase* evb) {
 struct PostBenchFixture {
   HighResTimer retxTimer;
   QpArbiter arbiter;
+  const folly::Executor::KeepAlive<> executor;
   MemoryRegions mrs;
   CompletionQueue cq;
   struct ibv_qp ibvQp{};
@@ -101,7 +103,8 @@ struct PostBenchFixture {
   TxFlow* flow{nullptr};
 
   PostBenchFixture() : payload(kMtu, 'x') {
-    qp = std::make_unique<Qp>(10, retxTimer, arbiter, mrs, &cq, &ibvQp);
+    qp = std::make_unique<Qp>(
+        10, retxTimer, arbiter, executor, mrs, &cq, &ibvQp);
     qp->addPortPair(folly::IPAddress("fc00::1"), folly::IPAddress("fc00::101"));
     qp->setRemoteQpNum(100);
     qp->setMtu(kMtu);

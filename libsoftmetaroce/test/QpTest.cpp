@@ -4677,7 +4677,8 @@ TEST_F(QpTest, DestroyingQpFlushesOutstandingWqeInError) {
   constexpr uint64_t kWrId = 0xF1A5;
   struct ibv_qp localIbvQp{};
   {
-    Qp localQp{kSecondQpNum, retxTimer, arbiter, mrs, &cq, &localIbvQp};
+    Qp localQp{
+        kSecondQpNum, retxTimer, arbiter, executor, mrs, &cq, &localIbvQp};
     auto payload = std::make_unique<char[]>(mtu);
     postWqeHelper(
         &localQp,
@@ -8261,7 +8262,7 @@ TEST_F(QpTest, ResolicitedFsnReacked) {
   postInSequenceReceiveWqe(qp, rcvPayload.get(), mtu);
 
   // A separate QP generates a well-formed SEND (FSN 0, one full MTU payload).
-  Qp sendingQp{kSecondQpNum, retxTimer, arbiter, mrs, &cq, ibvQp};
+  Qp sendingQp{kSecondQpNum, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
   sendingQp.setMtu(mtu);
   createAlwaysSendingMockCongestionController(sendingQp);
   sendingQp.addPortPair(
@@ -8330,7 +8331,7 @@ TEST_F(QpTest, BrnrFirstPacket) {
   // STEP 1: Setup QP with congestion controller and flow
   // --------------------------------------
 
-  Qp sendingQp{kSecondQpNum, retxTimer, arbiter, mrs, &cq, ibvQp};
+  Qp sendingQp{kSecondQpNum, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
   sendingQp.setMtu(mtu);
   createAlwaysSendingMockCongestionController(sendingQp);
   sendingQp.addPortPair(
@@ -8462,7 +8463,7 @@ TEST_F(QpTest, BrnrSingleInSequence) {
   qp.setupFlows(1, 0, &mockSender);
 
   // create a receiving qp/flow to simplify making the brnr nak
-  Qp receivingQp{kSecondQpNum, retxTimer, arbiter, mrs, &cq, ibvQp};
+  Qp receivingQp{kSecondQpNum, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
   receivingQp.addPortPair(
       *qp.getRemoteAddrs().begin(), *qp.getLocalAddrs().begin());
 
@@ -8570,7 +8571,7 @@ TEST_F(QpTest, BrnrDoubleInSequence) {
   qp.setupFlows(1, 0, &mockSender);
 
   // create a receiving qp/flow to simplify making the brnr nak
-  Qp receivingQp{kSecondQpNum, retxTimer, arbiter, mrs, &cq, ibvQp};
+  Qp receivingQp{kSecondQpNum, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
   receivingQp.setMtu(mtu);
   receivingQp.addPortPair(
       *qp.getRemoteAddrs().begin(), *qp.getLocalAddrs().begin());
@@ -8738,7 +8739,7 @@ TEST_F(QpTest, ABrnrAtTheHeadOfAFullWindowIsReleasedByTheNextWindowsUna) {
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
   qp.setupFlows(1, 0, &mockSender);
 
-  Qp receivingQp{kSecondQpNum, retxTimer, arbiter, mrs, &cq, ibvQp};
+  Qp receivingQp{kSecondQpNum, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
   receivingQp.setMtu(mtu);
   receivingQp.addPortPair(
       *qp.getRemoteAddrs().begin(), *qp.getLocalAddrs().begin());
@@ -8826,7 +8827,7 @@ TEST_F(QpTest, ABrnrAtTheHeadOfAFullWindowIsReleasedByTheNextWindowsUna) {
 }
 
 TEST_F(QpTest, SetupTellsTheControllerHowManyPortPairsTheFlowsSpan) {
-  Qp multiportQp{31, retxTimer, arbiter, mrs, &cq, ibvQp};
+  Qp multiportQp{31, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
   multiportQp.setMtu(mtu);
   multiportQp.addPortPair(
       folly::IPAddress("fc00::101"), folly::IPAddress("fc00::1"));
@@ -8847,7 +8848,7 @@ TEST_F(QpTest, WithGsoSetupKeepsEachOpeningBurstOnOnePath) {
   gflags::FlagSaver flagSaver;
   FLAGS_libsoftmetaroce_send = "gso";
   // Constructed after the flag, since the QP reads the send mode then.
-  Qp gsoQp{31, retxTimer, arbiter, mrs, &cq, ibvQp};
+  Qp gsoQp{31, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
   gsoQp.setMtu(mtu);
   gsoQp.addPortPair(folly::IPAddress("fc00::101"), folly::IPAddress("fc00::1"));
   gsoQp.addPortPair(folly::IPAddress("fc00::102"), folly::IPAddress("fc00::2"));
@@ -8877,7 +8878,7 @@ TEST_F(QpTest, MultiportPacketGeneration) {
   const folly::IPAddress remoteAddr3("fc00::3");
 
   // Create a fresh QP for this test
-  Qp multiportQp{30, retxTimer, arbiter, mrs, &cq, ibvQp};
+  Qp multiportQp{30, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
   multiportQp.setMtu(mtu);
   multiportQp.addPortPair(localAddr1, remoteAddr1);
   multiportQp.addPortPair(localAddr2, remoteAddr2);
@@ -8935,7 +8936,7 @@ TEST_F(QpTest, GsoHoldsFlowUntilWindowDrainsThenAdvances) {
   const folly::IPAddress remoteAddr2("fc00::2");
 
   // gsoEnabled_ is latched in the ctor, so construct the QP under the flag.
-  Qp gsoQp{31, retxTimer, arbiter, mrs, &cq, ibvQp};
+  Qp gsoQp{31, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
   gsoQp.setMtu(4096);
   gsoQp.addPortPair(localAddr1, remoteAddr1);
   gsoQp.addPortPair(localAddr2, remoteAddr2);
@@ -9004,7 +9005,7 @@ TEST_F(QpTest, GsoHoldCountRestartsWhenTheControllerSwitchesFlows) {
   const folly::IPAddress remoteAddr2("fc00::2");
 
   // gsoEnabled_ is latched in the ctor, so construct the QP under the flag.
-  Qp gsoQp{33, retxTimer, arbiter, mrs, &cq, ibvQp};
+  Qp gsoQp{33, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
   gsoQp.setMtu(4096);
   gsoQp.addPortPair(localAddr1, remoteAddr1);
   gsoQp.addPortPair(localAddr2, remoteAddr2);
@@ -9088,7 +9089,7 @@ TEST_F(QpTest, GsoHoldReleasesAnAlwaysReadyFlowSoOthersStillSend) {
   const folly::IPAddress remoteAddr2("fc00::2");
 
   // gsoEnabled_ is latched in the ctor, so construct the QP under the flag.
-  Qp gsoQp{32, retxTimer, arbiter, mrs, &cq, ibvQp};
+  Qp gsoQp{32, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
   gsoQp.setMtu(4096);
   gsoQp.addPortPair(localAddr1, remoteAddr1);
   gsoQp.addPortPair(localAddr2, remoteAddr2);
@@ -9918,7 +9919,7 @@ TEST_F(QpTest, BrnrCancelTriggerEndToEnd) {
   EXPECT_EQ(rxState.rcvNxt, 0);
 
   // -- STEP 1: Set up a separate sending QP and send a data packet ----------
-  Qp sendingQp{kSecondQpNum, retxTimer, arbiter, mrs, &cq, ibvQp};
+  Qp sendingQp{kSecondQpNum, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
   sendingQp.setMtu(mtu);
   createAlwaysSendingMockCongestionController(sendingQp);
   sendingQp.addPortPair(
@@ -11174,7 +11175,7 @@ TEST_F(QpTest, ExplicitPortPairsAllowOneLocalToManyRemotes) {
   const auto remote0 = folly::IPAddress("fc00::101");
   const auto remote1 = folly::IPAddress("fc00::102");
 
-  Qp multiQp{30, retxTimer, arbiter, mrs, &cq, ibvQp};
+  Qp multiQp{30, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
   multiQp.setMtu(mtu);
   const auto entry = makeUdpEntry();
   multiQp.addPortPair(0, local, entry, 0, remote0);
@@ -11204,7 +11205,7 @@ TEST_F(QpTest, ExplicitPortPairsAllowManyLocalsToOneRemote) {
   const auto local1 = folly::IPAddress("fc00::2");
   const auto remote = folly::IPAddress("fc00::101");
 
-  Qp multiQp{30, retxTimer, arbiter, mrs, &cq, ibvQp};
+  Qp multiQp{30, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
   multiQp.setMtu(mtu);
   const auto entry = makeUdpEntry();
   multiQp.addPortPair(0, local0, entry, 0, remote);
@@ -11234,7 +11235,7 @@ TEST_F(QpTest, FailedPortPairAddRollsBackTheNewLocalPort) {
   const auto remote0 = folly::IPAddress("fc00::101");
   const auto remote1 = folly::IPAddress("fc00::102");
 
-  Qp qp{30, retxTimer, arbiter, mrs, &cq, ibvQp};
+  Qp qp{30, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
   qp.setMtu(mtu);
   const auto entry = makeUdpEntry();
   qp.addPortPair(0, local0, entry, 0, remote0);
@@ -11270,7 +11271,7 @@ TEST_F(QpTest, DuplicateRemoteAddressCanRepresentDistinctRemotePorts) {
   const auto local1 = folly::IPAddress("fc00::2");
   const auto remote = folly::IPAddress("fc00::101");
 
-  Qp multiQp{30, retxTimer, arbiter, mrs, &cq, ibvQp};
+  Qp multiQp{30, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
   multiQp.setMtu(mtu);
   const auto entry = makeUdpEntry();
   multiQp.addPortPair(0, local0, entry, 0, remote);
@@ -11298,7 +11299,7 @@ TEST_F(QpTest, VerbsCompatibilityPortPairsAreIdempotentForRepeatedAv) {
   const auto remote0 = folly::IPAddress("fc00::101");
   const auto remote1 = folly::IPAddress("fc00::102");
 
-  Qp multiQp{2, retxTimer, arbiter, mrs, &cq, ibvQp};
+  Qp multiQp{2, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
   multiQp.setMtu(mtu);
   multiQp.setRemoteQpNum(2);
   const auto entry = makeUdpEntry();
@@ -11329,7 +11330,7 @@ TEST_F(QpTest, FailoverOnlyChoosesConfiguredPortPairs) {
   const auto remote0 = folly::IPAddress("fc00::101");
   const auto remote1 = folly::IPAddress("fc00::102");
 
-  Qp multiQp{30, retxTimer, arbiter, mrs, &cq, ibvQp};
+  Qp multiQp{30, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
   multiQp.setMtu(mtu);
   const auto entry = makeUdpEntry();
   multiQp.addPortPair(0, local0, entry, 0, remote0);
@@ -11371,7 +11372,7 @@ TEST_F(QpTest, FailoverSocketAcquisitionFailurePreservesRoute) {
     FLAGS_libsoftmetaroce_single_owner_tx = singleOwner;
     LimitedTestSender sender(arbiter, mockUDPSocketMaker);
     sender.setLimitNumSockets(1);
-    Qp multiQp{8, retxTimer, arbiter, mrs, &cq, ibvQp};
+    Qp multiQp{8, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
     multiQp.setMtu(mtu);
     createAlwaysSendingMockCongestionController(multiQp);
     const auto entry = makeUdpEntry();
@@ -11418,7 +11419,7 @@ TEST_F(QpTest, FailoverScanIsOffsetByQpRotation) {
   const auto remote2 = folly::IPAddress("fc00::103");
   const auto remote3 = folly::IPAddress("fc00::104");
 
-  Qp multiQp{2, retxTimer, arbiter, mrs, &cq, ibvQp};
+  Qp multiQp{2, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
   multiQp.setMtu(mtu);
   const auto entry = makeUdpEntry();
   multiQp.addPortPair(0, local, entry, 0, remote0);
@@ -11469,8 +11470,8 @@ TEST_F(QpTest, PathRotationStartsDifferentQpsOnDifferentPairs) {
     q.setupFlows(1, 0, &sender);
   };
 
-  Qp qpA{3, retxTimer, arbiter, mrs, &cq, ibvQp}; // rotation 1
-  Qp qpB{5, retxTimer, arbiter, mrs, &cq, ibvQp}; // rotation 2
+  Qp qpA{3, retxTimer, arbiter, executor, mrs, &cq, ibvQp}; // rotation 1
+  Qp qpB{5, retxTimer, arbiter, executor, mrs, &cq, ibvQp}; // rotation 2
   configure(qpA);
   configure(qpB);
 
@@ -11506,7 +11507,7 @@ TEST_F(QpTest, PathRotationCoversAllConfiguredPairs) {
   };
   const auto entry = makeUdpEntry();
 
-  Qp multiQp{30, retxTimer, arbiter, mrs, &cq, ibvQp};
+  Qp multiQp{30, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
   multiQp.setMtu(mtu);
   for (uint16_t i = 0; i < locals.size(); i++) {
     multiQp.addPortPair(i, locals[i], entry, i, remotes[i]);
@@ -11541,7 +11542,7 @@ TEST_F(QpTest, ZeroActivePortSetDoesNotTriggerFailover) {
   const auto remote0 = folly::IPAddress("fc00::101");
   const auto remote1 = folly::IPAddress("fc00::102");
 
-  Qp multiQp{30, retxTimer, arbiter, mrs, &cq, ibvQp};
+  Qp multiQp{30, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
   multiQp.setMtu(mtu);
   const auto entry = makeUdpEntry();
   multiQp.addPortPair(0, local0, entry, 0, remote0);
@@ -11589,7 +11590,7 @@ TEST_F(QpTest, FailoverRestoresOriginalPairWhenRemoteRecovers) {
   const auto remote0 = folly::IPAddress("fc00::101");
   const auto remote1 = folly::IPAddress("fc00::102");
 
-  Qp multiQp{30, retxTimer, arbiter, mrs, &cq, ibvQp};
+  Qp multiQp{30, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
   multiQp.setMtu(mtu);
   const auto entry = makeUdpEntry();
   multiQp.addPortPair(0, local0, entry, 0, remote0);
@@ -11640,7 +11641,7 @@ TEST_F(QpTest, FailoverPrefersSameLocalPortWhenAvailable) {
   const auto remote1 = folly::IPAddress("fc00::102");
   const auto remote2 = folly::IPAddress("fc00::103");
 
-  Qp multiQp{30, retxTimer, arbiter, mrs, &cq, ibvQp};
+  Qp multiQp{30, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
   multiQp.setMtu(mtu);
   const auto entry = makeUdpEntry();
   multiQp.addPortPair(0, local0, entry, 0, remote0);
@@ -11684,7 +11685,7 @@ TEST_F(QpTest, MultiplaneSharedRemoteAddressSpreadsAndFailsOver) {
   const auto remote = folly::IPAddress("fc00::101");
   const auto entry = makeUdpEntry();
 
-  Qp multiQp{30, retxTimer, arbiter, mrs, &cq, ibvQp};
+  Qp multiQp{30, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
   multiQp.setMtu(mtu);
   for (uint16_t i = 0; i < locals.size(); i++) {
     multiQp.addPortPair(i, locals[i], entry, i, remote);
@@ -12062,7 +12063,7 @@ TEST_F(QpTest, ClosingAdmissionDoesNotRaceSubmission) {
   std::atomic<int> ran{0};
   {
     struct ibv_qp racedIbvQp{};
-    Qp raced{kSecondQpNum, retxTimer, arbiter, mrs, &cq, &racedIbvQp};
+    Qp raced{kSecondQpNum, retxTimer, arbiter, executor, mrs, &cq, &racedIbvQp};
     raced.addToScopeIfOpen(
         folly::coro::co_withExecutor(
             folly::getGlobalCPUExecutor(), countOneRun(&ran)));
@@ -12155,7 +12156,7 @@ TEST_F(QpTest, AReceiveMissRecordsTheRnrCancelRequestOnItsOwnTag) {
   qp.startProcessingWqes();
   auto receiversFlow = qp.getRxFlowById(0);
 
-  Qp sendingQp{kSecondQpNum, retxTimer, arbiter, mrs, &cq, ibvQp};
+  Qp sendingQp{kSecondQpNum, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
   sendingQp.setMtu(mtu);
   createAlwaysSendingMockCongestionController(sendingQp);
   sendingQp.addPortPair(

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include <folly/Executor.h>
 #include <folly/MPMCQueue.h>
 #include <folly/ScopeGuard.h>
 #include <folly/container/F14Set.h>
@@ -75,7 +76,14 @@ class SenderTest : public Test {
     // The arbiter takes each QP number once, so the old QP must go first.
     qp = nullptr;
     qp = std::make_unique<Qp>(
-        10, retxTimer, arbiter, mrs, &cq, &ibvQpStorage, &rcnRateHint_);
+        10,
+        retxTimer,
+        arbiter,
+        executor,
+        mrs,
+        &cq,
+        &ibvQpStorage,
+        &rcnRateHint_);
     qp->addPortPair(localAddr, remoteAddr);
     qp->setRemoteQpNum(100);
     qp->setMtu(1000);
@@ -156,6 +164,7 @@ class SenderTest : public Test {
 
   HighResTimer retxTimer;
   QpArbiter arbiter;
+  const folly::Executor::KeepAlive<> executor;
   MemoryRegions mrs;
   folly::IPAddress localAddr{"fc00::1"};
   folly::IPAddress remoteAddr{"fc00::101"};
@@ -2545,7 +2554,8 @@ TEST_F(SenderTest, SingleOwnerTxRingNotAllocatedWhenFlagOff) {
   // The ring is allocated at setupFlows from the flag, so bring a fresh QP
   // through it with the flag off.
   qp = nullptr;
-  qp = std::make_unique<Qp>(10, retxTimer, arbiter, mrs, &cq, &ibvQpStorage);
+  qp = std::make_unique<Qp>(
+      10, retxTimer, arbiter, executor, mrs, &cq, &ibvQpStorage);
   qp->addPortPair(localAddr, remoteAddr);
   auto sender = createTestSenderWithFlows(
       mockUDPSocketMaker, LimitedTestSender::kDisableSendLoop);
@@ -2567,7 +2577,8 @@ TEST_F(SenderTest, InlineAckLockIsEngagedOnlyWhenTheReceiverAppliesAcks) {
   // The ring is allocated at setupFlows, so each mode needs its own QP.
   FLAGS_libsoftmetaroce_single_owner_tx = true;
   qp = nullptr;
-  qp = std::make_unique<Qp>(10, retxTimer, arbiter, mrs, &cq, &ibvQpStorage);
+  qp = std::make_unique<Qp>(
+      10, retxTimer, arbiter, executor, mrs, &cq, &ibvQpStorage);
   qp->addPortPair(localAddr, remoteAddr);
   auto sender = createTestSenderWithFlows(
       mockUDPSocketMaker, LimitedTestSender::kDisableSendLoop);
@@ -2577,7 +2588,8 @@ TEST_F(SenderTest, InlineAckLockIsEngagedOnlyWhenTheReceiverAppliesAcks) {
 
   FLAGS_libsoftmetaroce_single_owner_tx = false;
   qp = nullptr;
-  qp = std::make_unique<Qp>(10, retxTimer, arbiter, mrs, &cq, &ibvQpStorage);
+  qp = std::make_unique<Qp>(
+      10, retxTimer, arbiter, executor, mrs, &cq, &ibvQpStorage);
   EXPECT_TRUE(qp->lockForInlineAckApply().owns_lock())
       << "without the ring a receiver applies ACKs itself, so the visit must "
          "take the lock that keeps the two apart";
@@ -2591,7 +2603,8 @@ TEST_F(SenderTest, SingleOwnerTxEnqueuedAckIsAppliedBySenderDrain) {
   // the QP to wire the send-loop-disabled sender below (the test thread must be
   // the ring's sole consumer). Reset first so the old QP leaves the arbiter.
   qp = nullptr;
-  qp = std::make_unique<Qp>(10, retxTimer, arbiter, mrs, &cq, &ibvQpStorage);
+  qp = std::make_unique<Qp>(
+      10, retxTimer, arbiter, executor, mrs, &cq, &ibvQpStorage);
   qp->addPortPair(localAddr, remoteAddr);
   qp->setRemoteQpNum(100);
   qp->setMtu(1000);

@@ -15,6 +15,7 @@
  */
 
 #include <fmt/format.h>
+#include <folly/Executor.h>
 #include <folly/io/Cursor.h>
 #include <folly/synchronization/Baton.h>
 #include <glog/logging.h>
@@ -214,6 +215,7 @@ void runManyQps(
   // until the sender joins them.
   std::vector<std::unique_ptr<char[]>> payloads;
   ConcurrentQpArbiter arbiter;
+  const folly::Executor::KeepAlive<> executor;
   Sender sender(
       arbiter,
       socketMaker,
@@ -225,7 +227,7 @@ void runManyQps(
   for (int i = 0; i < kNumQps; ++i) {
     uint32_t qpNum = 100 + i;
     auto qp = std::make_unique<Qp>(
-        qpNum, retxTimer, arbiter, mrs, &cq, &ibvQpStorage);
+        qpNum, retxTimer, arbiter, executor, mrs, &cq, &ibvQpStorage);
     qp->addPortPair(localAddr, remoteAddr);
     qp->setRemoteQpNum(qpNum);
     qp->setMtu(4096);
@@ -368,6 +370,7 @@ TEST(ConcurrentSendTest, RtoRecoversFramesDiscardedByGsoFault) {
   // with payload destroyed last since the sender reads it until it joins.
   std::unique_ptr<char[]> payload;
   ConcurrentQpArbiter arbiter;
+  const folly::Executor::KeepAlive<> executor;
   Sender sender(
       arbiter,
       socketMaker,
@@ -375,8 +378,8 @@ TEST(ConcurrentSendTest, RtoRecoversFramesDiscardedByGsoFault) {
       /*numSendingThreads=*/1u,
       /*sendBatch=*/static_cast<uint32_t>(kFrames));
 
-  auto qp =
-      std::make_unique<Qp>(100, retxTimer, arbiter, mrs, &cq, &ibvQpStorage);
+  auto qp = std::make_unique<Qp>(
+      100, retxTimer, arbiter, executor, mrs, &cq, &ibvQpStorage);
   qp->addPortPair(localAddr, remoteAddr);
   qp->setRemoteQpNum(100);
   qp->setMtu(4096);
@@ -458,6 +461,7 @@ TEST(ConcurrentSendTest, SendBatchWithSingleConsumerDrainsAllQps) {
 
   std::vector<std::unique_ptr<char[]>> payloads;
   QpArbiter arbiter;
+  const folly::Executor::KeepAlive<> executor;
   Sender sender(
       arbiter,
       socketMaker,
@@ -469,7 +473,7 @@ TEST(ConcurrentSendTest, SendBatchWithSingleConsumerDrainsAllQps) {
   for (int i = 0; i < kNumQps; ++i) {
     uint32_t qpNum = 100 + i;
     auto qp = std::make_unique<Qp>(
-        qpNum, retxTimer, arbiter, mrs, &cq, &ibvQpStorage);
+        qpNum, retxTimer, arbiter, executor, mrs, &cq, &ibvQpStorage);
     qp->addPortPair(localAddr, remoteAddr);
     qp->setRemoteQpNum(qpNum);
     qp->setMtu(1000);
@@ -524,6 +528,7 @@ TEST(ConcurrentSendTest, SendmmsgCarriesEachSocketsPacketsInOneCall) {
   // with payload destroyed last since the sender reads it until it joins.
   std::unique_ptr<char[]> payload;
   ConcurrentQpArbiter arbiter;
+  const folly::Executor::KeepAlive<> executor;
   // One send loop and a batch that holds the whole WQE, so the WQE goes out
   // as a single batch.
   Sender sender(
@@ -533,8 +538,8 @@ TEST(ConcurrentSendTest, SendmmsgCarriesEachSocketsPacketsInOneCall) {
       /*numSendingThreads=*/1u,
       /*sendBatch=*/kFrames);
 
-  auto qp =
-      std::make_unique<Qp>(100, retxTimer, arbiter, mrs, &cq, &ibvQpStorage);
+  auto qp = std::make_unique<Qp>(
+      100, retxTimer, arbiter, executor, mrs, &cq, &ibvQpStorage);
   qp->addPortPair(folly::IPAddress{"fc00::1"}, folly::IPAddress{"fc00::101"});
   qp->setRemoteQpNum(100);
   qp->setMtu(1000);
@@ -673,6 +678,7 @@ TEST(ConcurrentSendTest, EachFlowReachesItsSocketInFsnOrderAcrossSendThreads) {
 
   std::vector<std::unique_ptr<char[]>> payloads;
   ConcurrentQpArbiter arbiter;
+  const folly::Executor::KeepAlive<> executor;
   // Two send threads, so one can take a turn while the other is held. The
   // batch cap exceeds the first message, so its build runs dry.
   Sender sender(
@@ -682,8 +688,8 @@ TEST(ConcurrentSendTest, EachFlowReachesItsSocketInFsnOrderAcrossSendThreads) {
       /*numSendingThreads=*/2u,
       /*sendBatch=*/kFrames);
 
-  auto qp =
-      std::make_unique<Qp>(100, retxTimer, arbiter, mrs, &cq, &ibvQpStorage);
+  auto qp = std::make_unique<Qp>(
+      100, retxTimer, arbiter, executor, mrs, &cq, &ibvQpStorage);
   qp->addPortPair(folly::IPAddress{"fc00::1"}, folly::IPAddress{"fc00::101"});
   qp->setRemoteQpNum(100);
   qp->setMtu(1000);
@@ -888,6 +894,7 @@ void runGsoFastStartTrace(uint16_t packetsPerVisit) {
 
   std::vector<std::unique_ptr<char[]>> payloads;
   ConcurrentQpArbiter arbiter;
+  const folly::Executor::KeepAlive<> executor;
   Sender sender(
       arbiter,
       socketMaker,
@@ -895,8 +902,8 @@ void runGsoFastStartTrace(uint16_t packetsPerVisit) {
       kNumSendingThreads,
       /*sendBatch=*/64);
 
-  auto qp =
-      std::make_unique<Qp>(100, retxTimer, arbiter, mrs, &cq, &ibvQpStorage);
+  auto qp = std::make_unique<Qp>(
+      100, retxTimer, arbiter, executor, mrs, &cq, &ibvQpStorage);
   // A distinct remote address per path, so the trace identifies the path that
   // carried each write.
   for (int i = 0; i < kNumFlows; ++i) {

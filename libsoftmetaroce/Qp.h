@@ -21,6 +21,7 @@
 #include <set>
 #include <variant>
 
+#include <folly/Executor.h>
 #include <folly/IPAddress.h>
 #include <folly/ProducerConsumerQueue.h>
 #include <folly/Synchronized.h>
@@ -28,6 +29,7 @@
 #include <folly/coro/BlockingWait.h>
 #include <folly/coro/Task.h>
 #include <folly/coro/UnboundedQueue.h>
+#include <folly/executors/GlobalExecutor.h>
 #include <folly/io/async/AsyncUDPSocket.h>
 #include <gflags/gflags.h>
 #include <libsoftmetaroce/CompletionQueue.h>
@@ -150,6 +152,7 @@ class Qp {
       uint32_t qpNum,
       Timer& timer,
       QpArbiterIface& arbiter,
+      const folly::Executor::KeepAlive<>& executor,
       MemoryRegions& memoryRegions,
       CompletionQueue* sendCq,
       CompletionQueue* recvCq,
@@ -167,6 +170,7 @@ class Qp {
       uint32_t qpNum,
       Timer& timer,
       QpArbiterIface& arbiter,
+      const folly::Executor::KeepAlive<>& executor,
       MemoryRegions& memoryRegions,
       CompletionQueue* cq,
       struct ibv_qp* ibvQp,
@@ -179,6 +183,7 @@ class Qp {
       : Qp(qpNum,
            timer,
            arbiter,
+           executor,
            memoryRegions,
            cq,
            nullptr,
@@ -189,6 +194,16 @@ class Qp {
            sendQueueDepth,
            receiveQueueDepth,
            sharedReceiveQueue) {}
+
+  // The queue pair keeps a reference to its executor binding. This overload
+  // refuses a temporary binding, which is destroyed at the end of the
+  // expression that constructs the queue pair.
+  template <typename... Rest>
+  Qp(uint32_t,
+     Timer&,
+     QpArbiterIface&,
+     folly::Executor::KeepAlive<>&&,
+     Rest&&...) = delete;
 
   ~Qp();
 
@@ -376,7 +391,7 @@ class Qp {
 
   void startProcessingWqes() {
     addToScopeIfOpen(co_withExecutor(
-        folly::getGlobalCPUExecutor(),
+        executorForWork(),
         folly::coro::co_withCancellation(
             cancellationSource_.getToken(), processWqes())));
   }
@@ -748,7 +763,7 @@ class Qp {
     signalReadyFallbacks_.fetch_add(1, std::memory_order_relaxed);
     addToScopeIfOpen(
         folly::coro::co_withExecutor(
-            folly::getGlobalCPUExecutor(),
+            executorForWork(),
             folly::coro::co_withCancellation(
                 cancellationSource_.getToken(), co_signalReady())));
   }
@@ -841,6 +856,11 @@ class Qp {
   }
 
  private:
+  // Avoid retaining a global-executor keep-alive while idle.
+  [[nodiscard]] folly::Executor::KeepAlive<> executorForWork() const {
+    return executor_ ? executor_.copy() : folly::getGlobalCPUExecutor();
+  }
+
   // Port topology.
   // Assigns each flowId a configured pair by rotating through portPairs_. When
   // there are more pairs than flows, the surplus pairs get no flow at setup
@@ -898,6 +918,7 @@ class Qp {
   // Aliases uniqueSender_ (this QP's Sender) or an externally supplied one.
   Sender* sender_;
   RcnRateHint* rcnRateHint_{nullptr};
+  const folly::Executor::KeepAlive<>& executor_;
 
   // Configuration. remoteQpNum_/mtu_ are set later (create-then-modify), so
   // unlike localQpNum_ they cannot be const.

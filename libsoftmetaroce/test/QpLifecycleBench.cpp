@@ -20,6 +20,7 @@
 
 #include <fmt/format.h>
 #include <folly/Benchmark.h>
+#include <folly/Executor.h>
 #include <folly/coro/BlockingWait.h>
 #include <folly/init/Init.h>
 #include <folly/portability/GMock.h>
@@ -132,6 +133,7 @@ struct TeardownEnvironment {
   const uint16_t flowCount;
   HighResTimer timer;
   QpArbiter arbiter;
+  const folly::Executor::KeepAlive<> executor;
   MemoryRegions mrs;
   CompletionQueue cq;
   ibv_qp ibvQp{};
@@ -156,7 +158,8 @@ struct TeardownEnvironment {
       LimitedTestSender::kDisableSendLoop};
 
   std::unique_ptr<Qp> create(uint32_t qpNum) {
-    auto qp = std::make_unique<Qp>(qpNum, timer, arbiter, mrs, &cq, &ibvQp);
+    auto qp =
+        std::make_unique<Qp>(qpNum, timer, arbiter, executor, mrs, &cq, &ibvQp);
     qp->addPortPair(folly::IPAddress("fc00::1"), folly::IPAddress("fc00::101"));
     qp->setRemoteQpNum(100);
     qp->setMtu(kMtu);

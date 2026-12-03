@@ -19,6 +19,7 @@
 
 #include <folly/Benchmark.h>
 #include <folly/CancellationToken.h>
+#include <folly/Executor.h>
 #include <folly/coro/BlockingWait.h>
 #include <folly/coro/Collect.h>
 #include <folly/coro/Task.h>
@@ -108,6 +109,7 @@ void processPostedWqes(Qp* qp, int numWqes) {
 struct SendBenchFixture {
   HighResTimer retxTimer;
   QpArbiter arbiter;
+  const folly::Executor::KeepAlive<> executor;
   MemoryRegions mrs;
   CompletionQueue cq;
   struct ibv_qp ibvQp{};
@@ -118,7 +120,8 @@ struct SendBenchFixture {
 
   explicit SendBenchFixture(uint16_t packets)
       : payload(static_cast<size_t>(packets) * kMtu, 'x') {
-    qp = std::make_unique<Qp>(10, retxTimer, arbiter, mrs, &cq, &ibvQp);
+    qp = std::make_unique<Qp>(
+        10, retxTimer, arbiter, executor, mrs, &cq, &ibvQp);
     qp->addPortPair(folly::IPAddress("fc00::1"), folly::IPAddress("fc00::101"));
     qp->setRemoteQpNum(100);
     qp->setMtu(kMtu);
