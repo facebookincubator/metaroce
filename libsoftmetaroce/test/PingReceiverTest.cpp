@@ -24,6 +24,7 @@
 #include <libsoftmetaroce/CompletionQueue.h>
 #include <libsoftmetaroce/ControlSender.h>
 #include <libsoftmetaroce/Ecn.h>
+#include <libsoftmetaroce/HighResTimer.h>
 #include <libsoftmetaroce/IngressPacket.h>
 #include <libsoftmetaroce/PingController.h>
 #include <libsoftmetaroce/Qp.h>

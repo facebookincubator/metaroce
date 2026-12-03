@@ -140,7 +140,7 @@ TxFlow::TxFlow(
     Qp& qp,
     uint16_t flowId,
     uint16_t socketId,
-    HighResTimer* qpRetxTimer,
+    Timer* qpRetxTimer,
     uint16_t portPairIdx,
     SackRetransmissionConfig sackRetxConfig)
     : Flow(qp, flowId, socketId, portPairIdx),
@@ -150,7 +150,7 @@ TxFlow::TxFlow(
       maxRtoNs_{resolveMaxRtoNs(kDefaultMaxRtoNs)},
       rhoNs_{FLAGS_libsoftmetaroce_rto_rho_us * kNsPerUs} {
   retxTimerCallback_ =
-      std::make_unique<HighResTimer::Callback>([this]() { onRtoWake(); });
+      std::make_unique<Timer::Callback>([this]() { onRtoWake(); });
   txState_.estRttNs = FLAGS_libsoftmetaroce_initial_est_rtt_us * kNsPerUs;
   txState_.mdevRttNs = FLAGS_libsoftmetaroce_initial_mdev_rtt_us * kNsPerUs;
   // Slow-receiver mode supplies a prior, so an operator who set a mdev wins.

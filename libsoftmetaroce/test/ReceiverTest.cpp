@@ -44,6 +44,7 @@
 #include <libsoftmetaroce/Ecn.h>
 #include <libsoftmetaroce/EgressPacket.h>
 #include <libsoftmetaroce/Encapsulation.h>
+#include <libsoftmetaroce/HighResTimer.h>
 #include <libsoftmetaroce/IngressPacket.h>
 #include <libsoftmetaroce/PingController.h>
 #include <libsoftmetaroce/Qp.h>

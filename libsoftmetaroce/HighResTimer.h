@@ -18,6 +18,7 @@
 
 #include <folly/io/async/STTimerFDTimeoutManager.h>
 #include <libsoftmetaroce/ClockSource.h>
+#include <libsoftmetaroce/Timer.h>
 #include <atomic>
 #include <chrono>
 #include <memory>
@@ -25,52 +26,14 @@
 
 namespace libsoftmetaroce {
 
-class HighResTimer {
+class HighResTimer : public Timer {
  public:
-  class Callback : public folly::HHWheelTimerHighRes::Callback {
-   public:
-    explicit Callback(folly::Function<void()> callback)
-        : callback_(std::move(callback)) {}
-
-    Callback(Callback&& other) noexcept
-        : callback_(std::move(other.callback_)),
-          everScheduled_(other.everScheduled_.load(std::memory_order_relaxed)) {
-    }
-
-    Callback& operator=(Callback&& other) noexcept {
-      if (this != &other) {
-        callback_ = std::move(other.callback_);
-        everScheduled_.store(
-            other.everScheduled_.load(std::memory_order_relaxed),
-            std::memory_order_relaxed);
-      }
-      return *this;
-    }
-
-    void timeoutExpired() noexcept override {
-      callback_();
-    }
-
-    // The default callbackCanceled() calls timeoutExpired(), which would
-    // execute the callback during cancelAll() in the destructor. The
-    // callback may capture references to objects that are being destroyed,
-    // so we override to make cancellation a no-op.
-    void callbackCanceled() noexcept override {}
-
-    void operator()() noexcept {
-      callback_();
-    }
-
-   private:
-    // For everScheduled_, which the timer sets on schedule and reads on cancel.
-    friend class HighResTimer;
-
-    folly::Function<void()> callback_;
-    // allows skipping expensive cancel for never scheduled callbacks
-    std::atomic<bool> everScheduled_{false};
-  };
-
   explicit HighResTimer(std::string_view namePrefix = "lsmrTimer");
+
+  HighResTimer(const HighResTimer&) = delete;
+  HighResTimer& operator=(const HighResTimer&) = delete;
+  HighResTimer(HighResTimer&&) = delete;
+  HighResTimer& operator=(HighResTimer&&) = delete;
 
   // Cancel pending callbacks and join the timer thread, leaving this object
   // intact. Idempotent, so the destructor has no callback to cancel and no
@@ -89,11 +52,11 @@ class HighResTimer {
     }
   }
 
-  ~HighResTimer() {
+  ~HighResTimer() override {
     stop();
   }
 
-  void cancelCallback(Callback* callback) {
+  void cancelCallback(Callback* callback) override {
     CHECK(thread_)
         << "cannot cancel a timeout after the thread has been destroyed.";
     if (!callback->everScheduled_.load(std::memory_order_acquire)) {
@@ -105,7 +68,7 @@ class HighResTimer {
 
   void scheduleTimeout(
       const std::chrono::microseconds& newTimeoutUs,
-      Callback* callback) {
+      Callback* callback) override {
     VLOG(2) << "Scheduling timeout for " << newTimeoutUs.count() << "us";
     callback->everScheduled_.store(true, std::memory_order_release);
     evb_.runInEventBaseThread([this, callback, newTimeoutUs]() {
@@ -115,7 +78,7 @@ class HighResTimer {
 
   // Returns once the timer thread has passed this point. A timeout armed
   // before it still expires.
-  void fenceCallbacks() {
+  void fenceCallbacks() override {
     evb_.runInEventBaseThreadAndWait([] {});
   }
 

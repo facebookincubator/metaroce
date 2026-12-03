@@ -35,7 +35,6 @@
 #include <libsoftmetaroce/Cqe.h>
 #include <libsoftmetaroce/EgressPacket.h>
 #include <libsoftmetaroce/Flow.h>
-#include <libsoftmetaroce/HighResTimer.h>
 #include <libsoftmetaroce/MemoryRegions.h>
 #include <libsoftmetaroce/PacketId.h>
 #include <libsoftmetaroce/QpArbiter.h>
@@ -44,6 +43,7 @@
 #include <libsoftmetaroce/RnrState.h>
 #include <libsoftmetaroce/Tag.h>
 #include <libsoftmetaroce/TagSet.h>
+#include <libsoftmetaroce/Timer.h>
 #include <libsoftmetaroce/TxFlow.h>
 #include <libsoftmetaroce/WatchdogTimer.h>
 #include <libsoftmetaroce/Wqe.h>
@@ -148,7 +148,7 @@ class Qp {
 
   explicit Qp(
       uint32_t qpNum,
-      HighResTimer& timer,
+      Timer& timer,
       QpArbiterIface& arbiter,
       MemoryRegions& memoryRegions,
       CompletionQueue* sendCq,
@@ -165,7 +165,7 @@ class Qp {
 
   explicit Qp(
       uint32_t qpNum,
-      HighResTimer& timer,
+      Timer& timer,
       QpArbiterIface& arbiter,
       MemoryRegions& memoryRegions,
       CompletionQueue* cq,
@@ -573,15 +573,15 @@ class Qp {
     return tagSet_.waitForRWqesToBePosted(numWqes, timeoutMs);
   }
 
-  [[nodiscard]] HighResTimer::Callback* getHrnrTimerCallback() const {
+  [[nodiscard]] Timer::Callback* getHrnrTimerCallback() const {
     return hrnrTimerCallback_.get();
   }
 
-  [[nodiscard]] HighResTimer::Callback* getBrnrTimerCallback() const {
+  [[nodiscard]] Timer::Callback* getBrnrTimerCallback() const {
     return brnrTimerCallback_.get();
   }
 
-  [[nodiscard]] HighResTimer::Callback* getPacingTimerCallback() const {
+  [[nodiscard]] Timer::Callback* getPacingTimerCallback() const {
     return pacingTimerCallback_.get();
   }
 
@@ -887,7 +887,7 @@ class Qp {
   [[nodiscard]] bool logTeardownDiagnostics();
 
   // Injected dependencies (owned by MetaRoceVerbs unless noted).
-  HighResTimer& retxTimer_;
+  Timer& retxTimer_;
   QpArbiterIface& arbiter_;
   // Readiness handle from arbiter_.addQp(); owned by the arbiter, valid until
   // removeQp(). Signal readiness through this handle directly.
@@ -987,9 +987,9 @@ class Qp {
   bool scopeAdmissionClosed_{false};
   // Owns this QP's Sender when it creates its own; sender_ (above) aliases it.
   std::unique_ptr<Sender> uniqueSender_;
-  std::unique_ptr<HighResTimer::Callback> hrnrTimerCallback_;
-  std::unique_ptr<HighResTimer::Callback> brnrTimerCallback_;
-  std::unique_ptr<HighResTimer::Callback> pacingTimerCallback_;
+  std::unique_ptr<Timer::Callback> hrnrTimerCallback_;
+  std::unique_ptr<Timer::Callback> brnrTimerCallback_;
+  std::unique_ptr<Timer::Callback> pacingTimerCallback_;
   TagSet tagSet_;
   // Thread-safe watchdog timer for detecting stalls (no ACKs for too long).
   WatchdogTimer watchdog_;

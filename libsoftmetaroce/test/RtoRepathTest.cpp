@@ -19,6 +19,7 @@
 #include <gflags/gflags.h>
 #include <gtest/gtest.h>
 #include <libsoftmetaroce/ClockSource.h>
+#include <libsoftmetaroce/HighResTimer.h>
 #include <libsoftmetaroce/Qp.h>
 #include <libsoftmetaroce/TxFlow.h>
 #include <libsoftmetaroce/modifier/Modifier.h>

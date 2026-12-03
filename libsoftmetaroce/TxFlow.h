@@ -22,9 +22,9 @@
 #include <folly/synchronization/RelaxedAtomic.h>
 #include <libsoftmetaroce/Constants.h>
 #include <libsoftmetaroce/Flow.h>
-#include <libsoftmetaroce/HighResTimer.h>
 #include <libsoftmetaroce/PacketId.h>
 #include <libsoftmetaroce/Sender.h>
+#include <libsoftmetaroce/Timer.h>
 #include <libsoftmetaroce/Wqe.h>
 #include <libsoftmetaroce/codec/AckHeader.h>
 #include <libsoftmetaroce/codec/Packet.h>
@@ -125,7 +125,7 @@ class TxFlow : public Flow {
       Qp& qp,
       uint16_t flowId,
       uint16_t socketId,
-      HighResTimer* qpRetxTimer,
+      Timer* qpRetxTimer,
       uint16_t portPairIdx,
       SackRetransmissionConfig sackRetxConfig = {});
 
@@ -218,7 +218,7 @@ class TxFlow : public Flow {
   }
 
   // For testing.
-  [[nodiscard]] HighResTimer::Callback* getRetxTimerCallback() const {
+  [[nodiscard]] Timer::Callback* getRetxTimerCallback() const {
     return retxTimerCallback_.get();
   }
   void setRtoExpiryNsForTest(uint64_t expiryNs);
@@ -332,7 +332,7 @@ class TxFlow : public Flow {
   uint16_t sackRetxCursorLimit() const;
 
   // Injected dependency.
-  HighResTimer* qpRetxTimer_;
+  Timer* qpRetxTimer_;
 
   // Configuration.
   const SackRetransmissionConfig sackRetxConfig_;
@@ -351,7 +351,7 @@ class TxFlow : public Flow {
   uint16_t lastConsumedRtoCount_{0}; // Last RTO count processed by repathing.
   bool sourcePortChangePending_{false};
   folly::Synchronized<std::deque<std::unique_ptr<DataPacket>>> retxPktsToSend_;
-  std::unique_ptr<HighResTimer::Callback> retxTimerCallback_;
+  std::unique_ptr<Timer::Callback> retxTimerCallback_;
   bool disabled_{false};
 
   friend class QpTest_AFencedSendDoesNotStopTheRtoRetransmittingItsPrior_Test;

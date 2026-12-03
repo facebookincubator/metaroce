@@ -22,6 +22,7 @@
 #include <libsoftmetaroce/ClockSource.h>
 #include <libsoftmetaroce/Ecn.h>
 #include <libsoftmetaroce/Flow.h>
+#include <libsoftmetaroce/HighResTimer.h>
 #include <libsoftmetaroce/ProtocolCompatibility.h>
 #include <libsoftmetaroce/Qp.h>
 #include <libsoftmetaroce/RxFlow.h>

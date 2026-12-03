@@ -18,6 +18,7 @@
 #include <gflags/gflags.h>
 #include <gtest/gtest.h>
 #include <libsoftmetaroce/EgressPacket.h>
+#include <libsoftmetaroce/HighResTimer.h>
 #include <libsoftmetaroce/TxFlow.h>
 #include <libsoftmetaroce/congestion_control/Baseline.h>
 #include <libsoftmetaroce/congestion_control/BaselineWithRCN.h>

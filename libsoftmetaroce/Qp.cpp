@@ -238,7 +238,7 @@ std::unique_ptr<DataPacket> Qp::buildDataPacket(
 
 Qp::Qp(
     uint32_t qpNum,
-    HighResTimer& timer,
+    Timer& timer,
     QpArbiterIface& arbiter,
     MemoryRegions& memoryRegions,
     CompletionQueue* sendCq,
@@ -281,7 +281,7 @@ Qp::Qp(
       sendQueueDepth,
       receiveQueueDepth,
       sharedReceiveQueue);
-  hrnrTimerCallback_ = std::make_unique<HighResTimer::Callback>([&]() {
+  hrnrTimerCallback_ = std::make_unique<Timer::Callback>([&]() {
     VLOG(2) << "HRNR timer fired for QP: " << localQpNum_;
     if (isTearingDown()) {
       return;
@@ -294,7 +294,7 @@ Qp::Qp(
     // the probe.
     signalReadyAsync();
   });
-  brnrTimerCallback_ = std::make_unique<HighResTimer::Callback>([&]() {
+  brnrTimerCallback_ = std::make_unique<Timer::Callback>([&]() {
     VLOG(2) << "BRNR timer fired for QP: " << localQpNum_;
     if (isTearingDown()) {
       return;
@@ -336,7 +336,7 @@ Qp::Qp(
       signalReadyAsync();
     }
   });
-  pacingTimerCallback_ = std::make_unique<HighResTimer::Callback>([&]() {
+  pacingTimerCallback_ = std::make_unique<Timer::Callback>([&]() {
     if (isTearingDown()) {
       return;
     }

@@ -24,6 +24,7 @@
 #include <gtest/gtest.h>
 #include <libsoftmetaroce/CompletionQueue.h>
 #include <libsoftmetaroce/Ecn.h>
+#include <libsoftmetaroce/HighResTimer.h>
 #include <libsoftmetaroce/Qp.h>
 #include <libsoftmetaroce/QpArbiter.h>
 #include <libsoftmetaroce/test/MockCongestionController.h>

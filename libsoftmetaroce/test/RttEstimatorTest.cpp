@@ -17,6 +17,7 @@
 #include <gtest/gtest.h>
 #include <libsoftmetaroce/CompletionQueue.h>
 #include <libsoftmetaroce/Constants.h>
+#include <libsoftmetaroce/HighResTimer.h>
 #include <libsoftmetaroce/MemoryRegions.h>
 #include <libsoftmetaroce/Qp.h>
 #include <libsoftmetaroce/QpArbiter.h>

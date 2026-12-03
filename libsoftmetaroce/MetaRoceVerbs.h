@@ -29,6 +29,7 @@
 #include <libsoftmetaroce/ConnectionObserver.h>
 #include <libsoftmetaroce/ControlSender.h>
 #include <libsoftmetaroce/EgressProfile.h>
+#include <libsoftmetaroce/HighResTimer.h>
 #include <libsoftmetaroce/MemoryRegions.h>
 #include <libsoftmetaroce/NextFreeId.h>
 #include <libsoftmetaroce/PingController.h>

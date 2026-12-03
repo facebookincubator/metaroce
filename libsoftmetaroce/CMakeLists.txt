@@ -316,6 +316,7 @@ set(LSMR_LIB_SRCS
     SocketReceiveLoop.h
     SourcePortCounter.h
     Tag.h
+    Timer.h
     TxFlow.h
     UdpDatagramSocket.h
     UdpEncapsulation.h

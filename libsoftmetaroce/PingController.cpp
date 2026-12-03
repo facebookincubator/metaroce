@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include <libsoftmetaroce/ClockSource.h>
 #include <libsoftmetaroce/PingController.h>
 #include <libsoftmetaroce/Qp.h>
 #include <libsoftmetaroce/codec/ControlHeader.h>
