@@ -17,6 +17,8 @@
 #pragma once
 
 #include <folly/CancellationToken.h>
+#include <folly/Executor.h>
+#include <folly/Function.h>
 #include <folly/Utility.h>
 #include <folly/coro/AsyncScope.h>
 #include <folly/coro/Task.h>
@@ -43,19 +45,26 @@ class Sender : public folly::NonCopyableNonMovable {
   constexpr static uint16_t kMaxNumSockets = SendChannelPool::kMaxChannels;
   constexpr static uint16_t kDefaultSendToPort = 0xace; // will be replaced
 
+  // Awaited before each arbiter claim; returning false ends the send loop.
+  using SendWaiter = folly::Function<folly::coro::Task<bool>()>;
+
   explicit Sender(
       QpArbiterIface& arbiter,
       DatagramSocketMaker socketMaker,
       uint16_t sendToPort = kDefaultSendToPort,
       uint32_t numSendingThreads = 1,
-      uint32_t sendBatch = 1)
+      uint32_t sendBatch = 1,
+      folly::Executor::KeepAlive<> sendExecutor = {},
+      SendWaiter waitToSend = {})
       : Sender(
             arbiter,
             std::move(socketMaker),
             sendToPort,
             true,
             numSendingThreads,
-            sendBatch) {}
+            sendBatch,
+            std::move(sendExecutor),
+            std::move(waitToSend)) {}
 
   explicit Sender(
       QpArbiterIface& arbiter,
@@ -154,7 +163,9 @@ class Sender : public folly::NonCopyableNonMovable {
       uint16_t sendToPort,
       bool startSendLoop,
       uint32_t numSendingThreads = 1,
-      uint32_t sendBatch = 1);
+      uint32_t sendBatch = 1,
+      folly::Executor::KeepAlive<> sendExecutor = {},
+      SendWaiter waitToSend = {});
 
   /*
    * One send loop: claim a QP's built packet from the arbiter, write it,
@@ -246,6 +257,7 @@ class Sender : public folly::NonCopyableNonMovable {
 
   // Injected dependencies (arbiter_ owned by MetaRoceVerbs).
   QpArbiterIface& arbiter_;
+  SendWaiter waitToSend_;
 
   // Configuration.
   // True when N>=2 send loops run; gates the per-socketId write lock.

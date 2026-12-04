@@ -18,6 +18,8 @@
 #include <folly/MPMCQueue.h>
 #include <folly/ScopeGuard.h>
 #include <folly/container/F14Set.h>
+#include <folly/coro/Baton.h>
+#include <folly/executors/ManualExecutor.h>
 #include <folly/synchronization/Baton.h>
 #include <gflags/gflags.h>
 #include <gtest/gtest.h>
@@ -2786,6 +2788,151 @@ TEST(SendChannelPoolTest, AlternateChannelRotatesOnFdFreeUdpBackend) {
       << "two channel pairs bind four UDP source ports (data + ACK each)";
   EXPECT_EQ(std::set<uint16_t>(boundPorts.begin(), boundPorts.end()).size(), 4u)
       << "rotating channels must bind distinct source ports";
+}
+
+TEST(SenderSendWaiterTest, WaitsBeforeClaimingAndTimestampingFrame) {
+  class RecordingDatagramSocket final : public DatagramSocket {
+   public:
+    explicit RecordingDatagramSocket(size_t& writeCount)
+        : writeCount_(writeCount) {}
+    void resumeRead(ReadHandler*) override {}
+    void pauseRead() override {}
+    ssize_t write(
+        const folly::SocketAddress&,
+        std::unique_ptr<folly::IOBuf> data) override {
+      ++writeCount_;
+      return static_cast<ssize_t>(data->computeChainDataLength());
+    }
+    void bind(const folly::SocketAddress&) override {}
+    void close() override {}
+
+   private:
+    size_t& writeCount_;
+  };
+
+  size_t writeCount = 0;
+  QpArbiter arbiter;
+  folly::ManualExecutor executor;
+  folly::coro::Baton gate;
+  int waitCalls = 0;
+  Sender sender(
+      arbiter,
+      [&writeCount](folly::EventBase*) -> DatagramSocketWithModifier {
+        return {std::make_unique<RecordingDatagramSocket>(writeCount), nullptr};
+      },
+      Sender::kDefaultSendToPort,
+      /*numSendingThreads=*/1,
+      /*sendBatch=*/4,
+      folly::getKeepAliveToken(executor),
+      [&gate, &waitCalls]() -> folly::coro::Task<bool> {
+        ++waitCalls;
+        if (waitCalls == 1) {
+          co_await gate;
+          co_return true;
+        }
+        co_return false;
+      });
+
+  const folly::IPAddress localAddr("fc00::1");
+  const folly::IPAddress remoteAddr("fc00::2");
+  const uint16_t socketId = sender.getSocketIdFromAddress(localAddr);
+  WireChannel* channel =
+      sender.getSendSocket(socketId, EgressPacket::Kind::Data);
+  ASSERT_NE(channel, nullptr);
+
+  uint32_t currentTick = 10;
+  uint32_t stampedTick = 0;
+  int claimCalls = 0;
+  auto* ready =
+      arbiter.addQp(10, [&]() -> std::unique_ptr<struct EgressPacket> {
+        ++claimCalls;
+        if (claimCalls > 1) {
+          return nullptr;
+        }
+        stampedTick = currentTick;
+        auto pkt = std::make_unique<DataPacket>(
+            BaseHeader::BaseHeaderBuilder()
+                .setOpcode(
+                    BaseHeader::Opcode(BaseHeader::Opcode::OperationType::SEND))
+                .setVersion(kMetaRoceProtocolVersion)
+                .setFlowId(0)
+                .setDstQp(20)
+                .setSrcQp(10)
+                .build(),
+            DataHeader::DataHeaderBuilder()
+                .setFsn(0)
+                .setUna(0)
+                .setTag(0)
+                .setPosn(0)
+                .setMsn(1)
+                .setCsn(0)
+                .setTimestamp(stampedTick)
+                .build(),
+            nullptr,
+            0);
+        return std::make_unique<struct EgressPacket>(
+            std::move(pkt),
+            channel,
+            remoteAddr,
+            10,
+            EgressPacket::RxmitType::None);
+      });
+  ASSERT_NE(ready, nullptr);
+  ready->postSignal();
+
+  executor.drain();
+  EXPECT_EQ(waitCalls, 1)
+      << "the send loop must enter the waiter on the supplied executor";
+  EXPECT_EQ(claimCalls, 0)
+      << "a closed send waiter must stop the loop before claiming or building "
+         "a frame";
+  EXPECT_EQ(writeCount, 0u)
+      << "no frame may be written while the send waiter holds the loop";
+
+  currentTick = 42;
+  gate.post();
+  executor.drain();
+
+  EXPECT_EQ(claimCalls, 1)
+      << "opening the send waiter must allow the loop to claim the ready frame";
+  EXPECT_EQ(stampedTick, 42u)
+      << "the frame must be built and stamped after the gate opens, not before";
+  EXPECT_EQ(writeCount, 1u)
+      << "the claimed frame must be written to the channel backend";
+  EXPECT_EQ(waitCalls, 2)
+      << "after one frame, the loop must re-enter the waiter before claiming "
+         "again";
+  EXPECT_EQ(sender.getSendBatch(), 1u)
+      << "a send waiter must force one packet per claim";
+  arbiter.removeQp(10);
+}
+
+TEST(SenderSendWaiterTest, FalseWaiterEndsLoopWithoutClaiming) {
+  QpArbiter arbiter;
+  folly::ManualExecutor executor;
+  int claimCalls = 0;
+  auto* ready = arbiter.addQp(
+      10, [&claimCalls]() -> std::unique_ptr<struct EgressPacket> {
+        ++claimCalls;
+        return nullptr;
+      });
+  ASSERT_NE(ready, nullptr);
+  ready->postSignal();
+
+  Sender sender(
+      arbiter,
+      defaultUdpDatagramSocketMaker(),
+      Sender::kDefaultSendToPort,
+      /*numSendingThreads=*/1,
+      /*sendBatch=*/1,
+      folly::getKeepAliveToken(executor),
+      []() -> folly::coro::Task<bool> { co_return false; });
+
+  executor.drain();
+  EXPECT_EQ(claimCalls, 0)
+      << "returning false from the send waiter must stop the loop before "
+         "claiming from the arbiter";
+  arbiter.removeQp(10);
 }
 
 } // namespace libsoftmetaroce

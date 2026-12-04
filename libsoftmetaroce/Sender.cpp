@@ -109,16 +109,22 @@ Sender::Sender(
     uint16_t sendToPort,
     bool startSendLoop,
     uint32_t numSendingThreads,
-    uint32_t sendBatch)
+    uint32_t sendBatch,
+    folly::Executor::KeepAlive<> sendExecutor,
+    SendWaiter waitToSend)
     : arbiter_(arbiter),
+      waitToSend_(std::move(waitToSend)),
       parallelSend_{numSendingThreads >= 2},
-      gsoEnabled_{FLAGS_libsoftmetaroce_send == "gso"},
-      sendmmsgEnabled_{FLAGS_libsoftmetaroce_send == "sendmmsg"},
-      sendBatch_{sendBatch},
+      gsoEnabled_{!waitToSend_ && FLAGS_libsoftmetaroce_send == "gso"},
+      sendmmsgEnabled_{
+          !waitToSend_ && FLAGS_libsoftmetaroce_send == "sendmmsg"},
+      sendBatch_{waitToSend_ ? 1u : sendBatch},
       sendToPort_{sendToPort},
       channelPool_(std::move(socketMaker), parallelSend_) {
   // The gflag validator enforces this, but a direct caller could pass 0.
   CHECK_GE(numSendingThreads, 1u);
+  CHECK(!parallelSend_ || (!sendExecutor && !waitToSend_))
+      << "custom send executor and send waiter require single-consumer mode";
   if (startSendLoop) {
     if (parallelSend_) {
       // Create the executors before adding any coroutine: a throw here then
@@ -145,8 +151,11 @@ Sender::Sender(
         throw;
       }
     } else {
+      folly::Executor::KeepAlive<> loopExecutor = sendExecutor
+          ? std::move(sendExecutor)
+          : folly::getGlobalCPUExecutor();
       asyncScope_.add(co_withExecutor(
-          folly::getGlobalCPUExecutor(),
+          std::move(loopExecutor),
           folly::coro::co_withCancellation(
               cancellationSource_.getToken(), sendLoop())));
     }
@@ -156,6 +165,9 @@ Sender::Sender(
 folly::coro::Task<void> Sender::sendLoop() {
   while (true) {
     co_await folly::coro::co_safe_point;
+    if (waitToSend_ && !co_await waitToSend_()) {
+      co_return;
+    }
     QpArbiterIface::ClaimedPacket claimed =
         co_await arbiter_.claimNextPacketToSend();
     if (!claimed.packet) {
