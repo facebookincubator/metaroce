@@ -42,9 +42,6 @@ class ControlSender : public folly::NonCopyableNonMovable {
  public:
   explicit ControlSender(DatagramSocketMaker socketMaker);
 
-  explicit ControlSender(UdpSocketMaker socketMaker)
-      : ControlSender(wrapUdpSocketMaker(std::move(socketMaker))) {}
-
   // Sends packet to dest from the send-only channel bound to localAddr,
   // creating and binding that channel on first use. Throws if channel creation
   // or binding fails; otherwise returns WireChannel::write()'s result.

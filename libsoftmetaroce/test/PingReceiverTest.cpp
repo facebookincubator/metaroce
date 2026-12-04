@@ -30,6 +30,7 @@
 #include <libsoftmetaroce/PingController.h>
 #include <libsoftmetaroce/Qp.h>
 #include <libsoftmetaroce/Receiver.h>
+#include <libsoftmetaroce/UdpDatagramSocket.h>
 #include <libsoftmetaroce/codec/BaseHeader.h>
 #include <libsoftmetaroce/codec/ControlHeader.h>
 #include <libsoftmetaroce/codec/PingHeader.h>
@@ -202,9 +203,9 @@ class PingReceiverTest : public ::testing::Test {
                                const std::unique_ptr<folly::IOBuf>& buf) {
               return mockSocket_->write(dest, buf);
             });
-        return std::make_pair(
-            std::unique_ptr<folly::AsyncUDPSocket>(std::move(socket)),
-            std::unique_ptr<Modifier>());
+        return DatagramSocketWithModifier{
+            std::make_unique<UdpDatagramSocket>(std::move(socket)),
+            std::unique_ptr<Modifier>()};
       })};
 
   // PingController for the receiver

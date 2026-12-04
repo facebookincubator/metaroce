@@ -51,6 +51,7 @@
 #include <libsoftmetaroce/Qp.h>
 #include <libsoftmetaroce/Receiver.h>
 #include <libsoftmetaroce/SharedReceiveQueue.h>
+#include <libsoftmetaroce/UdpDatagramSocket.h>
 #include <libsoftmetaroce/WireChannel.h>
 #include <libsoftmetaroce/codec/AckHeader.h>
 #include <libsoftmetaroce/codec/AtomicHeader.h>
@@ -72,11 +73,11 @@ using namespace testing;
 using testing::AtLeast;
 namespace libsoftmetaroce {
 
-static std::
-    pair<std::unique_ptr<folly::AsyncUDPSocket>, std::unique_ptr<Modifier>>
-    mockUDPSocketMaker(folly::EventBase* evb) {
-  return std::make_pair(
-      std::make_unique<NiceMock<MockUDPSocket>>(evb), nullptr);
+static DatagramSocketWithModifier mockUDPSocketMaker(folly::EventBase* evb) {
+  return {
+      std::make_unique<UdpDatagramSocket>(
+          std::make_unique<NiceMock<MockUDPSocket>>(evb)),
+      nullptr};
 }
 
 namespace {
@@ -398,14 +399,10 @@ class ReceiverTest : public ::testing::Test {
     buildQp();
   }
 
-  using SocketMaker = std::function<std::pair<
-      std::unique_ptr<folly::AsyncUDPSocket>,
-      std::unique_ptr<Modifier>>(folly::EventBase*)>;
-
   // Builds the fixture's QP, configured and then run, as a client's is.
   void buildQp(
       SharedReceiveQueue* FOLLY_NULLABLE sharedReceiveQueue = nullptr,
-      SocketMaker maker = mockUDPSocketMaker,
+      DatagramSocketMaker maker = mockUDPSocketMaker,
       unsigned socketLimit = 2,
       uint32_t rxFlowCount = 1,
       uint16_t remotePortCount = 1) {
@@ -502,9 +499,9 @@ class ReceiverTest : public ::testing::Test {
                                const std::unique_ptr<folly::IOBuf>& buf) {
               return mockSocket_->write(dest, buf);
             });
-        return std::make_pair(
-            std::unique_ptr<folly::AsyncUDPSocket>(std::move(socket)),
-            std::unique_ptr<Modifier>());
+        return DatagramSocketWithModifier{
+            std::make_unique<UdpDatagramSocket>(std::move(socket)),
+            std::unique_ptr<Modifier>()};
       })};
 
   // PingController for the receiver

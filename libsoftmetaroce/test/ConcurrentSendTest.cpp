@@ -29,6 +29,8 @@
 #include <libsoftmetaroce/Qp.h>
 #include <libsoftmetaroce/QpArbiter.h>
 #include <libsoftmetaroce/Sender.h>
+#include <libsoftmetaroce/UdpDatagramSocket.h>
+#include <libsoftmetaroce/WireChannelFactory.h>
 #include <libsoftmetaroce/congestion_control/FastStart.h>
 #include <libsoftmetaroce/modifier/Modifier.h>
 #include <libsoftmetaroce/test/MockCongestionController.h>
@@ -73,8 +75,7 @@ struct SendPathTally {
 
 // Mock socket whose sends are tallied per path; each send returns the chain
 // length so it reads as successful.
-std::pair<std::unique_ptr<folly::AsyncUDPSocket>, std::unique_ptr<Modifier>>
-makeCountingSocket(
+DatagramSocketWithModifier makeCountingSocket(
     folly::EventBase* evb,
     SendPathTally& tally,
     uint64_t expectedWrites,
@@ -160,7 +161,8 @@ makeCountingSocket(
             recordWrites(n);
             return static_cast<int>(n);
           });
-  return std::make_pair(std::move(socket), nullptr);
+  return DatagramSocketWithModifier{
+      std::make_unique<UdpDatagramSocket>(std::move(socket)), nullptr};
 }
 } // namespace
 
@@ -356,7 +358,8 @@ TEST(ConcurrentSendTest, RtoRecoversFramesDiscardedByGsoFault) {
               }
               return static_cast<ssize_t>(buf->computeChainDataLength());
             });
-    return std::make_pair(std::move(socket), nullptr);
+    return DatagramSocketWithModifier{
+        std::make_unique<UdpDatagramSocket>(std::move(socket)), nullptr};
   };
 
   HighResTimer retxTimer;
@@ -668,7 +671,8 @@ TEST(ConcurrentSendTest, EachFlowReachesItsSocketInFsnOrderAcrossSendThreads) {
               holdFirstCall();
               return static_cast<int>(n);
             });
-    return std::make_pair(std::move(socket), nullptr);
+    return DatagramSocketWithModifier{
+        std::make_unique<UdpDatagramSocket>(std::move(socket)), nullptr};
   };
 
   HighResTimer retxTimer;
@@ -884,7 +888,8 @@ void runGsoFastStartTrace(uint16_t packetsPerVisit) {
               record(to, 1, /*coalesced=*/false);
               return static_cast<ssize_t>(buf->computeChainDataLength());
             });
-    return std::make_pair(std::move(socket), nullptr);
+    return DatagramSocketWithModifier{
+        std::make_unique<UdpDatagramSocket>(std::move(socket)), nullptr};
   };
 
   HighResTimer retxTimer;

@@ -47,11 +47,6 @@ std::unique_ptr<WireChannel> makeWireChannel(
     const ibv_gid_entry& entry,
     const DatagramSocketMaker& datagramSocketMaker);
 
-std::unique_ptr<WireChannel> makeWireChannel(
-    folly::EventBase* evb,
-    const ibv_gid_entry& entry,
-    const UdpSocketMaker& udpSocketMaker);
-
 // Check whether a MetaRoCE MTU is supported for the given GID entry.
 // Returns true if the MTU fits, false with an error log if not.
 // UDP entries always return true (kernel handles fragmentation).

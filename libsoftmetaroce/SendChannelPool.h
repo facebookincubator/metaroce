@@ -58,13 +58,6 @@ class SendChannelPool : public folly::NonCopyableNonMovable {
       DatagramSocketMaker socketMaker,
       bool parallelSend = false);
 
-  explicit SendChannelPool(
-      UdpSocketMaker socketMaker,
-      bool parallelSend = false)
-      : SendChannelPool(
-            wrapUdpSocketMaker(std::move(socketMaker)),
-            parallelSend) {}
-
   SendChannelPool(SendChannelPool&&) = delete;
   SendChannelPool& operator=(SendChannelPool&&) = delete;
 

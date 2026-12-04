@@ -19,6 +19,8 @@
 #include <folly/io/async/AsyncSocketException.h>
 #include <folly/io/async/AsyncUDPSocket.h>
 #include <gmock/gmock.h>
+#include <libsoftmetaroce/UdpDatagramSocket.h>
+#include <libsoftmetaroce/WireChannelFactory.h>
 #include <libsoftmetaroce/modifier/Modifier.h>
 #include <libsoftmetaroce/test/MockUDPSocket.h>
 #include <cerrno>
@@ -39,11 +41,8 @@ struct SourcePortRecorder {
   std::map<folly::AsyncUDPSocket*, uint16_t> portBySocket;
   std::function<bool(uint16_t)> inUse = [](uint16_t) { return false; };
 
-  std::function<std::pair<
-      std::unique_ptr<folly::AsyncUDPSocket>,
-      std::unique_ptr<Modifier>>(folly::EventBase*)>
-  socketMaker() {
-    return [this](folly::EventBase* evb) {
+  DatagramSocketMaker socketMaker() {
+    return [this](folly::EventBase* evb) -> DatagramSocketWithModifier {
       auto socket = std::make_unique<testing::NiceMock<MockUDPSocket>>(evb);
       auto* raw = socket.get();
       ON_CALL(*socket, bindImpl(testing::_))
@@ -57,9 +56,9 @@ struct SourcePortRecorder {
             bound.push_back(address.getPort());
             portBySocket[raw] = address.getPort();
           });
-      return std::make_pair(
-          std::unique_ptr<folly::AsyncUDPSocket>(std::move(socket)),
-          std::unique_ptr<Modifier>{});
+      return {
+          std::make_unique<UdpDatagramSocket>(std::move(socket)),
+          std::unique_ptr<Modifier>{}};
     };
   }
 };

@@ -21,6 +21,7 @@
 #include <libsoftmetaroce/Constants.h>
 #include <libsoftmetaroce/ControlSender.h>
 #include <libsoftmetaroce/SourcePortCounter.h>
+#include <libsoftmetaroce/UdpDatagramSocket.h>
 #include <libsoftmetaroce/codec/AckHeader.h>
 #include <libsoftmetaroce/codec/BaseHeader.h>
 #include <libsoftmetaroce/codec/Packet.h>
@@ -72,8 +73,8 @@ TEST(ControlSenderTest, ReusesOneChannelPerLocalAddress) {
           ++writes;
           return static_cast<ssize_t>(buf->computeChainDataLength());
         });
-    return std::make_pair(
-        std::unique_ptr<folly::AsyncUDPSocket>(std::move(sock)), nullptr);
+    return DatagramSocketWithModifier{
+        std::make_unique<UdpDatagramSocket>(std::move(sock)), nullptr};
   });
 
   const folly::IPAddress addrA("fc00::1");
@@ -106,8 +107,8 @@ TEST(ControlSenderTest, SendReplyDoesNotThrowOnBindFailure) {
     auto sock = std::make_unique<NiceMock<MockUDPSocket>>(evb);
     ON_CALL(*sock, bindImpl(_))
         .WillByDefault(Throw(std::runtime_error("simulated bind failure")));
-    return std::make_pair(
-        std::unique_ptr<folly::AsyncUDPSocket>(std::move(sock)), nullptr);
+    return DatagramSocketWithModifier{
+        std::make_unique<UdpDatagramSocket>(std::move(sock)), nullptr};
   });
 
   EXPECT_NO_THROW(sockets.sendReply(

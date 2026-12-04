@@ -242,16 +242,16 @@ TEST(MakeWireChannel, NullDatagramSocketThrows) {
          "channel creation";
 }
 
-TEST(MakeWireChannel, LegacyUdpSocketMakerPreservesMutableStateAcrossCalls) {
+TEST(MakeWireChannel, WrapUdpSocketMakerPreservesMutableStateAcrossCalls) {
   folly::EventBase evb;
   const auto entry = makeUdpEntry();
   std::vector<int> observedCalls;
-  const UdpSocketMaker statefulMaker =
+  const DatagramSocketMaker statefulMaker = wrapUdpSocketMaker(
       [calls = 0, &observedCalls](
           folly::EventBase* loop) mutable -> UdpSocketWithModifier {
-    observedCalls.push_back(++calls);
-    return {std::make_unique<folly::AsyncUDPSocket>(loop), nullptr};
-  };
+        observedCalls.push_back(++calls);
+        return {std::make_unique<folly::AsyncUDPSocket>(loop), nullptr};
+      });
 
   auto first = makeWireChannel(&evb, entry, statefulMaker);
   auto second = makeWireChannel(&evb, entry, statefulMaker);
@@ -262,8 +262,8 @@ TEST(MakeWireChannel, LegacyUdpSocketMakerPreservesMutableStateAcrossCalls) {
 
   const std::vector<int> expected{1, 2};
   EXPECT_EQ(observedCalls, expected)
-      << "the legacy AsyncUDPSocket overload must invoke the caller's factory "
-         "without copying it per call, so mutable factory state advances";
+      << "wrapUdpSocketMaker() must invoke the wrapped factory without copying "
+         "it per call, so mutable factory state advances";
 }
 
 TEST(ValidateMtuForEntry, ReachesTheDefaultRegistrysUdpPolicy) {

@@ -48,37 +48,11 @@ class SocketReceiveLoop : public folly::NonCopyableNonMovable {
       const ibv_gid_entry& gidEntry = ibv_gid_entry{});
 
   explicit SocketReceiveLoop(
-      std::vector<folly::IPAddress> localAddrs,
-      Receiver& receiver,
-      const UdpSocketMaker& socketMaker,
-      uint16_t metaRoceBindToPort,
-      const ibv_gid_entry& gidEntry = ibv_gid_entry{})
-      : SocketReceiveLoop(
-            std::move(localAddrs),
-            receiver,
-            wrapUdpSocketMaker(std::cref(socketMaker)),
-            metaRoceBindToPort,
-            gidEntry) {}
-
-  explicit SocketReceiveLoop(
       folly::IPAddress localAddr,
       Receiver& receiver,
       const DatagramSocketMaker& socketMaker,
       uint16_t metaRoceBindToPort,
       const ibv_gid_entry& gidEntry = ibv_gid_entry{});
-
-  explicit SocketReceiveLoop(
-      folly::IPAddress localAddr,
-      Receiver& receiver,
-      const UdpSocketMaker& socketMaker,
-      uint16_t metaRoceBindToPort,
-      const ibv_gid_entry& gidEntry = ibv_gid_entry{})
-      : SocketReceiveLoop(
-            std::move(localAddr),
-            receiver,
-            wrapUdpSocketMaker(std::cref(socketMaker)),
-            metaRoceBindToPort,
-            gidEntry) {}
 
   SocketReceiveLoop(SocketReceiveLoop&&) = delete;
   SocketReceiveLoop& operator=(SocketReceiveLoop&&) = delete;
@@ -92,18 +66,6 @@ class SocketReceiveLoop : public folly::NonCopyableNonMovable {
       const DatagramSocketMaker& socketMaker,
       uint16_t metaRoceBindToPort,
       const ibv_gid_entry& entry = ibv_gid_entry{});
-
-  void addLocalAddress(
-      folly::IPAddress localAddr,
-      const UdpSocketMaker& socketMaker,
-      uint16_t metaRoceBindToPort,
-      const ibv_gid_entry& entry = ibv_gid_entry{}) {
-    addLocalAddress(
-        std::move(localAddr),
-        wrapUdpSocketMaker(std::cref(socketMaker)),
-        metaRoceBindToPort,
-        entry);
-  }
 
   [[nodiscard]] bool hasLocalAddress(const folly::IPAddress& addr) const;
 

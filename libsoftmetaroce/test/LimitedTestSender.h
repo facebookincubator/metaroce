@@ -26,6 +26,7 @@
 #include <libsoftmetaroce/QpArbiter.h>
 #include <libsoftmetaroce/Sender.h>
 #include <libsoftmetaroce/WireChannel.h>
+#include <libsoftmetaroce/WireChannelFactory.h>
 #include <libsoftmetaroce/codec/AckHeader.h>
 #include <libsoftmetaroce/codec/BaseHeader.h>
 
@@ -43,12 +44,9 @@ class LimitedTestSender : public Sender {
   static constexpr bool kDisableSendLoop = true;
   static constexpr bool kEnableSendLoop = false;
 
-  // constructor using user-provided UDP socketmaker and modifier
   explicit LimitedTestSender(
       QpArbiterIface& arbiter,
-      std::function<std::pair<
-          std::unique_ptr<folly::AsyncUDPSocket>,
-          std::unique_ptr<Modifier>>(folly::EventBase*)> socketMaker,
+      DatagramSocketMaker socketMaker,
       uint16_t sendToPort = kDefaultSendToPort,
       bool disableSendLoop = true,
       uint32_t sendBatch = 1)
@@ -64,6 +62,19 @@ class LimitedTestSender : public Sender {
     setSocketLimit(1);
   }
 
+  explicit LimitedTestSender(
+      QpArbiterIface& arbiter,
+      UdpSocketMaker socketMaker,
+      uint16_t sendToPort = kDefaultSendToPort,
+      bool disableSendLoop = true,
+      uint32_t sendBatch = 1)
+      : LimitedTestSender(
+            arbiter,
+            wrapUdpSocketMaker(std::move(socketMaker)),
+            sendToPort,
+            disableSendLoop,
+            sendBatch) {}
+
   // constructor using default UDP socket from folly, implemented in terms of
   // the first
   explicit LimitedTestSender(
@@ -73,10 +84,7 @@ class LimitedTestSender : public Sender {
       uint32_t sendBatch = 1)
       : LimitedTestSender(
             arbiter,
-            [](folly::EventBase* evb) {
-              return std::make_pair(
-                  std::make_unique<folly::AsyncUDPSocket>(evb), nullptr);
-            },
+            defaultUdpDatagramSocketMaker(),
             sendToPort,
             disableSendLoop,
             sendBatch) {}

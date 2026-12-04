@@ -32,6 +32,7 @@
 #include <libsoftmetaroce/Qp.h>
 #include <libsoftmetaroce/Receiver.h>
 #include <libsoftmetaroce/SocketReceiveLoop.h>
+#include <libsoftmetaroce/UdpDatagramSocket.h>
 #include <libsoftmetaroce/UdpEncapsulation.h>
 #include <libsoftmetaroce/codec/BaseHeader.h>
 #include <libsoftmetaroce/codec/DataHeader.h>
@@ -54,10 +55,11 @@ namespace {
 constexpr uint16_t kMetaRoceBindToPort = 0xace;
 constexpr uint16_t kMetaRoceSendToPort = 0xace;
 
-std::pair<std::unique_ptr<folly::AsyncUDPSocket>, std::unique_ptr<Modifier>>
-mockUDPSocketMaker(folly::EventBase* evb) {
-  return std::make_pair(
-      std::make_unique<NiceMock<MockUDPSocket>>(evb), nullptr);
+DatagramSocketWithModifier mockUDPSocketMaker(folly::EventBase* evb) {
+  return {
+      std::make_unique<UdpDatagramSocket>(
+          std::make_unique<NiceMock<MockUDPSocket>>(evb)),
+      nullptr};
 }
 
 std::unique_ptr<DataPacket> buildTestDataPacket(
@@ -156,12 +158,13 @@ class HoldingReceiveModifier final : public Modifier {
 
 class SocketReceiveLoopTest : public ::testing::Test {
  protected:
-  UdpSocketMaker makeTrackingSocketMaker() {
-    return [this](folly::EventBase* evb) {
-      return std::make_pair(
-          std::make_unique<TrackingMockSocket>(
-              evb, boundAddresses_, socketEventBases_),
-          nullptr);
+  DatagramSocketMaker makeTrackingSocketMaker() {
+    return [this](folly::EventBase* evb) -> DatagramSocketWithModifier {
+      return {
+          std::make_unique<UdpDatagramSocket>(
+              std::make_unique<TrackingMockSocket>(
+                  evb, boundAddresses_, socketEventBases_)),
+          nullptr};
     };
   }
 
@@ -309,8 +312,8 @@ TEST_F(
         .WillByDefault([&callbacks](folly::AsyncUDPSocket::ReadCallback* cb) {
           callbacks.push_back(cb);
         });
-    return std::make_pair(
-        std::unique_ptr<folly::AsyncUDPSocket>(std::move(socket)), nullptr);
+    return DatagramSocketWithModifier{
+        std::make_unique<UdpDatagramSocket>(std::move(socket)), nullptr};
   };
 
   folly::Synchronized<
@@ -370,8 +373,8 @@ TEST_F(SocketReceiveLoopTest, ConstructorThrowsOnBindFailureInsteadOfAborting) {
                     folly::AsyncSocketException::NOT_OPEN,
                     "test: address already in use",
                     98 /*EADDRINUSE*/)));
-    return std::make_pair(
-        std::unique_ptr<folly::AsyncUDPSocket>(std::move(socket)), nullptr);
+    return DatagramSocketWithModifier{
+        std::make_unique<UdpDatagramSocket>(std::move(socket)), nullptr};
   };
 
   EXPECT_THROW(
@@ -403,8 +406,8 @@ TEST_F(
                       "test: address already in use",
                       98 /*EADDRINUSE*/)));
     }
-    return std::make_pair(
-        std::unique_ptr<folly::AsyncUDPSocket>(std::move(socket)), nullptr);
+    return DatagramSocketWithModifier{
+        std::make_unique<UdpDatagramSocket>(std::move(socket)), nullptr};
   };
 
   EXPECT_THROW(
@@ -457,10 +460,9 @@ TEST_F(
             [&readCallback](folly::AsyncUDPSocket::ReadCallback* cb) {
               readCallback = cb;
             });
-    return std::make_pair(
-        std::unique_ptr<folly::AsyncUDPSocket>(std::move(socket)),
-        std::unique_ptr<Modifier>(
-            std::make_unique<HoldingReceiveModifier>(releaseHeldPacket)));
+    return DatagramSocketWithModifier{
+        std::make_unique<UdpDatagramSocket>(std::move(socket)),
+        std::make_unique<HoldingReceiveModifier>(releaseHeldPacket)};
   };
 
   std::vector<folly::SocketAddress> replyDestinations;

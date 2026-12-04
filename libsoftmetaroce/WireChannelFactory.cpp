@@ -114,14 +114,6 @@ std::unique_ptr<WireChannel> makeWireChannel(
       std::move(modifier));
 }
 
-std::unique_ptr<WireChannel> makeWireChannel(
-    folly::EventBase* evb,
-    const ibv_gid_entry& entry,
-    const UdpSocketMaker& udpSocketMaker) {
-  return makeWireChannel(
-      evb, entry, wrapUdpSocketMaker(std::cref(udpSocketMaker)));
-}
-
 bool validateMtuForEntry(const ibv_gid_entry& entry, uint16_t mtu) {
   return defaultEgressRegistry().validateMtu(entry, mtu);
 }

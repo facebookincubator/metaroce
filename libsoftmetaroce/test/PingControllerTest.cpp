@@ -23,6 +23,7 @@
 #include <gtest/gtest.h>
 #include <libsoftmetaroce/ControlSender.h>
 #include <libsoftmetaroce/PingController.h>
+#include <libsoftmetaroce/UdpDatagramSocket.h>
 #include <libsoftmetaroce/codec/BaseHeader.h>
 #include <libsoftmetaroce/codec/ControlHeader.h>
 #include <libsoftmetaroce/test/MockUDPSocket.h>
@@ -47,8 +48,8 @@ class PingControllerTest : public ::testing::Test {
     auto socketMaker = [this](folly::EventBase* evb) {
       auto sock = std::make_unique<NiceMock<MockUDPSocket>>(evb);
       mockSocket_ = sock.get();
-      return std::make_pair(
-          std::unique_ptr<folly::AsyncUDPSocket>(std::move(sock)), nullptr);
+      return DatagramSocketWithModifier{
+          std::make_unique<UdpDatagramSocket>(std::move(sock)), nullptr};
     };
     controlSender_ = std::make_unique<ControlSender>(std::move(socketMaker));
     controller_ = std::make_unique<PingController>(*controlSender_, kTestPort);
@@ -155,8 +156,8 @@ TEST_F(PingControllerTest, PingIsUnreliableControlWithNoMeth) {
           inspected->store(true);
           return buf->computeChainDataLength();
         });
-    return std::make_pair(
-        std::unique_ptr<folly::AsyncUDPSocket>(std::move(sock)), nullptr);
+    return DatagramSocketWithModifier{
+        std::make_unique<UdpDatagramSocket>(std::move(sock)), nullptr};
   };
   controlSender_ = std::make_unique<ControlSender>(std::move(socketMaker));
   controller_ = std::make_unique<PingController>(*controlSender_, kTestPort);

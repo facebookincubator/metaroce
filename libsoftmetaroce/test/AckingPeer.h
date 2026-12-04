@@ -26,6 +26,8 @@
 #include <libsoftmetaroce/IngressPacket.h>
 #include <libsoftmetaroce/Receiver.h>
 #include <libsoftmetaroce/SocketReceiveLoop.h>
+#include <libsoftmetaroce/UdpDatagramSocket.h>
+#include <libsoftmetaroce/WireChannelFactory.h>
 #include <libsoftmetaroce/codec/AckHeader.h>
 #include <libsoftmetaroce/codec/BaseHeader.h>
 #include <libsoftmetaroce/codec/DataHeader.h>
@@ -76,11 +78,8 @@ class AckingPeer {
   // Only the per-packet write is answered. A sender coalescing a run into one
   // writeGSO or writem would go unacked here, which the egress modes that
   // batch would report as a send that no peer answered.
-  [[nodiscard]] std::function<std::pair<
-      std::unique_ptr<folly::AsyncUDPSocket>,
-      std::unique_ptr<Modifier>>(folly::EventBase*)>
-  socketMaker() {
-    return [this](folly::EventBase* evb) {
+  [[nodiscard]] DatagramSocketMaker socketMaker() {
+    return [this](folly::EventBase* evb) -> DatagramSocketWithModifier {
       auto socket = std::make_unique<::testing::NiceMock<MockUDPSocket>>(evb);
       ON_CALL(*socket, write(::testing::_, ::testing::_))
           .WillByDefault([this](
@@ -89,9 +88,9 @@ class AckingPeer {
             ackDatagram(dest, *buf);
             return static_cast<ssize_t>(buf->computeChainDataLength());
           });
-      return std::make_pair(
-          std::unique_ptr<folly::AsyncUDPSocket>(std::move(socket)),
-          std::unique_ptr<Modifier>(nullptr));
+      return {
+          std::make_unique<UdpDatagramSocket>(std::move(socket)),
+          std::unique_ptr<Modifier>(nullptr)};
     };
   }
 
