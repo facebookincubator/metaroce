@@ -508,7 +508,11 @@ MetaRoceVerbs::MetaRoceVerbs(VerbsRuntime runtime)
       throw std::runtime_error("Failed to find any ip addresses");
     }
   }
-  const uint32_t sendingThreads = FLAGS_libsoftmetaroce_sending_threads;
+  // A caller-supplied executor or waiter runs one non-blocking send loop rather
+  // than spawning dedicated send threads.
+  const uint32_t sendingThreads = (executor_ || runtime.waitToSend)
+      ? 1u
+      : FLAGS_libsoftmetaroce_sending_threads;
   if (sendingThreads >= 2) {
     arbiter_ = std::make_unique<ConcurrentQpArbiter>();
   } else {
@@ -519,7 +523,9 @@ MetaRoceVerbs::MetaRoceVerbs(VerbsRuntime runtime)
       socketMaker_,
       metaRoceSendToPort_,
       sendingThreads,
-      FLAGS_libsoftmetaroce_send_batch);
+      FLAGS_libsoftmetaroce_send_batch,
+      executor_,
+      std::move(runtime.waitToSend));
   rcnRateHint_ =
       std::make_unique<RcnRateHint>(FLAGS_libsoftmetaroce_nic_rate_gbps);
   controlSender_ = std::make_unique<ControlSender>(socketMaker_);

@@ -94,6 +94,11 @@ struct VerbsRuntime {
   std::optional<std::vector<ibv_gid_entry>> gidTable;
   DatagramSocketMaker socketMaker;
   ReceiveLoops receiveLoops{ReceiveLoops::RUN};
+  // Awaited before each arbiter claim; returning false ends the send loop.
+  // Supplying executor or waitToSend runs one send loop (ignoring
+  // --libsoftmetaroce_sending_threads); waitToSend also forces one frame per
+  // claim. Before destroying the instance, make a pending wait return false.
+  Sender::SendWaiter waitToSend;
 };
 
 class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {

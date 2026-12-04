@@ -43,6 +43,7 @@ set(LSMR_TEST_SRCS
     CongestionControllerFactoryTest.cpp
     ControlSenderTest.cpp
     DeadlineQueueTest.cpp
+    DirectDriveTest.cpp
     EcnSourcePortChangeTest.cpp
     EgressProfileTest.cpp
     EsunEncapsulationTest.cpp
