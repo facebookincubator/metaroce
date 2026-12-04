@@ -45,9 +45,7 @@ class Sender : public folly::NonCopyableNonMovable {
 
   explicit Sender(
       QpArbiterIface& arbiter,
-      std::function<std::pair<
-          std::unique_ptr<folly::AsyncUDPSocket>,
-          std::unique_ptr<Modifier>>(folly::EventBase*)> socketMaker,
+      DatagramSocketMaker socketMaker,
       uint16_t sendToPort = kDefaultSendToPort,
       uint32_t numSendingThreads = 1,
       uint32_t sendBatch = 1)
@@ -61,14 +59,25 @@ class Sender : public folly::NonCopyableNonMovable {
 
   explicit Sender(
       QpArbiterIface& arbiter,
+      UdpSocketMaker socketMaker,
+      uint16_t sendToPort = kDefaultSendToPort,
+      uint32_t numSendingThreads = 1,
+      uint32_t sendBatch = 1)
+      : Sender(
+            arbiter,
+            wrapUdpSocketMaker(std::move(socketMaker)),
+            sendToPort,
+            true,
+            numSendingThreads,
+            sendBatch) {}
+
+  explicit Sender(
+      QpArbiterIface& arbiter,
       uint16_t sendToPort = kDefaultSendToPort,
       uint32_t numSendingThreads = 1)
       : Sender(
             arbiter,
-            [](folly::EventBase* evb) {
-              return std::make_pair(
-                  std::make_unique<folly::AsyncUDPSocket>(evb), nullptr);
-            },
+            defaultUdpDatagramSocketMaker(),
             sendToPort,
             true,
             numSendingThreads) {}
@@ -155,13 +164,26 @@ class Sender : public folly::NonCopyableNonMovable {
    */
   explicit Sender(
       QpArbiterIface& arbiter,
-      std::function<std::pair<
-          std::unique_ptr<folly::AsyncUDPSocket>,
-          std::unique_ptr<Modifier>>(folly::EventBase*)> socketMaker,
+      DatagramSocketMaker socketMaker,
       uint16_t sendToPort,
       bool startSendLoop,
       uint32_t numSendingThreads = 1,
       uint32_t sendBatch = 1);
+
+  explicit Sender(
+      QpArbiterIface& arbiter,
+      UdpSocketMaker socketMaker,
+      uint16_t sendToPort,
+      bool startSendLoop,
+      uint32_t numSendingThreads = 1,
+      uint32_t sendBatch = 1)
+      : Sender(
+            arbiter,
+            wrapUdpSocketMaker(std::move(socketMaker)),
+            sendToPort,
+            startSendLoop,
+            numSendingThreads,
+            sendBatch) {}
 
   /*
    * One send loop: claim a QP's built packet from the arbiter, write it,

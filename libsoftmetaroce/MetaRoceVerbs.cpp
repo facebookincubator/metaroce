@@ -36,6 +36,7 @@
 #include <libsoftmetaroce/RenamedFlag.h>
 #include <libsoftmetaroce/SequenceNumbers.h>
 #include <libsoftmetaroce/SgeList.h>
+#include <libsoftmetaroce/UdpDatagramSocket.h>
 #include <libsoftmetaroce/WatchdogTimer.h>
 #include <libsoftmetaroce/WireChannelFactory.h>
 #include <libsoftmetaroce/WireProfiles.h>
@@ -391,14 +392,10 @@ ibv_device* makeLsmrDevice() {
 MetaRoceVerbs::MetaRoceVerbs(const std::string& modifierConfigFilePath)
     : MetaRoceVerbs(makeSocketMakerFromConfigFile(modifierConfigFilePath)) {}
 
-std::function<SocketWithModifier(folly::EventBase*)>
-MetaRoceVerbs::makeSocketMakerFromConfigFile(
+DatagramSocketMaker MetaRoceVerbs::makeSocketMakerFromConfigFile(
     const std::string& modifierConfigFilePath) {
   if (modifierConfigFilePath.empty()) {
-    return [](folly::EventBase* evb) -> SocketWithModifier {
-      return std::make_pair(
-          std::make_unique<folly::AsyncUDPSocket>(evb), nullptr /*modifier*/);
-    };
+    return defaultUdpDatagramSocketMaker();
   }
   LOG(INFO) << "Using modifier config file: " << modifierConfigFilePath;
 
@@ -420,7 +417,7 @@ MetaRoceVerbs::makeSocketMakerFromConfigFile(
   return [modifierConfigFilePath,
           sharedCounters = std::move(sharedCounters),
           sharedWaveStates = std::move(sharedWaveStates)](
-             folly::EventBase* evb) -> SocketWithModifier {
+             folly::EventBase* evb) -> DatagramSocketWithModifier {
     auto modifierConfigs = ModifierConfig::buildModifierConfigsFromJson(
         readModifierConfigFile(modifierConfigFilePath));
     if (modifierConfigs.size() != sharedCounters.size() ||
@@ -450,14 +447,19 @@ MetaRoceVerbs::makeSocketMakerFromConfigFile(
         : (modifiers.size() == 1
                ? std::move(modifiers[0])
                : std::make_unique<CompositeModifier>(std::move(modifiers)));
-    return std::make_pair(
-        std::make_unique<folly::AsyncUDPSocket>(evb), std::move(modifierPtr));
+    return {
+        std::make_unique<UdpDatagramSocket>(
+            std::make_unique<folly::AsyncUDPSocket>(evb)),
+        std::move(modifierPtr)};
   };
 }
 
 MetaRoceVerbs::MetaRoceVerbs(
     const std::function<SocketWithModifier(folly::EventBase*)>& socketMaker)
-    : MetaRoceVerbs(VerbsRuntime{.socketMaker = socketMaker}) {}
+    : MetaRoceVerbs(wrapUdpSocketMaker(socketMaker)) {}
+
+MetaRoceVerbs::MetaRoceVerbs(DatagramSocketMaker socketMaker)
+    : MetaRoceVerbs(VerbsRuntime{.socketMaker = std::move(socketMaker)}) {}
 
 MetaRoceVerbs::MetaRoceVerbs(VerbsRuntime runtime)
     : socketMaker_(

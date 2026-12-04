@@ -156,7 +156,7 @@ class HoldingReceiveModifier final : public Modifier {
 
 class SocketReceiveLoopTest : public ::testing::Test {
  protected:
-  SocketReceiveLoop::SocketMaker makeTrackingSocketMaker() {
+  UdpSocketMaker makeTrackingSocketMaker() {
     return [this](folly::EventBase* evb) {
       return std::make_pair(
           std::make_unique<TrackingMockSocket>(

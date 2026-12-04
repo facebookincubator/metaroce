@@ -89,7 +89,7 @@ std::string_view socketKindName(SocketKind kind) {
 SocketReceiveLoop::SocketReceiveLoop(
     std::vector<folly::IPAddress> localAddrs,
     Receiver& receiver,
-    const SocketMaker& socketMaker,
+    const DatagramSocketMaker& socketMaker,
     const uint16_t metaRoceBindToPort,
     const ibv_gid_entry& gidEntry)
     : receiver_(receiver), localAddrs_{std::move(localAddrs)} {
@@ -129,7 +129,7 @@ SocketReceiveLoop::SocketReceiveLoop(
 SocketReceiveLoop::SocketReceiveLoop(
     folly::IPAddress localAddr,
     Receiver& receiver,
-    const SocketMaker& socketMaker,
+    const DatagramSocketMaker& socketMaker,
     const uint16_t metaRoceBindToPort,
     const ibv_gid_entry& gidEntry)
     : SocketReceiveLoop(
@@ -160,7 +160,7 @@ SocketReceiveLoop::~SocketReceiveLoop() {
 void SocketReceiveLoop::createSocketForAddress(
     ReaderThread& reader,
     folly::IPAddress localAddr,
-    const SocketMaker& socketMaker,
+    const DatagramSocketMaker& socketMaker,
     const uint16_t metaRoceBindToPort,
     const ibv_gid_entry& entry) {
   auto ownedSocket = makeWireChannel(&reader.evb, entry, socketMaker);
@@ -211,7 +211,7 @@ void SocketReceiveLoop::createSocketForAddress(
 
 void SocketReceiveLoop::addLocalAddress(
     folly::IPAddress localAddr,
-    const SocketMaker& socketMaker,
+    const DatagramSocketMaker& socketMaker,
     const uint16_t metaRoceBindToPort,
     const ibv_gid_entry& entry) {
   if (hasLocalAddress(localAddr)) {

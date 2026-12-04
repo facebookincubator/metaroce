@@ -105,9 +105,7 @@ void Sender::shutdownAndJoinSendLoops() noexcept {
 
 Sender::Sender(
     QpArbiterIface& arbiter,
-    std::function<std::pair<
-        std::unique_ptr<folly::AsyncUDPSocket>,
-        std::unique_ptr<Modifier>>(folly::EventBase*)> socketMaker,
+    DatagramSocketMaker socketMaker,
     uint16_t sendToPort,
     bool startSendLoop,
     uint32_t numSendingThreads,

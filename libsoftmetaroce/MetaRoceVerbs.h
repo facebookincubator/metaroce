@@ -44,6 +44,7 @@
 #include <libsoftmetaroce/SocketReceiveLoop.h>
 #include <libsoftmetaroce/Timer.h>
 #include <libsoftmetaroce/WatchdogTimer.h>
+#include <libsoftmetaroce/WireChannelFactory.h>
 #include <libsoftmetaroce/congestion_control/CongestionControllerFactory.h>
 #include <atomic>
 #include <deque>
@@ -71,8 +72,7 @@ inline constexpr uint32_t kMetaRoceInitialQpId = 2;
 
 using facebook::neteng::ai::RdmaVerbs;
 
-using SocketWithModifier = std::
-    pair<std::unique_ptr<folly::AsyncUDPSocket>, std::unique_ptr<Modifier>>;
+using SocketWithModifier = UdpSocketWithModifier;
 
 enum class ReceiveLoops {
   RUN,
@@ -92,7 +92,7 @@ struct VerbsRuntime {
   // What the clock captures must outlive the instance.
   WatchdogClock watchdogClock;
   std::optional<std::vector<ibv_gid_entry>> gidTable;
-  std::function<SocketWithModifier(folly::EventBase*)> socketMaker;
+  DatagramSocketMaker socketMaker;
   ReceiveLoops receiveLoops{ReceiveLoops::RUN};
 };
 
@@ -111,8 +111,10 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
 
   // Returns a socketMaker that shares one appliedCount across per-path
   // Modifiers.
-  static std::function<SocketWithModifier(folly::EventBase*)>
-  makeSocketMakerFromConfigFile(const std::string& modifierConfigFilePath);
+  static DatagramSocketMaker makeSocketMakerFromConfigFile(
+      const std::string& modifierConfigFilePath);
+
+  explicit MetaRoceVerbs(DatagramSocketMaker socketMaker);
 
   explicit MetaRoceVerbs(VerbsRuntime runtime);
 
@@ -460,7 +462,7 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
   void useGidTable(std::vector<ibv_gid_entry> gidTable);
 
   // Injected dependencies.
-  std::function<SocketWithModifier(folly::EventBase*)> socketMaker_;
+  const DatagramSocketMaker socketMaker_;
   std::vector<ConnectionObserver*> connectionObservers_;
   const WatchdogClock watchdogClock_;
 

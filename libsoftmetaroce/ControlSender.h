@@ -27,6 +27,7 @@
 #include <infiniband/verbs.h>
 #include <libsoftmetaroce/SourcePortCounter.h>
 #include <libsoftmetaroce/WireChannel.h>
+#include <libsoftmetaroce/WireChannelFactory.h>
 #include <libsoftmetaroce/codec/Packet.h>
 #include <functional>
 #include <memory>
@@ -39,11 +40,10 @@ namespace libsoftmetaroce {
 // local address.
 class ControlSender : public folly::NonCopyableNonMovable {
  public:
-  using SocketMaker = std::function<std::pair<
-      std::unique_ptr<folly::AsyncUDPSocket>,
-      std::unique_ptr<Modifier>>(folly::EventBase*)>;
+  explicit ControlSender(DatagramSocketMaker socketMaker);
 
-  explicit ControlSender(SocketMaker socketMaker);
+  explicit ControlSender(UdpSocketMaker socketMaker)
+      : ControlSender(wrapUdpSocketMaker(std::move(socketMaker))) {}
 
   // Sends packet to dest from the send-only channel bound to localAddr,
   // creating and binding that channel on first use. Throws if channel creation
@@ -83,7 +83,7 @@ class ControlSender : public folly::NonCopyableNonMovable {
       const folly::IPAddress& localAddr,
       const ibv_gid_entry& entry);
 
-  SocketMaker socketMaker_;
+  const DatagramSocketMaker socketMaker_;
   // EventBase for channel construction (not looped; WireChannel::write() is
   // synchronous). Declared before channels_ so channels are destroyed first.
   folly::EventBase evb_;

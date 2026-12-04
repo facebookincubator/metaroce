@@ -25,6 +25,7 @@
 #include <libsoftmetaroce/EgressPacket.h>
 #include <libsoftmetaroce/SourcePortCounter.h>
 #include <libsoftmetaroce/WireChannel.h>
+#include <libsoftmetaroce/WireChannelFactory.h>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -54,10 +55,15 @@ class SendChannelPool : public folly::NonCopyableNonMovable {
   constexpr static uint16_t kMaxChannels = 128;
 
   explicit SendChannelPool(
-      std::function<std::pair<
-          std::unique_ptr<folly::AsyncUDPSocket>,
-          std::unique_ptr<Modifier>>(folly::EventBase*)> socketMaker,
+      DatagramSocketMaker socketMaker,
       bool parallelSend = false);
+
+  explicit SendChannelPool(
+      UdpSocketMaker socketMaker,
+      bool parallelSend = false)
+      : SendChannelPool(
+            wrapUdpSocketMaker(std::move(socketMaker)),
+            parallelSend) {}
 
   SendChannelPool(SendChannelPool&&) = delete;
   SendChannelPool& operator=(SendChannelPool&&) = delete;
@@ -171,10 +177,7 @@ class SendChannelPool : public folly::NonCopyableNonMovable {
       const ibv_gid_entry& entry);
 
   // Injected dependencies.
-  std::function<std::pair<
-      std::unique_ptr<folly::AsyncUDPSocket>,
-      std::unique_ptr<Modifier>>(folly::EventBase*)>
-      socketMaker_;
+  const DatagramSocketMaker socketMaker_;
 
   // Configuration.
   // True when N>=2 send loops run; enables the per-channel write mutex.

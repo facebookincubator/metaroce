@@ -2741,4 +2741,51 @@ TEST(SendChannelPoolTest, SetMaxChannelsCapsSubsequentAllocations) {
       << "raising maxChannels must allow creating a second channel";
 }
 
+TEST(SendChannelPoolTest, AlternateChannelRotatesOnFdFreeUdpBackend) {
+  std::vector<uint16_t> boundPorts;
+  class FdFreeUdpDatagramSocket final : public DatagramSocket {
+   public:
+    explicit FdFreeUdpDatagramSocket(std::vector<uint16_t>& boundPorts)
+        : boundPorts_(boundPorts) {}
+    void resumeRead(ReadHandler*) override {}
+    void pauseRead() override {}
+    ssize_t write(const folly::SocketAddress&, std::unique_ptr<folly::IOBuf>)
+        override {
+      return 0;
+    }
+    void bind(const folly::SocketAddress& address) override {
+      boundPorts_.push_back(address.getPort());
+    }
+    void close() override {}
+
+   private:
+    std::vector<uint16_t>& boundPorts_;
+  };
+
+  SendChannelPool pool(
+      [&boundPorts](folly::EventBase*) -> DatagramSocketWithModifier {
+        return {std::make_unique<FdFreeUdpDatagramSocket>(boundPorts), nullptr};
+      },
+      /*parallelSend=*/false);
+  pool.setMaxChannels(2);
+
+  const folly::IPAddress addr("fc00::1");
+  const uint16_t first = pool.getChannelIdFromAddress(addr);
+  ASSERT_EQ(pool.getSocketByIdForTest(first), nullptr)
+      << "precondition: fd-free backend has no AsyncUDPSocket";
+
+  const uint16_t second = pool.getAlternateChannel(first);
+  ASSERT_NE(second, first)
+      << "alternate data channel selection must still allocate a second "
+         "channel on a UDP-profile fd-free backend when getSocket() is null";
+  EXPECT_EQ(pool.getAlternateAckChannel(second), first)
+      << "alternate ACK channel selection must rotate across existing fd-free "
+         "UDP channels";
+
+  ASSERT_EQ(boundPorts.size(), 4u)
+      << "two channel pairs bind four UDP source ports (data + ACK each)";
+  EXPECT_EQ(std::set<uint16_t>(boundPorts.begin(), boundPorts.end()).size(), 4u)
+      << "rotating channels must bind distinct source ports";
+}
+
 } // namespace libsoftmetaroce

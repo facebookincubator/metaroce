@@ -23,6 +23,7 @@
 #include <libsoftmetaroce/MetaRoceVerbs.h>
 #include <libsoftmetaroce/Qp.h>
 #include <libsoftmetaroce/Timer.h>
+#include <libsoftmetaroce/UdpDatagramSocket.h>
 #include <libsoftmetaroce/test/MockUDPSocket.h>
 
 #include <chrono>
@@ -82,9 +83,11 @@ class HeldExecutor final : public folly::Executor {
 };
 
 // Makes sockets that bind no real address, since the GIDs are not the host's.
-SocketWithModifier mockSocketMaker(folly::EventBase* evb) {
-  return SocketWithModifier(
-      std::make_unique<::testing::NiceMock<MockUDPSocket>>(evb), nullptr);
+DatagramSocketWithModifier mockSocketMaker(folly::EventBase* evb) {
+  return {
+      std::make_unique<UdpDatagramSocket>(
+          std::make_unique<::testing::NiceMock<MockUDPSocket>>(evb)),
+      nullptr};
 }
 
 ibv_gid_entry gidFor(const folly::IPAddressV6& addr) {
@@ -208,14 +211,16 @@ TEST_F(VerbsRuntimeTest, WithoutReceiveLoopsNoSocketIsRead) {
   int socketsMade = 0;
   build(
       VerbsRuntime{
-          .socketMaker =
-              [&socketsMade](folly::EventBase* evb) {
-                ++socketsMade;
-                auto socket =
-                    std::make_unique<::testing::NiceMock<MockUDPSocket>>(evb);
-                EXPECT_CALL(*socket, resumeRead(::testing::_)).Times(0);
-                return SocketWithModifier(std::move(socket), nullptr);
-              },
+          .socketMaker = [&socketsMade](folly::EventBase* evb)
+              -> DatagramSocketWithModifier {
+            ++socketsMade;
+            auto socket =
+                std::make_unique<::testing::NiceMock<MockUDPSocket>>(evb);
+            EXPECT_CALL(*socket, resumeRead(::testing::_)).Times(0);
+            return {
+                std::make_unique<UdpDatagramSocket>(std::move(socket)),
+                nullptr};
+          },
           .receiveLoops = ReceiveLoops::OMIT,
       });
   ASSERT_NO_FATAL_FAILURE(createQp());

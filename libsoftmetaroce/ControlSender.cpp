@@ -24,7 +24,7 @@
 
 namespace libsoftmetaroce {
 
-ControlSender::ControlSender(SocketMaker socketMaker)
+ControlSender::ControlSender(DatagramSocketMaker socketMaker)
     : socketMaker_(std::move(socketMaker)) {}
 
 folly::Function<void(

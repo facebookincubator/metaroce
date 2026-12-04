@@ -32,9 +32,7 @@ DEFINE_bool(
 namespace libsoftmetaroce {
 
 SendChannelPool::SendChannelPool(
-    std::function<std::pair<
-        std::unique_ptr<folly::AsyncUDPSocket>,
-        std::unique_ptr<Modifier>>(folly::EventBase*)> socketMaker,
+    DatagramSocketMaker socketMaker,
     bool parallelSend)
     : socketMaker_{std::move(socketMaker)}, parallelSend_{parallelSend} {}
 
