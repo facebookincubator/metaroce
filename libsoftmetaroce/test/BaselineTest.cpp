@@ -446,4 +446,20 @@ TEST_F(BaselineTest, DisablingAFlowRestoresTheMinimumWindowOnFlowZero) {
       << "the restored window must be usable, not merely recorded";
 }
 
+TEST_F(BaselineTest, MinimumQwndMustBeAPositiveUint16) {
+  gflags::FlagSaver saver;
+  const int32_t minQwndBefore = FLAGS_libsoftmetaroce_min_qwnd;
+
+  EXPECT_TRUE(
+      gflags::SetCommandLineOption("libsoftmetaroce_min_qwnd", "0").empty())
+      << "a minimum QWND of zero would let congestion response leave the QP "
+         "with no window to send in";
+  EXPECT_TRUE(
+      gflags::SetCommandLineOption("libsoftmetaroce_min_qwnd", "65536").empty())
+      << "restoring the minimum QWND on one flow adds to that flow's uint16_t "
+         "fwnd, which a larger minimum would wrap";
+  EXPECT_EQ(FLAGS_libsoftmetaroce_min_qwnd, minQwndBefore)
+      << "a rejected value must not reach the controller";
+}
+
 } // namespace libsoftmetaroce

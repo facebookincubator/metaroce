@@ -23,7 +23,8 @@
 #include <libsoftmetaroce/congestion_control/Flags.h>
 
 namespace {
-bool validateUint16Range(const char* flagname, uint32_t value) {
+template <typename SignedOrUnsignedInt>
+bool validateUint16Range(const char* flagname, SignedOrUnsignedInt value) {
   if (value >= 1 && value <= 65535) {
     return true;
   }
@@ -101,6 +102,7 @@ DEFINE_int32(
     libsoftmetaroce_min_qwnd,
     1,
     "Minimum QWND value for congestion control");
+DEFINE_validator(libsoftmetaroce_min_qwnd, &validateUint16Range);
 
 DEFINE_int32(
     libsoftmetaroce_fwnd_floor,
