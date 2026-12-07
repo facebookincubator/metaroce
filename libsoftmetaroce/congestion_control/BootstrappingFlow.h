@@ -73,6 +73,21 @@ class BootstrappingFlow {
         : std::nullopt;
   }
 
+  // The caller passes the flow that holds the entire QP window.
+  std::optional<uint16_t> startSecondFlow(
+      const FastStart& windows,
+      uint16_t windowOwnerFlowId) {
+    if (windows.numFlows() < 2) {
+      return std::nullopt;
+    }
+    const uint16_t recipient = windowOwnerFlowId == 0 ? 1 : 0;
+    if (!windows.flowStateForId(recipient).mayReceiveWindowIncrease()) {
+      return std::nullopt;
+    }
+    bootstrappingFlowId_ = recipient;
+    return recipient;
+  }
+
   void onWindowIncreased(const FastStart& windows, uint16_t flowId) {
     const uint16_t target = std::min(windows.kFastStartBurst, windows.maxFwnd_);
     if (bootstrappingFlowId_ == flowId && windows.getFwnd(flowId) >= target) {

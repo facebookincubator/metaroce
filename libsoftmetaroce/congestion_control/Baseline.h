@@ -81,16 +81,22 @@ class Baseline : public FastStart {
     }
     // additive increase on no congestion.
     qwnd_fractional_ += std::min(epsilon_, qwnd_) * event.numAckedPackets;
+    if (qwnd_fractional_ < qwnd_) {
+      return {};
+    }
     const bool lowDelay = eligibleByLowDelay(event);
-    for (auto recipient =
-             bootstrap_.flowForWindowIncrease(*this, flowId, lowDelay);
-         qwnd_fractional_ > qwnd_ && qwndMayIncrease() && recipient.has_value();
+    auto recipient = bootstrap_.flowForWindowIncrease(*this, flowId, lowDelay);
+    const bool ackedFlowHoldsEntireWindow = flow.fwnd == qwnd_;
+    if (!recipient && event.sendPending && ackedFlowHoldsEntireWindow) {
+      if (auto secondFlow = bootstrap_.startSecondFlow(*this, flowId)) {
+        grantWindow(*secondFlow);
+        recipient = bootstrap_.flowForWindowIncrease(*this, flowId, lowDelay);
+      }
+    }
+    for (; qwnd_fractional_ >= qwnd_ && qwndMayIncrease() && recipient;
          recipient =
              bootstrap_.flowForWindowIncrease(*this, flowId, lowDelay)) {
-      qwnd_fractional_ -= qwnd_;
-      qwnd_ += 1;
-      flowStateForId(*recipient).fwnd += 1;
-      bootstrap_.onWindowIncreased(*this, *recipient);
+      grantWindow(*recipient);
     }
     VLOG(2) << "increased to " << trace(flowId, flow);
     return {};
@@ -214,6 +220,13 @@ class Baseline : public FastStart {
   const int kMaxQwnd{FLAGS_libsoftmetaroce_max_qwnd};
 
  private:
+  void grantWindow(uint16_t flowId) {
+    qwnd_fractional_ -= qwnd_;
+    ++qwnd_;
+    ++flowStateForId(flowId).fwnd;
+    bootstrap_.onWindowIncreased(*this, flowId);
+  }
+
   // Configuration.
   const int epsilon_;
   const int beta_;

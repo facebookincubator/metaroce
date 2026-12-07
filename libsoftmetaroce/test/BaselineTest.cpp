@@ -281,6 +281,26 @@ TEST_F(BaselineTest, LossReducesTheWindowByLambdaNotBeta) {
          "packet; beta, an eighth here, is for congestion marks";
 }
 
+TEST_F(BaselineTest, OrdinaryGrowthSpendsExactlyOneWindowOfCredit) {
+  Baseline cc(/*epsilon=*/2, /*beta=*/1);
+  cc.onFlowAdded(0);
+  for (int sent = 0; sent < 4; ++sent) {
+    cc.onPacketSent(0);
+  }
+  const auto ack = CongestionController::AckEvent{
+      .numAckedPackets = 1, .measuredRttNs = 1000, .smoothedQpRttNs = 2000};
+  cc.onPacketAck(0, ack);
+  ASSERT_EQ(cc.getQwnd(), 4)
+      << "precondition: the first ACK banks only half a window of credit";
+
+  cc.onPacketAck(0, ack);
+
+  EXPECT_EQ(cc.getQwnd(), 5)
+      << "exactly one window of credit must fund one slot on an eligible flow";
+  EXPECT_EQ(cc.getFwnd(0), cc.getQwnd())
+      << "the ordinary grant must allocate its slot to the ACKed flow";
+}
+
 TEST_F(BaselineTest, AnAckOfSeveralPacketsCanClaimSeveralIncreases) {
   constexpr int kEpsilon = 8;
   constexpr int kSentInFastStart = 4;
@@ -301,7 +321,7 @@ TEST_F(BaselineTest, AnAckOfSeveralPacketsCanClaimSeveralIncreases) {
           .smoothedQpRttNs = 2000});
 
   // Three packets each add min(epsilon, qwnd) = 4 to the fractional, 12 in
-  // all: enough to claim at 12 > 4 and again at 8 > 5, but not at 3 > 6.
+  // all: enough to claim at 12 >= 4 and again at 8 >= 5, but not at 3 < 6.
   EXPECT_EQ(cc.getQwnd(), 6)
       << "an ack whose packets bank more than a window of credit should "
          "claim each whole packet of it, not one per ack";

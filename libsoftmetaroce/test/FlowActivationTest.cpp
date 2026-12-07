@@ -141,7 +141,12 @@ TEST_F(
       windows[0] = kThresholds[active - 1] + extra - (active - 1);
       windows[active] = 0;
       open(cc, windows);
-      ack(cc, 0, 8, 5000);
+      cc.onPacketAck(
+          0,
+          {.numAckedPackets = std::min<uint16_t>(8, windows[0]),
+           .measuredRttNs = 5000,
+           .smoothedQpRttNs = 2000,
+           .sendPending = false});
       if (extra == 0) {
         EXPECT_EQ(cc.getFwnd(active), 0)
             << "the log rule must hold activation at its strict threshold; active flows "
@@ -165,9 +170,8 @@ TEST_F(
   Baseline cc(128, 0);
   open(cc, {3, 0});
   ack(cc);
-  ack(cc);
   EXPECT_EQ(cc.getQwnd(), 4)
-      << "low-delay acks must grow QWND past the second-flow threshold";
+      << "a low-delay ack must grow QWND past the second-flow threshold";
   grow(cc, 1);
   EXPECT_GT(cc.getFwnd(1), 0)
       << "the ACK after crossing the exponential threshold must allow the zero-window flow to claim";
@@ -191,12 +195,18 @@ TEST_F(FlowActivationTest, AverageRuleHoldsAtEqualityAndStartsAboveIt) {
   for (uint16_t qwnd : {8, 9}) {
     Baseline cc(128, 0);
     open(cc, {qwnd, 0});
-    ack(cc, 0, 4, 5000);
+    cc.onPacketAck(
+        0,
+        {.numAckedPackets = 4,
+         .measuredRttNs = 5000,
+         .smoothedQpRttNs = 2000,
+         .sendPending = false});
     if (qwnd == 8) {
       EXPECT_EQ(cc.getFwnd(1), 0)
           << "the alternative average-window rule must hold activation at equality";
       EXPECT_EQ(cc.getQwnd(), qwnd)
-          << "the average-window threshold must bank high-delay increases";
+          << "without pending sends, credit must wait for the ordinary "
+             "activation threshold";
     } else {
       EXPECT_GT(cc.getFwnd(1), 0)
           << "the alternative average-window rule must activate above average times the new flow count";
@@ -209,9 +219,8 @@ TEST_F(FlowActivationTest, AverageRuleReconsidersAfterWindowGrowth) {
   Baseline cc(128, 0);
   open(cc, {8, 0});
   ack(cc);
-  ack(cc);
   EXPECT_EQ(cc.getQwnd(), 9)
-      << "window-limited acks must grow QWND past the average-window threshold";
+      << "a window-limited ack must grow QWND past the average-window threshold";
   grow(cc, 1);
   EXPECT_GT(cc.getFwnd(1), 0)
       << "the ACK after crossing the alternative threshold must let a zero-window flow claim";
@@ -275,6 +284,81 @@ TEST_F(FlowActivationTest, AckedFlowAtTheBurstYieldsToBootstrappingFlow) {
       << "an acked flow at the burst must yield to the chosen flow";
   EXPECT_GT(cc.getFwnd(2), 0)
       << "the chosen flow must claim growth to start sending";
+}
+
+TEST_F(FlowActivationTest, BlockedCreditOpensSecondFlowAtEquality) {
+  Baseline cc(2, 1);
+  cc.setPortPairCount(1);
+  for (uint16_t id = 0; id < 3; ++id) {
+    cc.onFlowAdded(id);
+  }
+  cc.onPacketSent(0);
+  cc.onPacketAck(
+      0,
+      {.numAckedPackets = 1,
+       .measuredRttNs = 10'000,
+       .smoothedQpRttNs = 8'000,
+       .sendPending = true});
+
+  EXPECT_EQ(cc.getFwnd(0), 1)
+      << "the delayed flow must yield its growth credit";
+  EXPECT_EQ(cc.getAvailableWindowSize(1), 1)
+      << "one full credit must let a second flow send without another ACK";
+  EXPECT_EQ(cc.getFwnd(2), 0) << "one credit must not open more than one flow";
+  expectWindowSum(cc, 3);
+}
+
+TEST_F(FlowActivationTest, BlockedCreditOpensSecondFlowAtPerFlowCap) {
+  gflags::SetCommandLineOption("libsoftmetaroce_max_fwnd", "2");
+  Baseline cc(2, 1);
+  open(cc, {2, 0});
+  ack(cc);
+
+  EXPECT_EQ(cc.getFwnd(0), 2)
+      << "a low-delay ACK must still respect the per-flow cap";
+  EXPECT_EQ(cc.getAvailableWindowSize(1), 1)
+      << "the second flow must get the credit the capped flow cannot use";
+  expectWindowSum(cc, 2);
+}
+
+TEST_F(FlowActivationTest, BlockedCreditOpensFlowZeroFromANonzeroFlow) {
+  Baseline cc(2, 1);
+  open(cc, {0, 0, 1});
+  cc.onPacketAck(
+      2,
+      {.numAckedPackets = 1,
+       .measuredRttNs = 10'000,
+       .smoothedQpRttNs = 8'000,
+       .sendPending = true});
+
+  EXPECT_EQ(cc.getAvailableWindowSize(0), 1)
+      << "flow zero must be the bootstrap target when a nonzero flow owns "
+         "the window";
+  EXPECT_EQ(cc.getFwnd(1), 0)
+      << "the bootstrap must leave the other idle flow untouched";
+  expectWindowSum(cc, 3);
+}
+
+TEST_F(FlowActivationTest, BlockedCreditWaitsWhenSelectedFlowIsDisabled) {
+  FLAGS_libsoftmetaroce_min_qwnd = 1;
+  Baseline cc(2, 1);
+  cc.setPortPairCount(3);
+  for (uint16_t id = 0; id < 3; ++id) {
+    cc.onFlowAdded(id);
+  }
+  cc.onPacketSent(0);
+  cc.onFlowDisabled(1);
+  cc.onPacketAck(
+      0,
+      {.numAckedPackets = 1,
+       .measuredRttNs = 10'000,
+       .smoothedQpRttNs = 8'000,
+       .sendPending = true});
+
+  EXPECT_EQ(cc.getQwnd(), 1)
+      << "when the selected flow is disabled, keep the credit rather than "
+         "bootstrapping a later flow";
+  expectWindowSum(cc, 3);
 }
 
 TEST_F(FlowActivationTest, HighDelayAckFeedsBootstrap) {
@@ -436,8 +520,12 @@ TEST_F(FlowActivationTest, LossEndsBootstrap) {
     open(cc, {13, 0, 0});
     grow(cc, 1);
     grow(cc, 1);
+    grow(cc, 1);
     const auto before = cc.getFwnd(1);
+    cc.onPacketSent(1);
     cc.onPacketLoss(1, {.numLostPackets = 1, .lossType = type});
+    ASSERT_GT(cc.getFwnd(1), 0)
+        << "precondition: the lost packet must leave the old flow with window";
     EXPECT_LT(cc.getFwnd(1), before)
         << "abandoning the choice must retain the normal loss reduction";
     grow(cc, 2);
@@ -454,15 +542,17 @@ TEST_F(FlowActivationTest, CongestionEndsBootstrapWithoutAnotherEligibleFlow) {
   open(cc, {13, 0});
   grow(cc, 1);
   grow(cc, 1);
+  grow(cc, 1);
   ack(cc, 1, 1, 1000, 1);
-  ASSERT_EQ(cc.getFwnd(1), 1)
+  const auto windowAfterCe = cc.getFwnd(1);
+  ASSERT_GT(windowAfterCe, 0)
       << "precondition: CE must leave window on the flow whose bootstrap ended";
   for (int event = 0; cc.getFwnd(0) == 13 && event < 4; ++event) {
     ack(cc);
   }
   EXPECT_GT(cc.getFwnd(0), 13)
       << "clearing the choice must allow the acked flow to claim again";
-  EXPECT_EQ(cc.getFwnd(1), 1)
+  EXPECT_EQ(cc.getFwnd(1), windowAfterCe)
       << "a flow whose bootstrap ended must not keep bootstrapping without another eligible flow";
 }
 
