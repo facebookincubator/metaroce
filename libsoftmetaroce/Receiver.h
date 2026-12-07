@@ -33,6 +33,7 @@
 #include <libsoftmetaroce/codec/PingHeader.h>
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <optional>
 
 namespace libsoftmetaroce {
@@ -84,6 +85,29 @@ class Receiver : public folly::NonCopyableNonMovable {
   // after the map lock is released: a Qp is destroyed only after it leaves the
   // map and in-flight onPacket() calls return.
   Qp* findQp(uint32_t qpn);
+
+  using QpReceiveLock = std::lock_guard<std::mutex>;
+
+  std::unique_ptr<PingPacket> onControlPacket(IngressPacket& ingress) noexcept;
+
+  // Acquires qp.receiveLock() and returns any immediate reply to send once the
+  // lock releases, or nullptr.
+  std::unique_ptr<Packet> onQpPacket(
+      Qp& qp,
+      const IngressPacket& ingress) noexcept;
+
+  void onAck(
+      Qp& qp,
+      const Packet& packet,
+      const QpReceiveLock& receiveLockHeld) noexcept;
+  std::unique_ptr<AckPacket> onData(
+      Qp& qp,
+      const IngressPacket& ingress,
+      const QpReceiveLock& receiveLockHeld) noexcept;
+  void onRnrCancel(
+      Qp& qp,
+      const Packet& packet,
+      const QpReceiveLock& receiveLockHeld) noexcept;
 
   // Sends a NAK, HRNR, or ping reply to the MetaRoCE port of the packet's
   // source from localAddr. A null reply sends nothing.

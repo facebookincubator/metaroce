@@ -67,69 +67,79 @@ void Receiver::onPacket(
     return;
   }
 
-  const auto qpn = rxBaseHeader.getDstQp();
-
+  std::unique_ptr<Packet> reply;
   // check for control packets and handle them early, as we may want to treat
   // errors (e.g. in QP lookup) differently
   if (opcode.isControl()) {
-    VLOG(1) << "Received CONTROL packet";
-    const ControlPacket& controlPacket =
-        *CHECK_NOTNULL(dynamic_cast<const ControlPacket*>(&packet));
-    auto controlHeader = controlPacket.getControlHeader();
-    switch (controlHeader.getType()) {
-      case ControlPacketType::PING: {
-        auto pingPacket = dynamic_cast<PingPacket*>(ingress.packet.release());
-        DCHECK(pingPacket);
-        VLOG(1) << "Received PING on qp: " << qpn;
-        writeReply(
-            localAddr,
-            gidEntry,
-            ingress.sourceSocketAddress,
-            makePingResponse(
-                std::unique_ptr<PingPacket>(pingPacket),
-                ingress.sourceSocketAddress.getIPAddress()));
-        break;
-      }
-      case ControlPacketType::PING_RESPONSE: {
-        const PingPacket& pingPacket =
-            *CHECK_NOTNULL(dynamic_cast<const PingPacket*>(&controlPacket));
-        auto pingHeader = pingPacket.getPingHeader();
-        VLOG(1) << "Received PING_RESPONSE with Ping ID: "
-                << controlHeader.getPingId() << ", errorState: "
-                << static_cast<int>(pingHeader.getErrorState());
-        pingController_.handlePingResponse(
-            controlHeader.getPingId(), pingHeader.getErrorState());
-        break;
-      }
-      default:
-        LOG(ERROR) << "Received unknown Control Packet with type : "
-                   << static_cast<uint16_t>(controlHeader.getType());
-        break;
+    reply = onControlPacket(ingress);
+  } else {
+    const auto qpn = rxBaseHeader.getDstQp();
+    if (qpn & kQpTagMask) {
+      LOG_FIRST_N(WARNING, 1)
+          << "libsoftmetaroce will not assign qpn's larger than 24 bits, "
+          << "reserving the highest bits to hold tag numbers. Receiving a "
+          << "packet with destination qpn outside the valid range indicates "
+          << "an error in the sender. qpn=0x" << std::hex << qpn;
     }
-    return;
+
+    Qp* maybeQp = findQp(qpn);
+    if (maybeQp == nullptr) {
+      VLOG(1) << "dst qp: " << qpn << " not found";
+      reply = makeHrnr(packet);
+    } else {
+      reply = onQpPacket(*maybeQp, ingress);
+    }
   }
 
-  if (qpn & kQpTagMask) {
-    LOG_FIRST_N(WARNING, 1)
-        << "libsoftmetaroce will not assign qpn's larger than 24 bits, "
-        << "reserving the highest bits to hold tag numbers. Receiving a "
-        << "packet with destination qpn outside the valid range indicates "
-        << "an error in the sender. qpn=0x" << std::hex << qpn;
-  }
-
-  Qp* maybeQp = findQp(qpn);
-  if (maybeQp == nullptr) {
-    VLOG(1) << "dst qp: " << qpn << " not found";
+  if (reply) {
     writeReply(
-        localAddr, gidEntry, ingress.sourceSocketAddress, makeHrnr(packet));
-    return;
+        localAddr, gidEntry, ingress.sourceSocketAddress, std::move(reply));
   }
-  auto& qp = *maybeQp;
+}
 
-  // Released before writeReply() so ReplySender never runs under
-  // Qp::receiveLock().
-  std::unique_lock<std::mutex> recvGuard(qp.receiveLock());
+std::unique_ptr<PingPacket> Receiver::onControlPacket(
+    IngressPacket& ingress) noexcept {
+  const Packet& packet = *CHECK_NOTNULL(ingress.packet.get());
+  const auto qpn = packet.getBaseHeader().getDstQp();
+  VLOG(1) << "Received CONTROL packet";
+  const ControlPacket& controlPacket =
+      *CHECK_NOTNULL(dynamic_cast<const ControlPacket*>(&packet));
+  auto controlHeader = controlPacket.getControlHeader();
+  switch (controlHeader.getType()) {
+    case ControlPacketType::PING: {
+      auto pingPacket = dynamic_cast<PingPacket*>(ingress.packet.release());
+      DCHECK(pingPacket);
+      VLOG(1) << "Received PING on qp: " << qpn;
+      return makePingResponse(
+          std::unique_ptr<PingPacket>(pingPacket),
+          ingress.sourceSocketAddress.getIPAddress());
+    }
+    case ControlPacketType::PING_RESPONSE: {
+      const PingPacket& pingPacket =
+          *CHECK_NOTNULL(dynamic_cast<const PingPacket*>(&controlPacket));
+      auto pingHeader = pingPacket.getPingHeader();
+      VLOG(1) << "Received PING_RESPONSE with Ping ID: "
+              << controlHeader.getPingId() << ", errorState: "
+              << static_cast<int>(pingHeader.getErrorState());
+      pingController_.handlePingResponse(
+          controlHeader.getPingId(), pingHeader.getErrorState());
+      return nullptr;
+    }
+    default:
+      LOG(ERROR) << "Received unknown Control Packet with type : "
+                 << static_cast<uint16_t>(controlHeader.getType());
+      return nullptr;
+  }
+}
 
+std::unique_ptr<Packet> Receiver::onQpPacket(
+    Qp& qp,
+    const IngressPacket& ingress) noexcept {
+  const QpReceiveLock recvGuard(qp.receiveLock());
+
+  const Packet& packet = *CHECK_NOTNULL(ingress.packet.get());
+  const auto& rxBaseHeader = packet.getBaseHeader();
+  const auto qpn = rxBaseHeader.getDstQp();
   const uint32_t srcQp = rxBaseHeader.getSrcQp();
   const uint32_t expectedRemoteQp = qp.getRemoteQpNum();
   if (srcQp != expectedRemoteQp) {
@@ -137,124 +147,136 @@ void Receiver::onPacket(
     LOG_FIRST_N(WARNING, 10)
         << "discarding packet on qp " << qpn << " with source qp " << srcQp
         << " not matching expected remote qp " << expectedRemoteQp;
-    return;
+    return nullptr;
   }
 
+  std::unique_ptr<Packet> reply;
+  const auto& opcode = rxBaseHeader.getOpcode();
   if (opcode.isAnAck()) {
-    if (!qp.hasCompletedReceiveSetup()) {
-      // No data has been sent yet, so this ACK is not for this QP.
-      return;
-    }
-    const auto flowId = rxBaseHeader.getFlowId();
-    if (flowId >= qp.getNumTxFlows()) {
-      LOG(WARNING) << "ack for unknown flow id: " << flowId
-                   << " on qp: " << qpn;
-      return;
-    }
-    const AckPacket& ackPacket =
-        *CHECK_NOTNULL(dynamic_cast<const AckPacket*>(&packet));
-    auto rxAckHeader = ackPacket.getAckHeader();
-
-    VLOG(2) << "Ack received for flow id:" << flowId
-            << " cfsn: " << rxAckHeader.getCumulativeFsn()
-            << " maxRcvdFsn: " << rxAckHeader.getMaxRcvdFsn();
-
-    if (qp.usesSingleOwnerRxRing()) {
-      // Hand the ACK to the sender (the TX-state owner) to apply at the QP's
-      // arbiter visit. The receipt time is for the receipt-to-process
-      // diagnostic, so it is on the steady clock; RTT is measured against the
-      // echoed protocol timestamp when the ACK is applied. The receiver does
-      // not touch TX state in this mode.
-      qp.enqueueReceivedAck(flowId, rxAckHeader, steadyNowNs());
-    } else {
-      // Applied here, on transmit state the sender writes at its own visit;
-      // the QP-wide lock is what keeps the two from doing so at once.
-      auto inlineAckGuard = qp.lockForInlineAckApply();
-      qp.updateRemoteActivePortSet(rxAckHeader.getActivePortSet());
-      CHECK_NOTNULL(qp.getTxFlowById(flowId))->processAckPacket(rxAckHeader);
-    }
-
+    onAck(qp, packet, recvGuard);
   } else if (opcode.isData()) {
-    if (qp.shouldSendStartupHrnr()) {
-      // The QP has not reached RTR, so its flows may still be building.
-      LOG_FIRST_N(INFO, 10)
-          << "qp: " << qpn << " is not ready to receive yet, sending HRNR.";
-      recvGuard = {};
-      writeReply(
-          localAddr, gidEntry, ingress.sourceSocketAddress, makeHrnr(packet));
-      return;
-    }
-    RxFlow* rxFlow = qp.getRxFlowById(rxBaseHeader.getFlowId());
-    if (!rxFlow) {
-      const auto numRxFlows = static_cast<uint16_t>(qp.getNumRxFlows());
-      VLOG(1) << "flow id: " << rxBaseHeader.getFlowId()
-              << " not found for qp: " << qpn << " with " << numRxFlows
-              << " flows";
-      recvGuard = {};
-      writeReply(
-          localAddr,
-          gidEntry,
-          ingress.sourceSocketAddress,
-          makeFlowIdNak(packet, numRxFlows));
-      return;
-    }
-
-    auto dataPacket = dynamic_cast<DataPacket const* const>(&packet);
-    DCHECK(dataPacket);
-
-    auto maybeAck = rxFlow->processDataPacket(dataPacket, ingress.tos);
-    if (maybeAck) {
-      maybeAck->setActivePortSet(loadActivePortSet());
-      const AckStatus ackStatus = maybeAck->getAckStatus();
-      if (ackStatus == AckStatus::NAK_ADDRESS_INVALID_ACCESS_ERROR ||
-          ackStatus == AckStatus::NAK_INVALID_REQUEST ||
-          ackStatus == AckStatus::NAK_OPERATIONAL_ERROR) {
-        // Validation failed and the tag it carries is now in error; send the
-        // fatal NAK immediately rather than through the coalescing pending-ack
-        // slot, which a later ack could overwrite.
-        auto reply = makePreparedNak(packet, std::move(maybeAck.value()));
-        recvGuard = {};
-        writeReply(
-            localAddr, gidEntry, ingress.sourceSocketAddress, std::move(reply));
-      } else {
-        VLOG(2) << "Ack prepared for flow id: " << rxFlow->getFlowId()
-                << " cfsn: " << maybeAck.value().getCumulativeFsn()
-                << " maxRcvdFsn: " << maybeAck.value().getMaxRcvdFsn();
-        rxFlow->setPendingAck(
-            std::move(maybeAck.value()), ingress.sourceSocketAddress.getPort());
-      }
-    }
+    reply = onData(qp, ingress, recvGuard);
   } else if (opcode.isRnrCancel()) {
-    const RnrCancelPacket& rnrCancel =
-        *CHECK_NOTNULL(dynamic_cast<const RnrCancelPacket*>(&packet));
-    auto rnrCancelHeader = rnrCancel.getRnrCancelHeader();
-    // Tags can be added until flows exist, and applyRnrCancel reads them
-    // unlocked. Before then the QP has sent no data, so it holds no RNR block.
-    if (!qp.hasCompletedReceiveSetup()) {
-      VLOG(1) << "rnr cancel before flows exist on qp: " << qpn;
-      return;
-    }
-    if (!qp.containsTag(rnrCancelHeader.getTag())) {
-      LOG(WARNING) << "rnr cancel for unknown tag: "
-                   << (int)rnrCancelHeader.getTag() << " on qp: " << qpn;
-      return;
-    }
-    if (qp.usesSingleOwnerRxRing()) {
-      // The cancel stays ordered behind an HRNR that may still be on the ring.
-      qp.enqueueReceivedRnrCancel(rnrCancelHeader);
-    } else {
-      qp.applyRnrCancel(
-          rnrCancelHeader.getTag(), rnrCancelHeader.getPostedCsn(), getNowNs());
-    }
+    onRnrCancel(qp, packet, recvGuard);
   } else {
     LOG(ERROR) << "Received unsupported opcode: " << opcode << " on qp: " << qpn
                << ", sending NAK Invalid Request";
-    recvGuard = {};
-    writeReply(
-        localAddr,
-        gidEntry,
-        ingress.sourceSocketAddress,
-        makeInvalidRequestNak(packet));
+    reply = makeInvalidRequestNak(packet);
+  }
+  return reply;
+}
+
+void Receiver::onAck(
+    Qp& qp,
+    const Packet& packet,
+    const QpReceiveLock& /*receiveLockHeld*/) noexcept {
+  if (!qp.hasCompletedReceiveSetup()) {
+    // No data has been sent yet, so this ACK is not for this QP.
+    return;
+  }
+  const auto& rxBaseHeader = packet.getBaseHeader();
+  const auto flowId = rxBaseHeader.getFlowId();
+  if (flowId >= qp.getNumTxFlows()) {
+    LOG(WARNING) << "ack for unknown flow id: " << flowId
+                 << " on qp: " << rxBaseHeader.getDstQp();
+    return;
+  }
+  const AckPacket& ackPacket =
+      *CHECK_NOTNULL(dynamic_cast<const AckPacket*>(&packet));
+  auto rxAckHeader = ackPacket.getAckHeader();
+
+  VLOG(2) << "Ack received for flow id:" << flowId
+          << " cfsn: " << rxAckHeader.getCumulativeFsn()
+          << " maxRcvdFsn: " << rxAckHeader.getMaxRcvdFsn();
+
+  if (qp.usesSingleOwnerRxRing()) {
+    // Hand the ACK to the sender (the TX-state owner) to apply at the QP's
+    // arbiter visit. The receipt time is for the receipt-to-process
+    // diagnostic, so it is on the steady clock; RTT is measured against the
+    // echoed protocol timestamp when the ACK is applied. The receiver does
+    // not touch TX state in this mode.
+    qp.enqueueReceivedAck(flowId, rxAckHeader, steadyNowNs());
+  } else {
+    // Applied here, on transmit state the sender writes at its own visit;
+    // the QP-wide lock is what keeps the two from doing so at once.
+    auto inlineAckGuard = qp.lockForInlineAckApply();
+    qp.updateRemoteActivePortSet(rxAckHeader.getActivePortSet());
+    CHECK_NOTNULL(qp.getTxFlowById(flowId))->processAckPacket(rxAckHeader);
+  }
+}
+
+std::unique_ptr<AckPacket> Receiver::onData(
+    Qp& qp,
+    const IngressPacket& ingress,
+    const QpReceiveLock& /*receiveLockHeld*/) noexcept {
+  const Packet& packet = *CHECK_NOTNULL(ingress.packet.get());
+  const auto& rxBaseHeader = packet.getBaseHeader();
+  const auto qpn = rxBaseHeader.getDstQp();
+
+  if (qp.shouldSendStartupHrnr()) {
+    // The QP has not reached RTR, so its flows may still be building.
+    LOG_FIRST_N(INFO, 10) << "qp: " << qpn
+                          << " is not ready to receive yet, sending HRNR.";
+    return makeHrnr(packet);
+  }
+  RxFlow* rxFlow = qp.getRxFlowById(rxBaseHeader.getFlowId());
+  if (!rxFlow) {
+    const auto numRxFlows = static_cast<uint16_t>(qp.getNumRxFlows());
+    VLOG(1) << "flow id: " << rxBaseHeader.getFlowId()
+            << " not found for qp: " << qpn << " with " << numRxFlows
+            << " flows";
+    return makeFlowIdNak(packet, numRxFlows);
+  }
+
+  auto dataPacket = dynamic_cast<DataPacket const* const>(&packet);
+  DCHECK(dataPacket);
+
+  auto maybeAck = rxFlow->processDataPacket(dataPacket, ingress.tos);
+  if (maybeAck) {
+    maybeAck->setActivePortSet(loadActivePortSet());
+    const AckStatus ackStatus = maybeAck->getAckStatus();
+    if (ackStatus == AckStatus::NAK_ADDRESS_INVALID_ACCESS_ERROR ||
+        ackStatus == AckStatus::NAK_INVALID_REQUEST ||
+        ackStatus == AckStatus::NAK_OPERATIONAL_ERROR) {
+      // Validation failed and the tag it carries is now in error; send the
+      // fatal NAK immediately rather than through the coalescing pending-ack
+      // slot, which a later ack could overwrite.
+      return makePreparedNak(packet, std::move(maybeAck.value()));
+    }
+    VLOG(2) << "Ack prepared for flow id: " << rxFlow->getFlowId()
+            << " cfsn: " << maybeAck.value().getCumulativeFsn()
+            << " maxRcvdFsn: " << maybeAck.value().getMaxRcvdFsn();
+    rxFlow->setPendingAck(
+        std::move(maybeAck.value()), ingress.sourceSocketAddress.getPort());
+  }
+  return nullptr;
+}
+
+void Receiver::onRnrCancel(
+    Qp& qp,
+    const Packet& packet,
+    const QpReceiveLock& /*receiveLockHeld*/) noexcept {
+  const auto qpn = packet.getBaseHeader().getDstQp();
+  const RnrCancelPacket& rnrCancel =
+      *CHECK_NOTNULL(dynamic_cast<const RnrCancelPacket*>(&packet));
+  auto rnrCancelHeader = rnrCancel.getRnrCancelHeader();
+  // Tags can be added until flows exist, and applyRnrCancel reads them
+  // unlocked. Before then the QP has sent no data, so it holds no RNR block.
+  if (!qp.hasCompletedReceiveSetup()) {
+    VLOG(1) << "rnr cancel before flows exist on qp: " << qpn;
+    return;
+  }
+  if (!qp.containsTag(rnrCancelHeader.getTag())) {
+    LOG(WARNING) << "rnr cancel for unknown tag: "
+                 << (int)rnrCancelHeader.getTag() << " on qp: " << qpn;
+    return;
+  }
+  if (qp.usesSingleOwnerRxRing()) {
+    // The cancel stays ordered behind an HRNR that may still be on the ring.
+    qp.enqueueReceivedRnrCancel(rnrCancelHeader);
+  } else {
+    qp.applyRnrCancel(
+        rnrCancelHeader.getTag(), rnrCancelHeader.getPostedCsn(), getNowNs());
   }
 }
 
