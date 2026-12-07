@@ -16,7 +16,9 @@
 
 #include <libsoftmetaroce/HighResTimer.h>
 
+#include <folly/synchronization/Baton.h>
 #include <folly/system/ThreadName.h>
+#include <algorithm>
 #include <map>
 #include <mutex>
 #include <string>
@@ -41,6 +43,29 @@ HighResTimer::HighResTimer(std::string_view namePrefix) {
     folly::setThreadName(name);
     evb_.loopForever();
   });
+}
+
+void HighResTimer::cancelCallbacks(
+    std::span<const std::reference_wrapper<Callback>> callbacks) {
+  if (!std::ranges::any_of(callbacks, [](const Callback& callback) {
+        return callback.everScheduled_.load(std::memory_order_acquire);
+      })) {
+    return;
+  }
+  CHECK(!evb_.inRunningEventBaseThread())
+      << "batch cancellation must wait off the timer thread";
+  folly::Baton<> canceled;
+  evb_.runInEventBaseThread([this, callbacks, &canceled] {
+    // Timer-thread rearms are deferred to runInLoop; cancel behind those
+    // rearms.
+    evb_.runInLoop([callbacks, &canceled] {
+      for (Callback& callback : callbacks) {
+        callback.cancelTimeout();
+      }
+      canceled.post();
+    });
+  });
+  canceled.wait();
 }
 
 } // namespace libsoftmetaroce

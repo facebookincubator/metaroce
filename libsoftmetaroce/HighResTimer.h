@@ -22,6 +22,7 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <span>
 #include <string_view>
 
 namespace libsoftmetaroce {
@@ -65,6 +66,9 @@ class HighResTimer : public Timer {
     VLOG(2) << "Canceling timeout";
     evb_.runInEventBaseThreadAndWait([callback] { callback->cancelTimeout(); });
   }
+
+  void cancelCallbacks(
+      std::span<const std::reference_wrapper<Callback>> callbacks) override;
 
   void scheduleTimeout(
       const std::chrono::microseconds& newTimeoutUs,
@@ -139,6 +143,8 @@ class HighResTimer : public Timer {
   std::unique_ptr<std::thread> thread_;
   folly::HHWheelTimerHighRes::UniquePtr wheelTimer_;
   std::unique_ptr<TimeoutManager> timeoutMgr_;
+
+  friend class HighResTimerTest_BatchCancellationWaitsForDeferredRearm_Test;
 };
 
 } // namespace libsoftmetaroce

@@ -22,6 +22,8 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
+#include <span>
 #include <utility>
 
 namespace libsoftmetaroce {
@@ -86,6 +88,16 @@ class Timer {
 
   // On return, the callback is neither armed nor running.
   virtual void cancelCallback(Callback* callback) = 0;
+
+  // Cancels each callback as cancelCallback() does. Call off the timer thread
+  // after stopping further scheduling and rearming.
+  virtual void cancelCallbacks(
+      std::span<const std::reference_wrapper<Callback>> callbacks) {
+    fenceCallbacks();
+    for (Callback& callback : callbacks) {
+      cancelCallback(&callback);
+    }
+  }
 
   // Returns once every callback running at the call has returned. A timeout
   // armed before the call still expires.
