@@ -141,7 +141,7 @@ Sender::Sender(
           asyncScope_.add(co_withExecutor(
               sendExecutors_[i].get(),
               folly::coro::co_withCancellation(
-                  cancellationSource_.getToken(), sendLoop())));
+                  cancellationSource_.getToken(), sendLoop(arbiter_))));
         }
       } catch (...) {
         // A partial add leaves started send loops parked in a non-cancellable
@@ -157,19 +157,19 @@ Sender::Sender(
       asyncScope_.add(co_withExecutor(
           std::move(loopExecutor),
           folly::coro::co_withCancellation(
-              cancellationSource_.getToken(), sendLoop())));
+              cancellationSource_.getToken(), sendLoop(arbiter_))));
     }
   }
 }
 
-folly::coro::Task<void> Sender::sendLoop() {
+folly::coro::Task<void> Sender::sendLoop(QpArbiterIface& arbiter) {
   while (true) {
     co_await folly::coro::co_safe_point;
     if (waitToSend_ && !co_await waitToSend_()) {
       co_return;
     }
     QpArbiterIface::ClaimedPacket claimed =
-        co_await arbiter_.claimNextPacketToSend();
+        co_await arbiter.claimNextPacketToSend();
     if (!claimed.packet) {
       co_return; // shutdown: an empty claim tells this consumer to exit.
     }
@@ -181,29 +181,33 @@ folly::coro::Task<void> Sender::sendLoop() {
     bool faulted;
     if (sendmmsgEnabled_) {
       faulted = co_await sendClaimedBatchInRuns(
+          arbiter,
           claimed.qpNum,
           std::move(claimed.packet),
           &Sender::sameMmsgRun,
           &Sender::emitMmsgRun);
     } else if (gsoEnabled_) {
       faulted = co_await sendClaimedBatchInRuns(
+          arbiter,
           claimed.qpNum,
           std::move(claimed.packet),
           &Sender::sameGsoRun,
           &Sender::emitRun);
     } else {
-      faulted =
-          co_await sendClaimedBatch(claimed.qpNum, std::move(claimed.packet));
+      faulted = co_await sendClaimedBatch(
+          arbiter, claimed.qpNum, std::move(claimed.packet));
     }
     (void)faulted;
   }
 }
 
-folly::coro::Task<bool> Sender::yieldForAnotherTurn(uint32_t qpNum) {
+folly::coro::Task<bool> Sender::yieldForAnotherTurn(
+    QpArbiterIface& arbiter,
+    uint32_t qpNum) {
   std::unique_ptr<struct EgressPacket> next;
-  while (!arbiter_.reenqueueQp(qpNum) &&
-         (next = arbiter_.nextPacketOrIdle(qpNum)) != nullptr) {
-    if (co_await writeEgress(std::move(next))) {
+  while (!arbiter.reenqueueQp(qpNum) &&
+         (next = arbiter.nextPacketOrIdle(qpNum)) != nullptr) {
+    if (co_await writeEgress(arbiter, std::move(next))) {
       co_return true;
     }
   }
@@ -211,24 +215,26 @@ folly::coro::Task<bool> Sender::yieldForAnotherTurn(uint32_t qpNum) {
 }
 
 folly::coro::Task<bool> Sender::sendClaimedBatch(
+    QpArbiterIface& arbiter,
     uint32_t qpNum,
     std::unique_ptr<struct EgressPacket> first) {
-  bool faulted = co_await writeEgress(std::move(first));
+  bool faulted = co_await writeEgress(arbiter, std::move(first));
   std::unique_ptr<struct EgressPacket> next;
   uint32_t sent = 1;
   for (; !faulted && sent < sendBatch_ &&
-       (next = arbiter_.nextPacketOrIdle(qpNum)) != nullptr;
+       (next = arbiter.nextPacketOrIdle(qpNum)) != nullptr;
        ++sent) {
-    faulted = co_await writeEgress(std::move(next));
+    faulted = co_await writeEgress(arbiter, std::move(next));
   }
   const bool ranDry = !faulted && sent < sendBatch_;
   if (faulted || ranDry) {
     co_return faulted;
   }
-  co_return co_await yieldForAnotherTurn(qpNum);
+  co_return co_await yieldForAnotherTurn(arbiter, qpNum);
 }
 
 folly::coro::Task<bool> Sender::sendClaimedBatchInRuns(
+    QpArbiterIface& arbiter,
     uint32_t qpNum,
     std::unique_ptr<struct EgressPacket> first,
     SameRunFn sameRun,
@@ -236,27 +242,28 @@ folly::coro::Task<bool> Sender::sendClaimedBatchInRuns(
   // The turn lasts until the batch is sent, so no other send thread can send a
   // flow's later frames ahead of this batch.
   std::vector<std::unique_ptr<struct EgressPacket>> batch =
-      arbiter_.buildBatch(qpNum, std::move(first), sendBatch_);
+      arbiter.buildBatch(qpNum, std::move(first), sendBatch_);
   const bool ranDry = batch.size() < sendBatch_;
-  if (co_await emitInRuns(batch, sameRun, emitRunFn)) {
+  if (co_await emitInRuns(arbiter, batch, sameRun, emitRunFn)) {
     co_return true;
   }
   if (ranDry) {
     // Usually settles the QP. A packet readied during the send is a full batch
     // of one.
     std::unique_ptr<struct EgressPacket> readied =
-        arbiter_.nextPacketOrIdle(qpNum);
+        arbiter.nextPacketOrIdle(qpNum);
     if (!readied) {
       co_return false;
     }
-    if (co_await writeEgress(std::move(readied))) {
+    if (co_await writeEgress(arbiter, std::move(readied))) {
       co_return true;
     }
   }
-  co_return co_await yieldForAnotherTurn(qpNum);
+  co_return co_await yieldForAnotherTurn(arbiter, qpNum);
 }
 
 folly::coro::Task<bool> Sender::emitInRuns(
+    QpArbiterIface& arbiter,
     std::vector<std::unique_ptr<struct EgressPacket>>& batch,
     SameRunFn sameRun,
     EmitRunFn emitRunFn) {
@@ -270,7 +277,7 @@ folly::coro::Task<bool> Sender::emitInRuns(
       ++runEnd;
     }
     // A faulting run already parked the QP, so stop there.
-    if (co_await (this->*emitRunFn)(batch, runStart, runEnd)) {
+    if (co_await (this->*emitRunFn)(arbiter, batch, runStart, runEnd)) {
       co_return true;
     }
     runStart = runEnd;
@@ -279,6 +286,7 @@ folly::coro::Task<bool> Sender::emitInRuns(
 }
 
 folly::coro::Task<bool> Sender::emitRun(
+    QpArbiterIface& arbiter,
     std::vector<std::unique_ptr<struct EgressPacket>>& batch,
     size_t runStart,
     size_t runEnd) {
@@ -292,7 +300,7 @@ folly::coro::Task<bool> Sender::emitRun(
       socket.getGSO() >= 0;
   if (!useGso) {
     for (size_t k = runStart; k < runEnd; ++k) {
-      if (co_await writeEgress(std::move(batch[k]))) {
+      if (co_await writeEgress(arbiter, std::move(batch[k]))) {
         co_return true;
       }
     }
@@ -356,7 +364,7 @@ folly::coro::Task<bool> Sender::emitRun(
       // resurfaces on the per-packet fallback and the RTO covers the drop.
       // batch[chunk]'s frame was already moved into the GSO batch above, so
       // its packet is null here; the handler re-enqueues by qpNum.
-      co_await arbiter_.handleFaultOnEgress(std::move(batch[chunk]), EAGAIN);
+      co_await arbiter.handleFaultOnEgress(std::move(batch[chunk]), EAGAIN);
       co_return true;
     }
   }
@@ -364,6 +372,7 @@ folly::coro::Task<bool> Sender::emitRun(
 }
 
 folly::coro::Task<bool> Sender::emitMmsgRun(
+    QpArbiterIface& arbiter,
     std::vector<std::unique_ptr<struct EgressPacket>>& batch,
     size_t runStart,
     size_t runEnd) {
@@ -374,7 +383,7 @@ folly::coro::Task<bool> Sender::emitMmsgRun(
       socket.canBatchWritem();
   if (!useMmsg) {
     for (size_t k = runStart; k < runEnd; ++k) {
-      if (co_await writeEgress(std::move(batch[k]))) {
+      if (co_await writeEgress(arbiter, std::move(batch[k]))) {
         co_return true;
       }
     }
@@ -411,14 +420,14 @@ folly::coro::Task<bool> Sender::emitMmsgRun(
     // sendmmsg does not return 0 for a non-empty batch, so only -1 is
     // expected; the consumed frames recover via the retransmit timer.
     // flushWritemBatch already logged the failing errno.
-    co_await arbiter_.handleFaultOnEgress(std::move(batch[runStart]), EAGAIN);
+    co_await arbiter.handleFaultOnEgress(std::move(batch[runStart]), EAGAIN);
     co_return true;
   }
   if (static_cast<size_t>(sent) < runEnd - runStart) {
     // Partial sendmmsg: the unsent tail's IOBufs are already consumed, so
     // fault the first unsent packet to re-service the QP; the dropped tail
     // recovers via the retransmit timer.
-    co_await arbiter_.handleFaultOnEgress(
+    co_await arbiter.handleFaultOnEgress(
         std::move(batch[runStart + sent]), EAGAIN);
     co_return true;
   }
@@ -426,6 +435,7 @@ folly::coro::Task<bool> Sender::emitMmsgRun(
 }
 
 folly::coro::Task<bool> Sender::writeEgress(
+    QpArbiterIface& arbiter,
     std::unique_ptr<struct EgressPacket> egressPacket) {
   // writeEgress receives only claimed egress packets.
   auto& egress = *CHECK_NOTNULL(egressPacket.get());
@@ -512,7 +522,7 @@ folly::coro::Task<bool> Sender::writeEgress(
     // The packet was std::move()d above. Ensure the fault handler doesn't use
     // it.
     egress.packet = nullptr;
-    co_await arbiter_.handleFaultOnEgress(std::move(egressPacket), writeErrno);
+    co_await arbiter.handleFaultOnEgress(std::move(egressPacket), writeErrno);
     co_return true;
   }
   co_return false;

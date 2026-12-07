@@ -168,20 +168,23 @@ class Sender : public folly::NonCopyableNonMovable {
       SendWaiter waitToSend = {});
 
   /*
-   * One send loop: claim a QP's built packet from the arbiter, write it,
-   * then release the QP. Runs as the single sender, or as one of N parallel
-   * send loops; the arbiter serializes per-QP servicing either way.
+   * One send loop: claim a QP's built packet from `arbiter`, write it, then
+   * release the QP. Runs as the single sender, or as one of N parallel send
+   * loops; the arbiter serializes per-QP servicing either way.
    */
-  folly::coro::Task<void> sendLoop();
+  folly::coro::Task<void> sendLoop(QpArbiterIface& arbiter);
 
   // Yield the claimed QP for a fair turn; if the ready queue is full, keep
   // sending its packets in place rather than dropping it.
-  folly::coro::Task<bool> yieldForAnotherTurn(uint32_t qpNum);
+  folly::coro::Task<bool> yieldForAnotherTurn(
+      QpArbiterIface& arbiter,
+      uint32_t qpNum);
 
   // Send a short batch while we own this QP: fewer ready-queue round-trips and
   // better cache locality, bounded by sendBatch_ so other QPs still progress
   // and shutdown waits at most one short batch of non-blocking sends.
   folly::coro::Task<bool> sendClaimedBatch(
+      QpArbiterIface& arbiter,
       uint32_t qpNum,
       std::unique_ptr<struct EgressPacket> first);
 
@@ -191,6 +194,7 @@ class Sender : public folly::NonCopyableNonMovable {
   // Emits one run; the coalescing form (writeGSO or sendmmsg) is the emitter's
   // choice.
   using EmitRunFn = folly::coro::Task<bool> (Sender::*)(
+      QpArbiterIface&,
       std::vector<std::unique_ptr<struct EgressPacket>>&,
       size_t,
       size_t);
@@ -198,6 +202,7 @@ class Sender : public folly::NonCopyableNonMovable {
   // Build the whole batch before locking, so the per-socket write lock covers
   // only the emit.
   folly::coro::Task<bool> sendClaimedBatchInRuns(
+      QpArbiterIface& arbiter,
       uint32_t qpNum,
       std::unique_ptr<struct EgressPacket> first,
       SameRunFn sameRun,
@@ -206,6 +211,7 @@ class Sender : public folly::NonCopyableNonMovable {
   // Under sendmmsg the batch is first grouped by socket. Returns true if a run
   // faulted. No run after a faulted one is sent.
   folly::coro::Task<bool> emitInRuns(
+      QpArbiterIface& arbiter,
       std::vector<std::unique_ptr<struct EgressPacket>>& batch,
       SameRunFn sameRun,
       EmitRunFn emitRunFn);
@@ -228,6 +234,7 @@ class Sender : public folly::NonCopyableNonMovable {
   // supports GSO -- then as writeGSO calls each capped at kMaxGsoBytes/
   // kGsoMaxSegments so the kernel never sees an over-size datagram (EMSGSIZE).
   folly::coro::Task<bool> emitRun(
+      QpArbiterIface& arbiter,
       std::vector<std::unique_ptr<struct EgressPacket>>& batch,
       size_t runStart,
       size_t runEnd);
@@ -244,15 +251,21 @@ class Sender : public folly::NonCopyableNonMovable {
   // packet, none a retransmit (which carries a per-packet cmsg), and the socket
   // supports writem -- then as one sendmmsg holding the per-socket write lock.
   folly::coro::Task<bool> emitMmsgRun(
+      QpArbiterIface& arbiter,
       std::vector<std::unique_ptr<struct EgressPacket>>& batch,
       size_t runStart,
       size_t runEnd);
 
   /*
    * Write one built packet to its socket. Returns true if the write faulted
-   * (already handed to the arbiter via handleFaultOnEgress).
+   * (already handed to `arbiter` via handleFaultOnEgress).
    */
   folly::coro::Task<bool> writeEgress(
+      std::unique_ptr<struct EgressPacket> egressPacket) {
+    return writeEgress(arbiter_, std::move(egressPacket));
+  }
+  folly::coro::Task<bool> writeEgress(
+      QpArbiterIface& arbiter,
       std::unique_ptr<struct EgressPacket> egressPacket);
 
   // Injected dependencies (arbiter_ owned by MetaRoceVerbs).
