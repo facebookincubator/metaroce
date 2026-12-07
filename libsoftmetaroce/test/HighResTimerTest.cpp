@@ -204,7 +204,6 @@ TEST(HighResTimerTest, AQueuedArmingReadsAsScheduled) {
 }
 
 TEST(HighResTimerTest, BatchCancellationDisarmsArmedCallbacks) {
-  HighResTimer timer;
   std::atomic<size_t> executed{0};
   std::array callbacks{
       HighResTimer::Callback([&] { ++executed; }),
@@ -212,37 +211,41 @@ TEST(HighResTimerTest, BatchCancellationDisarmsArmedCallbacks) {
       HighResTimer::Callback([&] { ++executed; })};
   const std::array refs{
       std::ref(callbacks[0]), std::ref(callbacks[1]), std::ref(callbacks[2])};
-  for (HighResTimer::Callback& callback : refs) {
-    timer.scheduleTimeout(std::chrono::hours(1), &callback);
+  {
+    HighResTimer timer;
+    for (HighResTimer::Callback& callback : refs) {
+      timer.scheduleTimeout(std::chrono::hours(1), &callback);
+    }
+    timer.cancelCallbacks(refs);
+    for (HighResTimer::Callback& callback : refs) {
+      EXPECT_FALSE(timer.isScheduled(&callback))
+          << "batch cleanup must leave every callback safe to destroy";
+    }
   }
-  timer.cancelCallbacks(refs);
-  for (HighResTimer::Callback& callback : refs) {
-    EXPECT_FALSE(timer.isScheduled(&callback))
-        << "batch cleanup must leave every callback safe to destroy";
-  }
-  timer.stop();
   EXPECT_EQ(executed.load(), 0)
       << "cancellation must not execute a user callback";
 }
 
 TEST(HighResTimerTest, BatchCancellationAcceptsMixedCallbackStates) {
-  HighResTimer timer;
   folly::Baton<> expired;
   HighResTimer::Callback expiredCallback([&] { expired.post(); });
   std::atomic<bool> executed{false};
   HighResTimer::Callback armed([&] { executed = true; });
   HighResTimer::Callback neverScheduled([&] { executed = true; });
-  timer.scheduleTimeout(std::chrono::microseconds(0), &expiredCallback);
-  expired.wait();
-  timer.scheduleTimeout(std::chrono::hours(1), &armed);
-  const std::array callbacks{
-      std::ref(expiredCallback), std::ref(armed), std::ref(neverScheduled)};
-  timer.cancelCallbacks(callbacks);
-  for (HighResTimer::Callback& callback : callbacks) {
-    EXPECT_FALSE(timer.isScheduled(&callback))
-        << "expired and never-scheduled entries must not prevent batch cleanup";
+  {
+    HighResTimer timer;
+    timer.scheduleTimeout(std::chrono::microseconds(0), &expiredCallback);
+    expired.wait();
+    timer.scheduleTimeout(std::chrono::hours(1), &armed);
+    const std::array callbacks{
+        std::ref(expiredCallback), std::ref(armed), std::ref(neverScheduled)};
+    timer.cancelCallbacks(callbacks);
+    for (HighResTimer::Callback& callback : callbacks) {
+      EXPECT_FALSE(timer.isScheduled(&callback))
+          << "expired and never-scheduled entries must not prevent batch "
+             "cleanup";
+    }
   }
-  timer.stop();
   EXPECT_FALSE(executed.load())
       << "canceling a mixed batch must not invoke an armed or unused callback";
 }

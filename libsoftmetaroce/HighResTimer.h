@@ -36,23 +36,6 @@ class HighResTimer : public Timer {
   HighResTimer(HighResTimer&&) = delete;
   HighResTimer& operator=(HighResTimer&&) = delete;
 
-  // Cancel pending callbacks and join the timer thread, leaving this object
-  // intact. Idempotent, so the destructor has no callback to cancel and no
-  // thread to join.
-  void stop() {
-    if (stopped_) {
-      return;
-    }
-    stopped_ = true;
-    evb_.runInEventBaseThreadAndWait([this] {
-      wheelTimer_->cancelAll();
-      evb_.terminateLoopSoon();
-    });
-    if (thread_ && thread_->joinable()) {
-      thread_->join();
-    }
-  }
-
   ~HighResTimer() override {
     stop();
   }
@@ -134,11 +117,16 @@ class HighResTimer : public Timer {
     }
   };
 
-  // Runtime state.
-  // Written only by the owner tearing this down, never on the timer thread.
-  bool stopped_{false};
+  void stop() {
+    evb_.runInEventBaseThreadAndWait([this] {
+      wheelTimer_->cancelAll();
+      evb_.terminateLoopSoon();
+    });
+    if (thread_ && thread_->joinable()) {
+      thread_->join();
+    }
+  }
 
-  // Owned subsystems.
   folly::EventBase evb_;
   std::unique_ptr<std::thread> thread_;
   folly::HHWheelTimerHighRes::UniquePtr wheelTimer_;
