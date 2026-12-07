@@ -878,10 +878,10 @@ bool Qp::checkForRxMessageCompletion(
     }
     const bool everyCsnInSequence =
         tag.handleRxWqeCompletion(*wqe, opType, msn);
-    // Every posn of the message has arrived, so it no longer counts as
-    // partially received, even where its csn is out of sequence.
-    checkRcnActiveOnWqeCompletion();
     if (!everyCsnInSequence) {
+      // Every posn of the message has arrived, so it no longer counts as
+      // partially received, even where its csn is out of sequence.
+      checkRcnActiveOnWqeCompletion();
       return false;
     }
   }

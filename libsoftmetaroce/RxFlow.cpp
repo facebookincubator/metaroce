@@ -266,6 +266,12 @@ std::optional<AckHeader> RxFlow::processNewDataPacket(
   // Precondition: this fsn is new, may be in order or out of order, but
   // the data is to be delivered.
   const auto& dataHeader = packet.getDataHeader();
+  const auto updateRcnActivity = [this, &dataHeader](bool receivedLastPosn) {
+    qp_.updateRcnActiveState(dataHeader.getRateHints());
+    if (receivedLastPosn) {
+      qp_.checkRcnActiveOnWqeCompletion();
+    }
+  };
   const auto fsn = dataHeader.getFsn();
   VLOG(1) << "RxFlow received data packet fsn=" << fsn << " flowId=" << flowId_
           << " qp=" << qp_.getLocalQpNum();
@@ -328,6 +334,7 @@ std::optional<AckHeader> RxFlow::processNewDataPacket(
           << "qp " << qp_.getLocalQpNum() << " tag "
           << static_cast<uint32_t>(dataHeader.getTag()) << " discarding a "
           << opcode << " for msn " << msn << ", a " << wqe->getWorkType();
+      updateRcnActivity(/*receivedLastPosn=*/false);
       return std::nullopt;
     }
   } else {
@@ -396,6 +403,7 @@ std::optional<AckHeader> RxFlow::processNewDataPacket(
     LOG(WARNING)
         << "Received msn: " << msn
         << " for which we have no rwqe; discarding where BRNR is expected";
+    updateRcnActivity(/*receivedLastPosn=*/false);
     return std::nullopt;
   }
 
@@ -593,6 +601,7 @@ std::optional<AckHeader> RxFlow::processNewDataPacket(
     }
   }
 
+  bool receivedLastPosn = false;
   if (!requiresReceive(opcode) && tag != nullptr && !brnrTriggered) {
     // Update CDMSN for plain read and atomic request frames without a receive
     // WQE.
@@ -602,21 +611,25 @@ std::optional<AckHeader> RxFlow::processNewDataPacket(
       return nakTagFailure(RequestValidationError::kInvalidRequest);
     }
   } else if (wqe != nullptr) {
-    // Delivered posns drive completion; READ_IMM_P waits for the peer to ACK
-    // the generated response.
+    // READ_IMM_P waits for the peer to ACK the generated response. Read
+    // the outstanding count before completion can retire the receive WQE.
+    receivedLastPosn =
+        opType != BaseHeader::Opcode::OperationType::READ_IMM_P &&
+        wqe->getOutstandingPosnCount() == 1;
     if (!qp_.checkForRxMessageCompletion(
             wqe, opType, dataHeader.getTag(), msn, posn)) {
       failTag = true;
       return nakTagFailure(RequestValidationError::kInvalidRequest);
     }
-    if (isResponse(opType) && !wqe->hasOutstandingPosns()) {
-      Tag& completedTag = *CHECK_NOTNULL(tag);
-      // Release receive access before waking admission, which may acquire
-      // exclusive retirement access.
-      access.reset();
-      completedTag.signalMsnSpanRoom();
-      completedTag.signalReadAtomicRoom();
-    }
+  }
+  updateRcnActivity(receivedLastPosn);
+  if (wqe != nullptr && isResponse(opType) && !wqe->hasOutstandingPosns()) {
+    Tag& completedTag = *CHECK_NOTNULL(tag);
+    // Release receive access before waking admission, which may acquire
+    // exclusive retirement access.
+    access.reset();
+    completedTag.signalMsnSpanRoom();
+    completedTag.signalReadAtomicRoom();
   }
   return std::nullopt;
 }
@@ -857,7 +870,6 @@ std::optional<AckHeader> RxFlow::processDataPacket(
     if (auto nak = processNewDataPacket(packet)) {
       return nak;
     }
-    qp_.updateRcnActiveState(dataHeader.getRateHints());
   }
 
   // Logged after validation so an invalid new FSN (NAK'd above) is not logged.

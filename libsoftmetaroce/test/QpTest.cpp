@@ -25,6 +25,7 @@
 #include <libsoftmetaroce/HighResTimer.h>
 #include <libsoftmetaroce/ProtocolCompatibility.h>
 #include <libsoftmetaroce/Qp.h>
+#include <libsoftmetaroce/RcnRateHint.h>
 #include <libsoftmetaroce/RxFlow.h>
 #include <libsoftmetaroce/TxFlow.h>
 #include <libsoftmetaroce/modifier/Modifier.h>
@@ -115,7 +116,82 @@ void blockTagAfterProbes(Tag& tag, uint16_t msn, int probes) {
 
 } // namespace
 
-class QpTest : public QpTestBase {};
+class QpTest : public QpTestBase {
+ protected:
+  void testSinglePacketReceiveRate(uint16_t posn, AckStatus expectedStatus) {
+    constexpr uint32_t kNicRateGbps = 800;
+    RcnRateHint rateHint(kNicRateGbps);
+    rateHint.onQpBecameActive();
+    LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
+    struct ibv_qp receiverIbvQp{.pd = &pd};
+    Qp receiver(
+        kSecondQpNum,
+        retxTimer,
+        arbiter,
+        executor,
+        mrs,
+        &cq,
+        &receiverIbvQp,
+        &rateHint);
+    receiver.setMtu(mtu);
+    receiver.addPortPair(
+        folly::IPAddress("fc00::2"), folly::IPAddress("fc00::102"));
+    receiver.setupFlows(1, 1, &mockSender);
+    auto* const tag = receiver.getTag(kMetaRoceInitialTag);
+    ASSERT_NE(tag, nullptr);
+    ASSERT_TRUE(tag->setReceiveSequenceNumbers(
+        {.nextMsn = kFixtureCdmsn + 1, .nextCsn = kFixtureRxCsn}))
+        << "precondition: the packet must bind the first posted receive";
+    const std::array<char, 4> payload{};
+    ASSERT_NE(
+        postInSequenceReceiveWqe(
+            receiver, receiveBuffer.data(), payload.size()),
+        nullptr);
+    auto* const flow = receiver.getRxFlowById(0);
+    ASSERT_NE(flow, nullptr);
+    const DataPacket notification(
+        BaseHeader(
+            BaseHeader::Opcode(BaseHeader::Opcode::OperationType::SEND_LAST),
+            0,
+            0,
+            receiver.getLocalQpNum(),
+            qp.getLocalQpNum()),
+        DataHeader::DataHeaderBuilder()
+            .setFsn(0)
+            .setUna(0)
+            .setPosn(posn)
+            .setMsn(kFixtureCdmsn + 1)
+            .setCsn(kFixtureRxCsn)
+            .setTag(kMetaRoceInitialTag)
+            .setAckRequest(true)
+            .setRateHints(0)
+            .build(),
+        payload.data(),
+        payload.size());
+    const auto ack = flow->processDataPacket(&notification, kEcnECT0);
+    ASSERT_TRUE(ack.has_value())
+        << "the sender needs an ACK to retire the send";
+    ASSERT_EQ(ack->getAckStatus(), expectedStatus)
+        << "precondition: the receiver must accept a valid posn and reject "
+           "an out-of-range posn";
+    if (expectedStatus == AckStatus::ACK) {
+      ASSERT_EQ(ack->getCumulRespDeliveredMsn(), kFixtureCdmsn + 1)
+          << "precondition: the receive must finish";
+      EXPECT_EQ(ack->getRateHints(), kNicRateGbps)
+          << "the ACK must advertise the rate after the receive finishes";
+    }
+    EXPECT_EQ(rateHint.getPerQpRateGbps(), kNicRateGbps)
+        << "an idle QP must not reduce the remaining receiver's rate";
+  }
+};
+
+TEST_F(QpTest, SinglePacketReceiveDoesNotKeepRcnActive) {
+  testSinglePacketReceiveRate(/*posn=*/0, AckStatus::ACK);
+}
+
+TEST_F(QpTest, RejectedReceiveDoesNotActivateRcn) {
+  testSinglePacketReceiveRate(/*posn=*/1, AckStatus::NAK_INVALID_REQUEST);
+}
 
 TEST_F(QpTest, SendRecordsWirePadding) {
   ScopedSuppressedTxTimers suppressTimers;
