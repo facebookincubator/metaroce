@@ -16,6 +16,7 @@
 
 #include <fmt/format.h>
 #include <folly/Executor.h>
+#include <folly/Function.h>
 #include <folly/io/Cursor.h>
 #include <folly/synchronization/Baton.h>
 #include <glog/logging.h>
@@ -803,6 +804,26 @@ std::string renderTrace(const std::vector<GsoWrite>& trace) {
   }
   return out;
 }
+
+// Notifies when a QP becomes idle through nextPacketOrIdle returning null, so a
+// multi-phase test can wait for a dry turn to finish before posting more work.
+class IdleNotifyingArbiter final : public ConcurrentQpArbiter {
+ public:
+  explicit IdleNotifyingArbiter(folly::Function<void()> onIdle)
+      : onIdle_(std::move(onIdle)) {}
+
+  std::unique_ptr<struct EgressPacket> nextPacketOrIdle(
+      uint32_t qpNum) override {
+    auto packet = ConcurrentQpArbiter::nextPacketOrIdle(qpNum);
+    if (!packet) {
+      onIdle_();
+    }
+    return packet;
+  }
+
+ private:
+  folly::Function<void()> onIdle_;
+};
 } // namespace
 
 /*
@@ -842,6 +863,7 @@ void runGsoFastStartTrace(uint16_t packetsPerVisit) {
   std::condition_variable traceCv;
   std::vector<GsoWrite> trace;
   uint64_t packetsWritten = 0;
+  bool phase1Idle = false;
 
   auto record =
       [&](const folly::SocketAddress& to, uint64_t packets, bool coalesced) {
@@ -858,6 +880,26 @@ void runGsoFastStartTrace(uint16_t packetsPerVisit) {
       return packetsWritten >= target;
     });
   };
+  auto waitForPhase1Idle =
+      [&traceMutex, &traceCv, &packetsWritten, &phase1Idle, kFastStartPackets] {
+        std::unique_lock<std::mutex> lock(traceMutex);
+        return traceCv.wait_for(
+            lock,
+            std::chrono::seconds(30),
+            [&packetsWritten, &phase1Idle, kFastStartPackets] {
+              return packetsWritten >= kFastStartPackets && phase1Idle;
+            });
+      };
+  auto onIdle =
+      [&traceMutex, &traceCv, &packetsWritten, &phase1Idle, kFastStartPackets] {
+        {
+          std::lock_guard<std::mutex> lock(traceMutex);
+          if (packetsWritten >= kFastStartPackets) {
+            phase1Idle = true;
+          }
+        }
+        traceCv.notify_all();
+      };
   // For the timeout diagnostics below: those fire while the send threads are
   // still recording, so the trace has to be read under the lock.
   auto renderTraceLocked = [&] {
@@ -898,7 +940,7 @@ void runGsoFastStartTrace(uint16_t packetsPerVisit) {
   struct ibv_qp ibvQpStorage{};
 
   std::vector<std::unique_ptr<char[]>> payloads;
-  ConcurrentQpArbiter arbiter;
+  IdleNotifyingArbiter arbiter(std::move(onIdle));
   const folly::Executor::KeepAlive<> executor;
   Sender sender(
       arbiter,
@@ -935,11 +977,13 @@ void runGsoFastStartTrace(uint16_t packetsPerVisit) {
     payloads.push_back(std::move(payload));
   };
 
-  // Phase 1: exactly the fast-start traffic, so the QP runs dry there.
+  // Phase 1: exactly the fast-start traffic, so the QP runs dry and goes idle
+  // before Phase 3 posts new work; otherwise Phase 1's ran-dry tail can pick up
+  // the first Phase 3 packet as a single uncoalesced write.
   postPackets(kFastStartPackets);
-  ASSERT_TRUE(waitForPackets(kFastStartPackets))
+  ASSERT_TRUE(waitForPhase1Idle())
       << "fast start should have placed " << kFastStartPackets
-      << " packets; trace: " << renderTraceLocked();
+      << " packets and left the QP idle; trace: " << renderTraceLocked();
   const size_t fastStartWrites = [&] {
     std::lock_guard<std::mutex> lock(traceMutex);
     return trace.size();
