@@ -437,10 +437,9 @@ class ReceiverTest : public ::testing::Test {
         std::make_shared<LimitedTestSender>(*arbiter, std::move(maker));
     mockSender_->setLimitNumSockets(socketLimit);
     qp->setupFlows(1, rxFlowCount, mockSender_.get());
-    const bool configured =
-        qp->getTag(kMetaRoceInitialTag)
-            ->setReceiveSequenceNumbers(
-                {.nextMsn = kFixtureCdmsn + 1, .nextCsn = kFixtureRxCsn});
+    const bool configured = qp->getTag(kMetaRoceInitialTag)
+                                ->setReceiveSequenceNumbers(
+                                    {.nextMsn = msn, .nextCsn = kFixtureRxCsn});
     CHECK(configured) << "the queue pair must carry the sequencing the cases "
                          "are written against";
     qp->setIbvQpState(IBV_QPS_RTR);
@@ -661,6 +660,23 @@ class ReceiverTest : public ::testing::Test {
             .build();
     mockReceiver_->simulateReceivePacket(
         std::make_unique<AckPacket>(baseHeader, ackHeader), kEcnECT0);
+  }
+
+  // Returns RESERVED where the responder queues no ack for the packet.
+  AckStatus ackStatusAfter(std::unique_ptr<Packet> packet) {
+    mockReceiver_->simulateReceivePacket(std::move(packet), kEcnECT0);
+    auto lockedMap = qpNumToQp_.rlock();
+    auto egressPacket =
+        lockedMap->at(dstQp)->getRxFlowById(flowId)->getNextAckToSend();
+    EXPECT_NE(egressPacket, nullptr)
+        << "the responder should answer every packet of the message";
+    auto* ackPacket = egressPacket == nullptr
+        ? nullptr
+        : dynamic_cast<AckPacket*>(egressPacket->packet.get());
+    EXPECT_NE(ackPacket, nullptr)
+        << "the responder's answer should be an acknowledgment";
+    return ackPacket == nullptr ? AckStatus::RESERVED
+                                : ackPacket->getAckHeader().getAckStatus();
   }
 
   static AckStatus replyStatus(const std::unique_ptr<folly::IOBuf>& buf) {
@@ -2290,22 +2306,6 @@ TEST_F(ReceiverTest, APacketOfAMessageAlreadyAckedIsNotRefused) {
   // The acks are read back below.
   EXPECT_CALL(*mockSocket_, write(_, _)).Times(AnyNumber());
 
-  auto ackStatusAfter = [this](std::unique_ptr<Packet> packet) {
-    mockReceiver_->simulateReceivePacket(std::move(packet), kEcnECT0);
-    auto lockedMap = qpNumToQp_.rlock();
-    auto egressPacket =
-        lockedMap->at(dstQp)->getRxFlowById(flowId)->getNextAckToSend();
-    EXPECT_NE(egressPacket, nullptr)
-        << "the responder should answer every packet of the message";
-    auto* ackPacket = egressPacket == nullptr
-        ? nullptr
-        : dynamic_cast<AckPacket*>(egressPacket->packet.get());
-    EXPECT_NE(ackPacket, nullptr)
-        << "the responder's answer should be an acknowledgment";
-    return ackPacket == nullptr ? AckStatus::RESERVED
-                                : ackPacket->getAckHeader().getAckStatus();
-  };
-
   ASSERT_EQ(
       ackStatusAfter(buildTestDataPacket(
           srcQp,
@@ -2334,6 +2334,81 @@ TEST_F(ReceiverTest, APacketOfAMessageAlreadyAckedIsNotRefused) {
       AckStatus::ACK)
       << "the responder should ack the message's second packet: the receive "
          "its first packet found stays matched, so there is nothing to refuse";
+}
+
+TEST_F(ReceiverTest, MessagesAcrossAnMsnWrapAreDeliveredAndAcked) {
+  msn = 0xFFFF;
+  qpNumToQp_.wlock()->clear();
+  buildQp();
+  constexpr uint32_t kSize = 64;
+  std::string region(2 * kSize, '\0');
+  auto* mr = mrs.reg_mr(
+      nullptr,
+      region.data(),
+      region.size(),
+      IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE);
+  ASSERT_NE(mr, nullptr);
+  char recvBuffer[kSize] = {};
+  postReceiveWqe(recvBuffer, kSize);
+  std::vector<AckStatus> replies;
+  recordReplyStatuses(replies);
+
+  std::string lastPayload(kSize, 'L');
+  std::string wrappedPayload(kSize, 'W');
+  const std::string sendPayload(kSize, 'S');
+  EXPECT_EQ(
+      ackStatusAfter(buildTestWritePacket(
+          srcQp,
+          dstQp,
+          flowId,
+          fsn,
+          0xFFFF,
+          reinterpret_cast<uint64_t>(region.data()),
+          mr->rkey,
+          lastPayload.data(),
+          kSize)),
+      AckStatus::ACK)
+      << "the responder should ack the write at the last msn before the wrap";
+  EXPECT_EQ(
+      ackStatusAfter(buildTestWritePacket(
+          srcQp,
+          dstQp,
+          flowId,
+          static_cast<uint16_t>(fsn + 1),
+          0x0000,
+          reinterpret_cast<uint64_t>(region.data() + kSize),
+          mr->rkey,
+          wrappedPayload.data(),
+          kSize)),
+      AckStatus::ACK)
+      << "msn 0 follows msn 0xFFFF, so the responder should ack the write "
+         "there rather than BRNR it as a duplicate";
+  EXPECT_EQ(
+      ackStatusAfter(buildTestDataPacket(
+          srcQp,
+          dstQp,
+          flowId,
+          static_cast<uint16_t>(fsn + 2),
+          0x0001,
+          /*tag=*/0,
+          /*posn=*/0,
+          sendPayload.data(),
+          kSize)),
+      AckStatus::ACK)
+      << "the responder should ack a send after the wrap and give it the "
+         "posted receive";
+
+  EXPECT_EQ(region, lastPayload + wrappedPayload)
+      << "the responder should place the bytes of both writes";
+  EXPECT_EQ(std::string(recvBuffer, kSize), sendPayload)
+      << "the responder should scatter the send into the posted receive";
+  EXPECT_EQ(
+      qpNumToQp_.rlock()->at(dstQp)->getTag(kMetaRoceInitialTag)->getCDMSN(),
+      0x0001)
+      << "the responder should complete every message through the send in msn "
+         "order, so its cumulative delivered msn crosses the wrap";
+  EXPECT_TRUE(replies.empty())
+      << "the responder should send no NAK for messages across the wrap";
 }
 
 TEST_F(ReceiverTest, AMessageMissingOnOneTagHoldsNoCompletionOnAnother) {
