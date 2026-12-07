@@ -219,10 +219,14 @@ bool Tag::setReceiveSequenceNumbers(SequenceNumbers numbering) {
 }
 
 [[nodiscard]] bool Tag::hasPendingWqes() const {
-  if (!remoteMsnToWqe_.rlock()->empty()) {
+  if (hasResponderSends()) {
     return true;
   }
   return msnSpan_.rlock()->hasPending();
+}
+
+[[nodiscard]] bool Tag::hasResponderSends() const {
+  return !remoteMsnToWqe_.rlock()->empty();
 }
 
 bool Tag::tryReserveSendQueueEntry() {

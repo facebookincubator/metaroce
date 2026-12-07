@@ -12346,4 +12346,181 @@ TEST_F(QpTest, DataAndAckClaimingPathsAreSeparate) {
          "the QP to idle";
 }
 
+TEST_F(QpTest, ReceivingReadRequestFrameWakesDataArbiter) {
+  createAlwaysSendingMockCongestionController(qp);
+  LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
+  qp.setupFlows(1, 1, &mockSender);
+
+  std::vector<char> readBuffer(mtu, 'R');
+  struct ibv_mr* mr = mrs.reg_mr(
+      &pd,
+      readBuffer.data(),
+      readBuffer.size(),
+      IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_READ);
+  ASSERT_NE(mr, nullptr);
+
+  auto* flow = qp.getRxFlowById(0);
+  flow->getRxState().rcvNxt = 1;
+  const BaseHeader baseHeader =
+      BaseHeader::BaseHeaderBuilder()
+          .setSrcQp(qp.getRemoteQpNum())
+          .setDstQp(qp.getLocalQpNum())
+          .setFlowId(0)
+          .setOpcode(
+              BaseHeader::Opcode(BaseHeader::Opcode::OperationType::READ))
+          .setVersion(0)
+          .build();
+  const DataHeader dataHeader = DataHeader::DataHeaderBuilder()
+                                    .setFsn(1)
+                                    .setUna(1)
+                                    .setPosn(0)
+                                    .setMsn(initialTag->getCDMSN() + 1)
+                                    .setAckRequest(true)
+                                    .build();
+  const ReadWriteHeader rwHeader =
+      ReadWriteHeader::ReadWriteHeaderBuilder()
+          .setMessageAddr(reinterpret_cast<uint64_t>(readBuffer.data()))
+          .setKey(mr->rkey)
+          .setMessageLength(static_cast<uint32_t>(mtu))
+          .build();
+  ReadWritePacket readPacket(baseHeader, dataHeader, rwHeader, nullptr, 0);
+
+  folly::ManualExecutor manualExec;
+  auto claimFuture =
+      folly::coro::co_withExecutor(&manualExec, arbiter.claimNextPacketToSend())
+          .start();
+  manualExec.drain();
+  ASSERT_FALSE(claimFuture.isReady())
+      << "precondition: arbiter has no ready packet before the READ frame "
+         "arrives";
+
+  ASSERT_TRUE(flow->processDataPacket(&readPacket, kEcnECT0).has_value())
+      << "precondition: incoming READ frame with ackRequest produces an ACK";
+  manualExec.drain();
+  ASSERT_TRUE(claimFuture.isReady())
+      << "receiving a READ request frame must wake the data arbiter so the "
+         "queued response is transmitted";
+  auto claimed = std::move(claimFuture).get();
+  ASSERT_NE(claimed.packet, nullptr);
+  EXPECT_EQ(
+      claimed.packet->packet->getBaseHeader().getOpcode().operationType(),
+      BaseHeader::Opcode::OperationType::READ_RESP)
+      << "the woken data arbiter must emit the queued READ_RESP";
+
+  EXPECT_TRUE(mrs.dereg_mr(*mr));
+}
+
+TEST_F(QpTest, ClosingGapOverDeferredAtomicWakesDataArbiter) {
+  createAlwaysSendingMockCongestionController(qp);
+  LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
+  qp.setupFlows(1, 1, &mockSender);
+
+  alignas(8) std::array<char, 4096> targetBuf{};
+  auto* target = reinterpret_cast<uint64_t*>(targetBuf.data());
+  *target = 100;
+  struct ibv_mr* mr = mrs.reg_mr(
+      &pd,
+      targetBuf.data(),
+      targetBuf.size(),
+      IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE |
+          IBV_ACCESS_REMOTE_ATOMIC);
+  ASSERT_NE(mr, nullptr);
+
+  auto* flow = qp.getRxFlowById(0);
+  flow->getRxState().rcvNxt = 1;
+  const uint16_t writeMsn = initialTag->getCDMSN() + 1;
+  const uint16_t atomicMsn = writeMsn + 1;
+
+  // Deliver MSN 2 (atomic) out of order first: deferred until MSN 1 arrives.
+  const BaseHeader atomicBase =
+      BaseHeader::BaseHeaderBuilder()
+          .setSrcQp(qp.getRemoteQpNum())
+          .setDstQp(qp.getLocalQpNum())
+          .setFlowId(0)
+          .setOpcode(
+              BaseHeader::Opcode(
+                  BaseHeader::Opcode::OperationType::ATOMIC_FETCH_ADD))
+          .setVersion(0)
+          .build();
+  const DataHeader atomicData = DataHeader::DataHeaderBuilder()
+                                    .setFsn(2)
+                                    .setUna(1)
+                                    .setPosn(0)
+                                    .setMsn(atomicMsn)
+                                    .setAckRequest(true)
+                                    .build();
+  const AtomicHeader atomicHdr =
+      AtomicHeader::AtomicHeaderBuilder()
+          .setRemoteAddr(reinterpret_cast<uint64_t>(target))
+          .setRkey(mr->rkey)
+          .setSwapOrAddData(42)
+          .setCompareData(0)
+          .build();
+  AtomicPacket atomicPacket(atomicBase, atomicData, atomicHdr);
+
+  folly::ManualExecutor manualExec;
+  auto claimFuture =
+      folly::coro::co_withExecutor(&manualExec, arbiter.claimNextPacketToSend())
+          .start();
+  manualExec.drain();
+
+  ASSERT_TRUE(flow->processDataPacket(&atomicPacket, kEcnECT0).has_value())
+      << "precondition: incoming atomic frame with ackRequest produces an ACK";
+  manualExec.drain();
+  EXPECT_FALSE(claimFuture.isReady())
+      << "a deferred out-of-order atomic has no response queued yet and must "
+         "not wake the data arbiter";
+  EXPECT_EQ(*target, 100u)
+      << "precondition: atomic waits for earlier MSN before executing";
+
+  // Deliver MSN 1 (write at offset 64): closes the cdmsn gap and executes the
+  // deferred atomic.
+  std::vector<char> writePayload(16, 'W');
+  const BaseHeader writeBase =
+      BaseHeader::BaseHeaderBuilder()
+          .setSrcQp(qp.getRemoteQpNum())
+          .setDstQp(qp.getLocalQpNum())
+          .setFlowId(0)
+          .setOpcode(
+              BaseHeader::Opcode(BaseHeader::Opcode::OperationType::WRITE))
+          .setVersion(0)
+          .build();
+  const DataHeader writeData = DataHeader::DataHeaderBuilder()
+                                   .setFsn(1)
+                                   .setUna(1)
+                                   .setPosn(0)
+                                   .setMsn(writeMsn)
+                                   .setAckRequest(true)
+                                   .build();
+  const ReadWriteHeader writeRw =
+      ReadWriteHeader::ReadWriteHeaderBuilder()
+          .setMessageAddr(reinterpret_cast<uint64_t>(targetBuf.data() + 64))
+          .setKey(mr->rkey)
+          .setMessageLength(static_cast<uint32_t>(writePayload.size()))
+          .build();
+  ReadWritePacket writePacket(
+      writeBase,
+      writeData,
+      writeRw,
+      folly::IOBuf::copyBuffer(writePayload.data(), writePayload.size()),
+      writePayload.size());
+
+  ASSERT_TRUE(flow->processDataPacket(&writePacket, kEcnECT0).has_value())
+      << "precondition: incoming WRITE frame with ackRequest produces an ACK";
+  manualExec.drain();
+  ASSERT_TRUE(claimFuture.isReady())
+      << "closing a cdmsn gap over a deferred atomic must wake the data "
+         "arbiter to emit ATOMIC_ACK_RESP";
+  auto claimed = std::move(claimFuture).get();
+  ASSERT_NE(claimed.packet, nullptr);
+  EXPECT_EQ(
+      claimed.packet->packet->getBaseHeader().getOpcode().operationType(),
+      BaseHeader::Opcode::OperationType::ATOMIC_ACK_RESP)
+      << "the woken data arbiter must emit the deferred atomic's response";
+  EXPECT_EQ(*target, 142u)
+      << "the deferred fetch-add must execute when the gap closes";
+
+  EXPECT_TRUE(mrs.dereg_mr(*mr));
+}
+
 } // namespace libsoftmetaroce

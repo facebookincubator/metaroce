@@ -279,12 +279,17 @@ std::optional<AckHeader> RxFlow::processNewDataPacket(
 
   // Declared before the acquisition below so that they outlive it: on every
   // path out of here the tag is released first, and only then does the guard
-  // apply what was recorded, which needs it exclusively.
+  // apply what was recorded, which needs it exclusively or signals the arbiter.
   bool failTag = false;
+  bool brnrTriggered = false;
   std::optional<FailedMessage> failedMessage;
-  auto applyFailureOnceReleased = folly::makeGuard([&] {
+  auto applyDeferredOnceReleased = folly::makeGuard([&] {
     if (failTag) {
       enterTagErrorAndFlushReceives(*CHECK_NOTNULL(tag), failedMessage);
+    } else if (
+        !brnrTriggered && !isResponse(opType) && tag != nullptr &&
+        tag->hasResponderSends()) {
+      qp_.signalReadyAsync();
     }
   });
 
@@ -308,7 +313,6 @@ std::optional<AckHeader> RxFlow::processNewDataPacket(
   }
 
   Wqe* wqe = nullptr;
-  bool brnrTriggered = false;
   if (tag == nullptr) {
     brnrTriggered = true;
     VLOG(1) << "data packet for unknown Tag: " << dataHeader.getTag()

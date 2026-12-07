@@ -157,6 +157,8 @@ class Tag {
   // in sequence and commit in that order, so the work outstanding is the run
   // starting one past the last committed msn: ask whether that one is here.
   [[nodiscard]] bool hasPendingWqes() const;
+  // Whether this tag holds any unretired read response or atomic ack.
+  [[nodiscard]] bool hasResponderSends() const;
   // Returns whether the post left the sender work to transmit. Caller holds
   // the Tag semaphore; a post landing on a tag already in error takes the
   // WQE-retirement guard here to retire settled work.
