@@ -270,6 +270,31 @@ CO_TEST(ConcurrentQpArbiterTest, StaleSignalForRemovedQpDroppedAndCounted) {
   co_await arbiter.shutdown();
 }
 
+CO_TEST(ConcurrentQpArbiterTest, SignalAfterStopServicingQpIsDropped) {
+  ConcurrentQpArbiter arbiter;
+  constexpr uint32_t kStoppedQpNum = 1; // enqueued first, so claimed first
+  constexpr uint32_t kLiveQpNum = 2;
+  auto* stoppedSignal = arbiter.addQp(
+      kStoppedQpNum, [&]() { return makeTestPacket(kStoppedQpNum); });
+  auto* liveSignal =
+      arbiter.addQp(kLiveQpNum, [&]() { return makeTestPacket(kLiveQpNum); });
+
+  arbiter.stopServicingQp(kStoppedQpNum);
+  // Timer callbacks may still signal before removeQp().
+  stoppedSignal->postSignal();
+  liveSignal->postSignal();
+
+  auto claimed = co_await arbiter.claimNextPacketToSend();
+  EXPECT_EQ(claimed.qpNum, kLiveQpNum)
+      << "the arbiter no longer services the stopped QP, so its teardown can "
+         "proceed without a build reaching into it";
+  EXPECT_EQ(arbiter.getStaleSignalDropCount(), 1u)
+      << "the stopped QP's signal is dropped and counted like a removed one";
+  arbiter.removeQp(kStoppedQpNum);
+
+  co_await arbiter.shutdown();
+}
+
 CO_TEST(ConcurrentQpArbiterTest, ShutdownUnblocksClaimWithEmptyPacket) {
   ConcurrentQpArbiter arbiter;
   co_await arbiter.shutdown();

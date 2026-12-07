@@ -70,6 +70,14 @@ QpArbiterIface::ReadySignal* QpArbiter::addQp(
       });
 }
 
+void QpArbiter::stopServicingQp(uint32_t qpNum) {
+  withCoroMutexHeld(arbiterMutex_, [&] {
+    qpNumToCallback_.erase(qpNum);
+    qpNumToAckApplier_.erase(qpNum);
+    readyQpNums_.erase(qpNum);
+  });
+}
+
 void QpArbiter::removeQp(uint32_t qpNum) {
   withCoroMutexHeld(arbiterMutex_, [&] {
     qpNumToCallback_.erase(qpNum);
@@ -212,11 +220,12 @@ QpArbiter::waitForAndGetNextPacketToSend(uint32_t* claimedQpNum) {
     nextQpNumToSendOn_ = *nextIt;
     auto callbackIt = qpNumToCallback_.find(nextQpNumToSendOn_);
     if (callbackIt == qpNumToCallback_.end()) {
-      // This qpNum was signalled, then removeQp() cleared its callback before
-      // the arbiter reached it here. Skip and count it rather than deref null.
+      // This qpNum was signalled, then stopServicingQp() or removeQp() cleared
+      // its callback before the arbiter reached it here. Skip and count it
+      // rather than deref null.
       LOG_FIRST_N(WARNING, 10)
           << "arbiter: ready qp " << nextQpNumToSendOn_
-          << " has no callback (removed after signal); dropping";
+          << " has no callback (stopped or removed after signal); dropping";
       staleSignalDropCount_.fetch_add(1, std::memory_order_relaxed);
       readyQpNums_.erase(nextQpNumToSendOn_);
       arbiterMutex_.unlock();

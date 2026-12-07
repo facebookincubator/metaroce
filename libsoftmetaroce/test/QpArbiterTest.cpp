@@ -279,6 +279,33 @@ CO_TEST(QpArbiterTest, StaleSignalForRemovedQpIsDroppedAndCounted) {
   co_await arbiter.shutdown();
 }
 
+CO_TEST(QpArbiterTest, SignalAfterStopServicingQpIsDropped) {
+  QpArbiter arbiter;
+  constexpr uint32_t kStoppedQpNum = 1; // smaller qpNum is selected first
+  constexpr uint32_t kLiveQpNum = 2;
+  auto* stoppedSignal = arbiter.addQp(
+      kStoppedQpNum, [&]() { return makeArbiterTestPacket(kStoppedQpNum); });
+  auto* liveSignal = arbiter.addQp(
+      kLiveQpNum, [&]() { return makeArbiterTestPacket(kLiveQpNum); });
+
+  arbiter.stopServicingQp(kStoppedQpNum);
+  // Timer callbacks may still signal before removeQp().
+  stoppedSignal->postSignal();
+  liveSignal->postSignal();
+
+  auto pkt = co_await arbiter.waitForAndGetNextPacketToSend();
+  CO_ASSERT_NE(pkt, nullptr)
+      << "a signal from a stopped QP must not stall the live QP behind it";
+  EXPECT_EQ(pkt->qpNum, kLiveQpNum)
+      << "the arbiter no longer services the stopped QP, so its teardown can "
+         "proceed without a build reaching into it";
+  EXPECT_EQ(arbiter.getStaleSignalDropCount(), 1u)
+      << "the stopped QP's signal is dropped and counted like a removed one";
+  arbiter.removeQp(kStoppedQpNum);
+
+  co_await arbiter.shutdown();
+}
+
 // Overrides nextPacketOrIdle alone, so buildBatch is the interface's.
 class PacketsLeftArbiter : public QpArbiter {
  public:

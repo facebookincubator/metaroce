@@ -37,10 +37,7 @@ class QpArbiterIface {
  public:
   virtual ~QpArbiterIface() = default;
 
-  // Handle returned by addQp() through which a QP marks itself ready to send,
-  // without a qpNum lookup. The QP holds it for its lifetime; it is owned by
-  // the arbiter and valid until removeQp(). Signaling after removeQp() is
-  // unsupported. Implementations make this as cheap as they can.
+  // Marks a QP ready to send. Owned by the arbiter; valid until removeQp().
   class ReadySignal {
    public:
     virtual ~ReadySignal() = default;
@@ -72,8 +69,11 @@ class QpArbiterIface {
         qpNum, std::move(getNextPacketCallback), folly::Function<bool()>{});
   }
 
-  // Remove a QP. Must happen before the QP is deallocated; invalidates the QP's
-  // ReadySignal handle.
+  // Prevents further sender visits and waits for any visit in progress.
+  // The readiness handle remains valid; subsequent signals are ignored.
+  virtual void stopServicingQp(uint32_t qpNum) = 0;
+
+  // Waits for sender visits to finish and invalidates the readiness handle.
   virtual void removeQp(uint32_t qpNum) = 0;
 
   // Stop servicing QPs and release any consumers blocked waiting for work.

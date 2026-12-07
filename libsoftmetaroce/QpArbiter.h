@@ -66,6 +66,8 @@ class QpArbiter : public QpArbiterIface {
       folly::Function<bool()> applyHandedOffAcksCallback) override;
   using QpArbiterIface::addQp;
 
+  void stopServicingQp(uint32_t qpNum) override;
+
   // Remove a Qp from the arbiter. Make sure this is done before the Qp is
   // deallocated elsewhere; invalidates the QP's ReadySignal handle.
   void removeQp(uint32_t qpNum) override;

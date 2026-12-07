@@ -60,6 +60,7 @@ class ConcurrentQpArbiter : public QpArbiterIface {
           getNextPacketCallback,
       folly::Function<bool()> applyHandedOffAcksCallback) override;
   using QpArbiterIface::addQp;
+  void stopServicingQp(uint32_t qpNum) override;
   void removeQp(uint32_t qpNum) override;
   folly::coro::Task<void> shutdown() override;
 
@@ -125,6 +126,8 @@ class ConcurrentQpArbiter : public QpArbiterIface {
     folly::Function<std::unique_ptr<struct EgressPacket>(void)> buildNextPacket;
     // May not be set in tests that register a QP directly.
     folly::Function<bool()> applyHandedOffAcks;
+    // Written under the exclusive registry lock, read under the shared one.
+    bool servicingStopped{false};
     alignas(folly::hardware_destructive_interference_size)
         std::atomic<uint64_t> pending{0};
     // `pending` snapshotted right before the build; nextPacketOrIdle (and the
@@ -136,8 +139,8 @@ class ConcurrentQpArbiter : public QpArbiterIface {
     void signal() noexcept;
   };
 
-  // Returns nullptr if the QP was removed while queued or mid-turn. The caller
-  // must hold the registry read lock while using the returned pointer.
+  // Returns nullptr if servicing stopped while the QP was queued or mid-turn.
+  // The caller must hold the registry read lock while using the pointer.
   RegisteredQp* FOLLY_NULLABLE
   findSignaledQp(uint32_t qpNum, const RegistryReadLock& registryHeld);
   // Returns nullptr only after settling the QP to idle.

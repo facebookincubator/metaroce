@@ -66,6 +66,15 @@ QpArbiterIface::ReadySignal* ConcurrentQpArbiter::addQp(
   return &it->second;
 }
 
+void ConcurrentQpArbiter::stopServicingQp(uint32_t qpNum) {
+  // Exclusive lock waits out any sender visit in progress before servicing
+  // stops.
+  std::unique_lock lock(registryMutex_);
+  if (auto it = registeredQps_.find(qpNum); it != registeredQps_.end()) {
+    it->second.servicingStopped = true;
+  }
+}
+
 void ConcurrentQpArbiter::removeQp(uint32_t qpNum) {
   // Exclusive lock waits out any in-flight build before the entry is freed.
   std::unique_lock lock(registryMutex_);
@@ -156,7 +165,7 @@ ConcurrentQpArbiter::findSignaledQp(
     uint32_t qpNum,
     const RegistryReadLock& /*registryHeld*/) {
   auto it = registeredQps_.find(qpNum);
-  if (it == registeredQps_.end()) {
+  if (it == registeredQps_.end() || it->second.servicingStopped) {
     staleSignalDropCount_.fetch_add(1, std::memory_order_relaxed);
     return nullptr;
   }
@@ -219,9 +228,9 @@ folly::coro::Task<void> ConcurrentQpArbiter::handleFaultOnEgress(
     // Socket buffer full: recover as with ordinary packet loss.
     std::shared_lock lock(registryMutex_);
     auto it = registeredQps_.find(failed->qpNum);
-    if (it == registeredQps_.end()) {
-      // QP removed between claim and fault; no QP to re-signal. Count it so
-      // this rare race stays visible at teardown.
+    if (it == registeredQps_.end() || it->second.servicingStopped) {
+      // Servicing stopped between claim and fault; no QP to re-signal. Count it
+      // so this rare race stays visible at teardown.
       staleSignalDropCount_.fetch_add(1, std::memory_order_relaxed);
       co_return;
     }
