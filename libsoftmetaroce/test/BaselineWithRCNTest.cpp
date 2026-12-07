@@ -242,6 +242,28 @@ TEST_F(BaselineWithRCNTest, RcnReductionIndependentOfBeta) {
          "independent of beta(3)";
 }
 
+TEST_F(BaselineWithRCNTest, RcnCapFloorOnlyBindsBelowTheRateDerivedCap) {
+  gflags::FlagSaver flags;
+  FLAGS_libsoftmetaroce_rcn_qwnd_max_floor = 2;
+  TestableBaselineWithRCN cc(kEpsilon, kBeta, kGammaNumerator, kOmegaNs);
+  cc.onFlowAdded(kFlowId);
+
+  cc.onPacketSent(kFlowId);
+  cc.onPacketAck(kFlowId, makeAck(1, 0, 8'000, kOneGbps));
+  EXPECT_EQ(cc.getQwndMax(), 2)
+      << "the floor keeps a sub-packet rate-delay product from setting the cap";
+
+  cc.onPacketSent(kFlowId);
+  cc.onPacketAck(kFlowId, makeAck());
+  EXPECT_EQ(cc.getQwndMax(), 31)
+      << "changing the floor must not clamp a higher rate-derived cap";
+
+  cc.onPacketSent(kFlowId);
+  cc.onPacketAck(kFlowId, makeAck(1, 0, 8'000, 0));
+  EXPECT_EQ(cc.getQwndMax(), 31)
+      << "an ACK without a rate hint must leave the last cap in force";
+}
+
 TEST_F(BaselineWithRCNTest, QwndMaxCappedByFlag) {
   FLAGS_libsoftmetaroce_max_qwnd = 20;
   TestableBaselineWithRCN cc(kEpsilon, kBeta, kGammaNumerator, kOmegaNs);

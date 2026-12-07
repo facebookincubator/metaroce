@@ -18,6 +18,7 @@
 
 #include <glog/logging.h>
 #include <libsoftmetaroce/congestion_control/Baseline.h>
+#include <libsoftmetaroce/congestion_control/Flags.h>
 #include <algorithm>
 #include <cstdint>
 
@@ -65,12 +66,11 @@ class BaselineWithRCN : public Baseline {
   }
 
   AckResult onPacketAck(uint16_t flowId, const AckEvent& event) override {
-    // Spec 6.3.2:
-    //   qwnd_max = max(QWND_min, gamma * rate * (rtt + omega) / (MTU * 8))
+    // The rate-derived cap is:
+    //   qwnd_max = max(floor, gamma * rate * (rtt + omega) / (MTU * 8))
     //
     // gamma is a fixed-point ratio gammaNumerator_ / kGammaDenominator, so this
-    // maps to the integer temporaries below (rounded up, floored at
-    // kMinQwndMax):
+    // maps to the integer temporaries below (rounded up):
     //
     //                rateGbps * rttPlusOmegaNs * gammaNumerator_
     //     qwnd_max = -------------------------------------------
@@ -79,7 +79,6 @@ class BaselineWithRCN : public Baseline {
     // rateGbps (Gb/s) * rttPlusOmegaNs (ns) is exactly bits (1e9/1e-9 cancel),
     // so the formula needs no rescaling and stays in integer arithmetic.
     if (event.rcnDesiredRateGbps > 0 && mtu_ > 0) {
-      static constexpr int kMinQwndMax = 10;
       const uint64_t rateGbps = event.rcnDesiredRateGbps;
       // smoothedQpRttNs is a QP RTT estimate seeded to a positive value; the
       // floor only guards a malformed zero so the division below stays safe.
@@ -95,8 +94,9 @@ class BaselineWithRCN : public Baseline {
       } else {
         const uint64_t computedQwndMax =
             (rateGbps * rttPlusOmegaNs * gammaNumerator_ + denom - 1) / denom;
-        qwnd_max_ =
-            std::max<int>(kMinQwndMax, static_cast<int>(computedQwndMax));
+        qwnd_max_ = std::max(
+            static_cast<int>(FLAGS_libsoftmetaroce_rcn_qwnd_max_floor),
+            static_cast<int>(computedQwndMax));
       }
       if (kMaxQwnd > 0) {
         qwnd_max_ = std::min(qwnd_max_, kMaxQwnd);

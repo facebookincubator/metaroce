@@ -24,6 +24,7 @@
 DECLARE_string(libsoftmetaroce_cc_algorithm);
 DECLARE_bool(libsoftmetaroce_exponential_flow_activation_threshold);
 DECLARE_uint32(libsoftmetaroce_average_window_log2);
+DECLARE_uint32(libsoftmetaroce_rcn_qwnd_max_floor);
 
 namespace libsoftmetaroce {
 

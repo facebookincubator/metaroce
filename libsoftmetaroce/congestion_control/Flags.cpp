@@ -94,6 +94,12 @@ DEFINE_validator(
     libsoftmetaroce_average_window_log2,
     &validateAverageWindowLog2);
 
+DEFINE_uint32(
+    libsoftmetaroce_rcn_qwnd_max_floor,
+    10,
+    "Floor in packets for the rate-derived RCN QWND cap, before max_qwnd is applied.");
+DEFINE_validator(libsoftmetaroce_rcn_qwnd_max_floor, &validateUint16Range);
+
 DEFINE_int32(
     libsoftmetaroce_min_qwnd,
     1,
