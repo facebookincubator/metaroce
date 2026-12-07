@@ -16,6 +16,7 @@
 
 #include <fmt/format.h>
 #include <folly/ScopeGuard.h>
+#include <folly/small_vector.h>
 #include <glog/logging.h>
 #include <libsoftmetaroce/ClockSource.h>
 #include <libsoftmetaroce/CompletionQueue.h>
@@ -426,28 +427,33 @@ Qp::~Qp() {
   }
   // Refuses work at each token check from here on.
   cancellationSource_.requestCancellation();
-  // Waits out a callback that read the token before it was set.
-  retxTimer_.fenceCallbacks();
   // Closed before the join. Released before it: a coroutine on the scope can
   // spawn onto it again, through processWatchdogExpiry().
   closeScopeAdmission();
   folly::coro::blockingWait(
       [this]() -> folly::coro::Task<> { co_await asyncScope_.joinAsync(); }());
-  // Waits out the sender, whose build the arbiter holds its lock across, and
-  // frees the readiness handle the steps above drained the readers of.
+  // Keep the readiness handle valid until cancelCallbacks() returns.
+  arbiter_.stopServicingQp(localQpNum_);
+  folly::small_vector<std::reference_wrapper<Timer::Callback>, 32>
+      timerCallbacks;
+  timerCallbacks.reserve(3 + txFlows_.size());
+  for (Timer::Callback* callback :
+       {hrnrTimerCallback_.get(),
+        brnrTimerCallback_.get(),
+        pacingTimerCallback_.get()}) {
+    if (callback != nullptr) {
+      timerCallbacks.emplace_back(*callback);
+    }
+  }
+  for (const auto& flow : txFlows_) {
+    if (Timer::Callback* callback = flow.getRetxTimerCallback()) {
+      timerCallbacks.emplace_back(*callback);
+    }
+  }
+  retxTimer_.cancelCallbacks(timerCallbacks);
   arbiter_.removeQp(localQpNum_);
-  // Durable now: the sender is gone, and a late wake returns at its check.
-  for (auto& p : txFlows_) {
-    p.destroyRetransmissionTimer();
-  }
-  if (hrnrTimerCallback_) {
-    retxTimer_.cancelCallback(hrnrTimerCallback_.get());
-  }
-  if (brnrTimerCallback_) {
-    retxTimer_.cancelCallback(brnrTimerCallback_.get());
-  }
-  if (pacingTimerCallback_) {
-    retxTimer_.cancelCallback(pacingTimerCallback_.get());
+  for (auto& flow : txFlows_) {
+    flow.releaseCanceledRetransmissionTimer();
   }
 
   // Complete outstanding WQEs with a flush error (verbs contract on destroy).
@@ -458,7 +464,7 @@ Qp::~Qp() {
     tag.flushAllPendingWqesInError();
   }
 
-  // removeQp above quiesced the sender loop, so these sender-thread-only
+  // stopServicingQp above quiesced the sender loop, so these sender-thread-only
   // window-stall counters can be read here without synchronization.
   {
     const bool stallOpenedBeforeTeardown =

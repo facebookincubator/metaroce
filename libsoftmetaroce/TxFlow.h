@@ -137,6 +137,8 @@ class TxFlow : public Flow {
 
   void restartRetransmissionTimerForTest();
   void destroyRetransmissionTimer();
+  // Cancellation must have completed and all scheduling producers stopped.
+  void releaseCanceledRetransmissionTimer();
 
   ~TxFlow();
 

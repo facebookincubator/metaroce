@@ -350,6 +350,11 @@ void TxFlow::destroyRetransmissionTimer() {
   qpRetxTimer_ = nullptr;
 }
 
+void TxFlow::releaseCanceledRetransmissionTimer() {
+  retxTimerCallback_.reset();
+  qpRetxTimer_ = nullptr;
+}
+
 std::optional<uint16_t> TxFlow::getTrackerOffset(uint16_t fsn) const {
   const uint16_t offset = fsn - txState_.sndUna;
   if (before(fsn, txState_.sndUna) || offset >= txState_.tracker.size()) {
