@@ -82,8 +82,7 @@ class BootstrappingFlow {
 
  private:
   static bool activationAllowed(const FastStart& windows) {
-    if (!FLAGS_libsoftmetaroce_activate_tx_flows || windows.inFastStart_ ||
-        windows.qwnd_ >= windows.qwnd_max_) {
+    if (windows.inFastStart_ || windows.qwnd_ >= windows.qwnd_max_) {
       return false;
     }
     int activeFlows = 0;

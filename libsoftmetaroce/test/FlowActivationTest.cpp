@@ -35,7 +35,6 @@ namespace libsoftmetaroce {
 class FlowActivationTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    FLAGS_libsoftmetaroce_activate_tx_flows = true;
     FLAGS_libsoftmetaroce_exponential_flow_activation_threshold = false;
     FLAGS_libsoftmetaroce_average_window_log2 = 1;
     FLAGS_libsoftmetaroce_fast_start_burst = kBurst;
@@ -342,37 +341,32 @@ TEST_F(FlowActivationTest, LossToZeroRestartsTheLowestEligibleFlow) {
 }
 
 TEST_F(FlowActivationTest, ZeroWindowWaitsForFinalOutstandingFrame) {
-  for (bool activation : {false, true}) {
-    FLAGS_libsoftmetaroce_activate_tx_flows = activation;
-    Baseline cc(128, 0);
-    open(cc, {13, 3, 0, 0});
-    cc.onPacketAck(1, {.numAckedPackets = 1, .numAckedPacketsWithCE = 3});
-    ASSERT_EQ(cc.getFwnd(1), 0)
-        << "precondition: ECN must empty the window with two frames outstanding";
-    for (int event = 0; event < 8; ++event) {
-      ack(cc, 0, 1, 5000);
-      expectWindowSum(cc, 4);
-    }
-    EXPECT_EQ(cc.getFwnd(1), 0)
-        << "bootstrap must skip a zero-window flow while old frames remain";
-    if (activation) {
-      EXPECT_GT(cc.getFwnd(2), 0)
-          << "selection must skip lower zero-window flows with outstanding frames";
-      EXPECT_GT(cc.getFwnd(3), 0)
-          << "later selection must keep skipping the paused lower-numbered flow";
-    }
-    cc.onPacketAck(
-        1,
-        {.numAckedPackets = 1, .measuredRttNs = 1000, .smoothedQpRttNs = 2000});
-    EXPECT_EQ(cc.getFwnd(1), 0)
-        << "the ACKed-flow fallback must not reopen a flow with one frame outstanding";
-    cc.onPacketAck(
-        1,
-        {.numAckedPackets = 1, .measuredRttNs = 1000, .smoothedQpRttNs = 2000});
-    EXPECT_GT(cc.getFwnd(1), 0)
-        << "resolving the final old frame must make banked growth available again";
+  Baseline cc(128, 0);
+  open(cc, {13, 3, 0, 0});
+  cc.onPacketAck(1, {.numAckedPackets = 1, .numAckedPacketsWithCE = 3});
+  ASSERT_EQ(cc.getFwnd(1), 0)
+      << "precondition: ECN must empty the window with two frames outstanding";
+  for (int event = 0; event < 8; ++event) {
+    ack(cc, 0, 1, 5000);
     expectWindowSum(cc, 4);
   }
+  EXPECT_EQ(cc.getFwnd(1), 0)
+      << "bootstrap must skip a zero-window flow while old frames remain";
+  EXPECT_GT(cc.getFwnd(2), 0)
+      << "selection must skip lower zero-window flows with outstanding frames";
+  EXPECT_GT(cc.getFwnd(3), 0)
+      << "later selection must keep skipping the paused lower-numbered flow";
+  cc.onPacketAck(
+      1,
+      {.numAckedPackets = 1, .measuredRttNs = 1000, .smoothedQpRttNs = 2000});
+  EXPECT_EQ(cc.getFwnd(1), 0)
+      << "the ACKed-flow fallback must not reopen a flow with one frame outstanding";
+  cc.onPacketAck(
+      1,
+      {.numAckedPackets = 1, .measuredRttNs = 1000, .smoothedQpRttNs = 2000});
+  EXPECT_GT(cc.getFwnd(1), 0)
+      << "resolving the final old frame must make banked growth available again";
+  expectWindowSum(cc, 4);
 }
 
 TEST_F(FlowActivationTest, EcnToZeroNotifiesForEveryFlow) {
@@ -656,27 +650,9 @@ TEST_F(FlowActivationTest, WholeIncreasesWaitWhenEveryClaimantIsAtItsMaximum) {
   expectWindowSum(cc, 2);
 }
 
-TEST_F(FlowActivationTest, FlagOffPreservesAckedFlowAllocation) {
-  FLAGS_libsoftmetaroce_activate_tx_flows = false;
-  Baseline cc(128, 0);
-  open(cc, {9, 0, 0});
-  for (int event = 0; event < 20; ++event) {
-    ack(cc);
-  }
-  EXPECT_GT(cc.getFwnd(0), 9)
-      << "without activation the eligible acked flow must claim window growth";
-  EXPECT_EQ(cc.getFwnd(1) + cc.getFwnd(2), 0)
-      << "without activation flows left at zero must retain their zero windows";
-  const auto before = cc.getQwnd();
-  ack(cc, 0, 1, 5000);
-  EXPECT_EQ(cc.getQwnd(), before)
-      << "without a chosen flow a high-delay ack must bank its increase";
-}
-
 class QpFlowActivationTest : public QpTestBase {
  protected:
   void SetUp() override {
-    FLAGS_libsoftmetaroce_activate_tx_flows = true;
     FLAGS_libsoftmetaroce_exponential_flow_activation_threshold = true;
     FLAGS_libsoftmetaroce_fast_start_burst = 4;
     QpTestBase::SetUp();

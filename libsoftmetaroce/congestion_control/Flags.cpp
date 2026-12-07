@@ -82,10 +82,6 @@ LSMR_DEFINE_RENAMED_FLAG(
 
 // Flags for Baseline congestion controller
 DEFINE_bool(
-    libsoftmetaroce_activate_tx_flows,
-    true,
-    "Activate unused transmit flows as QWND grows after fast start");
-DEFINE_bool(
     libsoftmetaroce_exponential_flow_activation_threshold,
     true,
     "Use QWND > 3 << (active flows - 1) to activate a flow; false uses "
