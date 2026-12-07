@@ -19,7 +19,6 @@
 #include <gtest/gtest.h>
 #include <libsoftmetaroce/TxFlow.h>
 #include <libsoftmetaroce/codec/AckHeader.h>
-#include <libsoftmetaroce/codec/Header.h>
 #include <libsoftmetaroce/codec/Packet.h>
 #include <libsoftmetaroce/congestion_control/CongestionControllerFactory.h>
 #include <libsoftmetaroce/congestion_control/FastStart.h>
@@ -512,6 +511,7 @@ class QpFastStartTest : public QpTestBase {
   // Returns the flow that sent the frame, or nullopt if the queue pair sent no
   // packet.
   std::optional<uint16_t> sendOneFrameMessage() {
+    constexpr uint32_t kNonBindingRateHintGbps = 800;
     EXPECT_NE(
         postWqeHelper(
             &qp,
@@ -540,7 +540,7 @@ class QpFastStartTest : public QpTestBase {
                 .setCumulativeFsn(fsn)
                 .setMaxRcvdFsn(fsn)
                 .setAckStatus(AckStatus::ACK)
-                .setRateHints(kDefaultRateHintGbps)
+                .setRateHints(kNonBindingRateHintGbps)
                 .setTimestamp(sentAtNs)
                 .build(),
             simulatedProcessedAtNs(sentAtNs));
