@@ -47,21 +47,21 @@ TEST_F(CongestionControllerFactoryTest, BareNameUsesTheDocumentedDefaults) {
       << "a bare name takes the constructor's own defaults; a different value "
          "here means the spec arguments are being bound to the wrong "
          "parameters, which silently scales qwnd_max";
-  EXPECT_EQ(cc->omegaNs(), BaselineWithRCN::kDefaultOmegaNs)
-      << "omega is RTT headroom in nanoseconds, so a wrong default here "
-         "changes the rate-delay product every ack is measured against";
+  EXPECT_EQ(cc->omegaNs(), 5'000u)
+      << "default RTT headroom changes the rate-delay product used to cap "
+         "the congestion window";
 }
 
 TEST_F(CongestionControllerFactoryTest, ArgumentsBindInSpecOrder) {
   CongestionControllerFactory factory;
   std::unique_ptr<CongestionController> owner;
-  BaselineWithRCN* cc = makeRcn(factory, owner, "baseline_rcn:2,1,8,2000");
+  BaselineWithRCN* cc = makeRcn(factory, owner, "baseline_rcn:2,1,8,1000");
 
   ASSERT_NE(cc, nullptr) << "a fully specified baseline_rcn spec must parse";
   EXPECT_EQ(cc->gammaNumerator(), 8u)
       << "the third argument is gammaNumerator; binding it elsewhere would "
          "leave the operator's requested gamma unapplied";
-  EXPECT_EQ(cc->omegaNs(), 2000u)
+  EXPECT_EQ(cc->omegaNs(), 1'000u)
       << "the fourth argument is omegaNs; binding it elsewhere would leave the "
          "operator's requested headroom unapplied";
 }

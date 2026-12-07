@@ -35,7 +35,7 @@ class BaselineWithRCN : public Baseline {
   // (16 = 1.0); omega is additive RTT headroom as a delay in nanoseconds.
   static constexpr uint32_t kGammaDenominator = 16;
   static constexpr uint32_t kDefaultGammaNumerator = 16;
-  static constexpr uint32_t kDefaultOmegaNs = 1'000;
+  static constexpr uint32_t kDefaultOmegaNs = 5'000;
 
   BaselineWithRCN(
       int epsilon,
