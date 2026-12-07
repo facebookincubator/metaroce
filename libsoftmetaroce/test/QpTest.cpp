@@ -12285,4 +12285,65 @@ TEST_F(QpTest, ACancelIsEnqueuedWhileTheSendPathIsAlreadyBuilding) {
          "overlapped on the queue for a sanitizer to observe";
 }
 
+TEST_F(QpTest, DataAndAckClaimingPathsAreSeparate) {
+  createAlwaysSendingMockCongestionController(qp);
+  LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
+  qp.setupFlows(1, 1, &mockSender);
+
+  std::array<char, 4096> payload{};
+  Wqe* const sendWqe = postWqeHelper(
+      &qp,
+      {.workType = Wqe::WorkType::kSend,
+       .msgSizeBytes = static_cast<uint32_t>(payload.size()),
+       .tagNum = kMetaRoceInitialTag,
+       .workReqId = 401,
+       .address = payload.data()});
+  ASSERT_NE(sendWqe, nullptr);
+  ASSERT_TRUE(processWqes(&qp, 1, 0))
+      << "precondition: send WQE must be queued before claiming";
+
+  qp.scheduleRnrCancelPacket(kMetaRoceInitialTag, /*postedCsn=*/1);
+  qp.getRxFlowById(0)->setPendingAck(
+      AckHeader::AckHeaderBuilder()
+          .setCumulativeFsn(0)
+          .setMaxRcvdFsn(0)
+          .setTimestamp(0)
+          .setAckStatus(AckStatus::ACK)
+          .build(),
+      /*ingressSourcePort=*/12345);
+
+  auto dataPkt = qp.getNextDataPacketToSend();
+  ASSERT_NE(dataPkt, nullptr)
+      << "the data path must still produce queued transmit work while an "
+         "RNR-cancel and an ACK are pending";
+  EXPECT_TRUE(dataPkt->packet->getBaseHeader().getOpcode().isData())
+      << "a data-path claim must deliver a data frame rather than draining "
+         "outbound ACKs or RNR-cancels";
+
+  auto cancelPkt = qp.getNextAckOrRnrCancelToSend();
+  ASSERT_NE(cancelPkt, nullptr)
+      << "the ACK path must claim the queued RNR-cancel so the peer can "
+         "leave BRNR backoff";
+  EXPECT_TRUE(cancelPkt->packet->getBaseHeader().getOpcode().isRnrCancel())
+      << "pending RNR-cancels take priority over receive-flow ACKs on the ACK "
+         "path";
+  EXPECT_EQ(
+      cancelPkt->socketToSendOn,
+      mockSender.getSendSocket(
+          qp.getRxFlowById(0)->getSocketId(), EgressPacket::Kind::Ack))
+      << "RNR-cancels must route over the receive flow's ACK socket so the "
+         "ACK path stays independent of transmit flows";
+
+  auto ackPkt = qp.getNextAckOrRnrCancelToSend();
+  ASSERT_NE(ackPkt, nullptr)
+      << "the ACK path must drain pending receive-flow ACKs once cancels "
+         "have been claimed";
+  EXPECT_TRUE(ackPkt->packet->getBaseHeader().getOpcode().isAnAck())
+      << "the receive-flow frame emitted after the cancel must be the queued "
+         "ACK";
+  EXPECT_EQ(qp.getNextAckOrRnrCancelToSend(), nullptr)
+      << "a drained ACK path must return null so the ACK arbiter can settle "
+         "the QP to idle";
+}
+
 } // namespace libsoftmetaroce

@@ -1146,11 +1146,7 @@ bool Qp::applyHandedOffAcks() {
   return false;
 }
 
-std::unique_ptr<struct EgressPacket> Qp::getNextPacketToSend() {
-  // When a receiver applies ACKs on its own thread (not the default), this lock
-  // keeps it from writing transmit state while this build reads it.
-  auto inlineAckGuard = lockForInlineAckApply();
-
+void Qp::sweepErroredTxTags() {
   // Any Tag that has spent its rnr retries enters the error state here, on the
   // sender's thread, once handed-off ACKs have had their chance to unblock it.
   // Its wake is dropped: the latch it raised is swept below, on this thread.
@@ -1158,9 +1154,8 @@ std::unique_ptr<struct EgressPacket> Qp::getNextPacketToSend() {
     std::ignore = processRnrRetryExceeded();
   }
 
-  // Ahead of every early return below: a visit with no packet to send must
-  // still fail the work of a tag in error. Downstream of the rnr handler
-  // above, so a Tag it has just put in error is swept this visit.
+  // Downstream of the rnr handler above, so a Tag it has just put in error is
+  // swept this visit.
   tagSet_.failWqesOfTagsInError();
 
   // On the tx owner's thread, and only once no Tag is left: the Tags share
@@ -1173,11 +1168,13 @@ std::unique_ptr<struct EgressPacket> Qp::getNextPacketToSend() {
     }
     clearHrnrBlock();
   }
+}
 
+std::unique_ptr<struct EgressPacket> Qp::getNextAckOrRnrCancelToSend() {
   std::optional<PendingRnrCancel> takenCancel;
   {
     // Held over the dequeue alone: the build below reaches flows and the
-    // clock.
+    // sender.
     auto locked = pendingRnrCancels_.lock();
     if (!locked->empty()) {
       takenCancel = locked->front();
@@ -1186,40 +1183,55 @@ std::unique_ptr<struct EgressPacket> Qp::getNextPacketToSend() {
   }
   if (takenCancel.has_value()) {
     const PendingRnrCancel pending = *takenCancel;
-    // An RNR-cancel is ready to send, so this is not a window stall; close any
-    // open stall.
-    foldQwndBlockedTime(/*windowBlocked=*/false);
+    auto* const rxFlow = getRxFlowById(nextFlowIdToAckOn_);
+    if (!rxFlow) {
+      LOG(ERROR) << "internal error: rnrCancel: unknown rx flowId "
+                 << nextFlowIdToAckOn_ << " (should never happen)";
+      return std::unique_ptr<struct EgressPacket>();
+    }
     auto rnrCancelPacket = buildRnrCancelPacket(
-        nextFlowIdToSendOn_,
+        nextFlowIdToAckOn_,
         localQpNum_,
         remoteQpNum_,
         pending.tag,
         pending.postedCsn);
-    auto txFlow = getTxFlowById(nextFlowIdToSendOn_);
-    if (!txFlow) {
-      LOG(ERROR) << "internal error: rnrCancel: unknown flowId "
-                 << nextFlowIdToSendOn_ << " (should never happen)";
-      return std::unique_ptr<struct EgressPacket>();
-    }
     return std::make_unique<struct EgressPacket>(
         std::move(rnrCancelPacket),
         getSender().getSendSocket(
-            txFlow->getSocketId(), EgressPacket::Kind::Ack),
-        txFlow->getRemoteAddr(),
+            rxFlow->getSocketId(), EgressPacket::Kind::Ack),
+        rxFlow->getRemoteAddr(),
         localQpNum_,
         EgressPacket::RxmitType::None);
   }
-  // Strict priority: acks over data. Reasonable in hardware where acks are
-  // small and cheap, but per-packet overhead dominates in software.
   for (size_t i = 0; i < rxFlows_.size(); ++i) {
     auto egressPacket = rxFlows_[nextFlowIdToAckOn_].getNextAckToSend();
     nextFlowIdToAckOn_ = (nextFlowIdToAckOn_ + 1) % rxFlows_.size();
     if (egressPacket && egressPacket->packet) {
-      foldQwndBlockedTime(/*windowBlocked=*/false);
       return egressPacket;
-    };
+    }
   }
+  return std::unique_ptr<struct EgressPacket>();
+}
 
+std::unique_ptr<struct EgressPacket> Qp::getNextPacketToSend() {
+  // When a receiver applies ACKs on its own thread (not the default), this lock
+  // keeps it from writing transmit state while this build reads it.
+  auto inlineAckGuard = lockForInlineAckApply();
+  sweepErroredTxTags();
+  if (auto egressPacket = getNextAckOrRnrCancelToSend()) {
+    foldQwndBlockedTime(/*windowBlocked=*/false);
+    return egressPacket;
+  }
+  return buildNextDataPacket();
+}
+
+std::unique_ptr<struct EgressPacket> Qp::getNextDataPacketToSend() {
+  auto inlineAckGuard = lockForInlineAckApply();
+  sweepErroredTxTags();
+  return buildNextDataPacket();
+}
+
+std::unique_ptr<struct EgressPacket> Qp::buildNextDataPacket() {
   // Direct write, not setHrnrState: a clear to NORMAL_TX racing this read from
   // the receiver thread would trip its transition check.
   if (hrnrState_ == HrnrState::HRNR_BLOCKED_TX &&

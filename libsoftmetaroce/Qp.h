@@ -791,6 +791,8 @@ class Qp {
    * Check flows until we find one packet to send.
    */
   std::unique_ptr<struct EgressPacket> getNextPacketToSend();
+  std::unique_ptr<struct EgressPacket> getNextDataPacketToSend();
+  std::unique_ptr<struct EgressPacket> getNextAckOrRnrCancelToSend();
 
   // Enqueue a received ACK or RNR-cancel for the sender to apply at its next
   // arbiter visit. Callers must hold receiveLock_ -- it keeps this QP's
@@ -910,6 +912,12 @@ class Qp {
   // dropped, subject to the process-wide teardown budget. Returns whether it
   // logged, so the window-stall summary can reuse the budget decision.
   [[nodiscard]] bool logTeardownDiagnostics();
+
+  // Call at the start of a transmit visit so an errored tag's work fails before
+  // the visit can return.
+  void sweepErroredTxTags();
+  // Caller holds lockForInlineAckApply() and has swept errored tags.
+  std::unique_ptr<struct EgressPacket> buildNextDataPacket();
 
   // Injected dependencies (owned by MetaRoceVerbs unless noted).
   Timer& retxTimer_;
