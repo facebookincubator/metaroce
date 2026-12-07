@@ -245,7 +245,7 @@ TEST_F(QpWithTagsTest, FlowIntegrationWithMultiTags) {
   qp.addPortPair(folly::IPAddressV6("fc00::1"), folly::IPAddressV6("fc00::2"));
 
   LimitedTestSender mocksender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(2, 2, &mocksender);
+  qp.setupFlows(2, 2, mocksender);
 
   EXPECT_EQ(qp.getNumTxFlows(), 2);
   EXPECT_EQ(qp.getNumRxFlows(), 2);
@@ -402,7 +402,7 @@ TEST_F(QpWithTagsTest, IndependentBrnrCancellation) {
 
   LimitedTestSender mocksender(arbiter, mockUDPSocketMaker);
   mocksender.setLimitNumSockets(2);
-  qp.setupFlows(1, 1, &mocksender);
+  qp.setupFlows(1, 1, mocksender);
 
   createAlwaysSendingMockCongestionController(qp);
 
@@ -444,7 +444,7 @@ TEST_F(QpWithTagsTest, BrnrProcessingWithMultipleTagWqes) {
 
   LimitedTestSender mocksender(arbiter, mockUDPSocketMaker);
   mocksender.setLimitNumSockets(2);
-  qp.setupFlows(1, 1, &mocksender);
+  qp.setupFlows(1, 1, mocksender);
 
   createAlwaysSendingMockCongestionController(qp);
 

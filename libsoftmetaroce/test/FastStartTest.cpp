@@ -565,7 +565,7 @@ TEST_F(QpFastStartTest, ASenderWithOneMessageInFlightUsesBothFlowsAtMaxFwnd) {
   controller->setMTU(mtu);
   qp.setCongestionController(std::move(controller));
   LimitedTestSender sender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(2, 2, &sender);
+  qp.setupFlows(2, 2, sender);
 
   for (int message = 0; message < 2 * kMaxFwnd; ++message) {
     ASSERT_TRUE(sendOneFrameMessage().has_value())

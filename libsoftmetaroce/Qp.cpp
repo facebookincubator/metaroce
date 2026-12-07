@@ -649,7 +649,7 @@ bool Qp::isRemotePortActive(uint16_t remotePortIdx, uint16_t activePortSet)
 void Qp::setupFlows(
     uint32_t txFlowCount,
     uint32_t rxFlowCount,
-    Sender* FOLLY_NONNULL sender,
+    Sender& sender,
     SackRetransmissionConfig sackRetxConfig) {
   if (portPairs_.empty()) {
     throw std::runtime_error("No port pairs");
@@ -663,7 +663,7 @@ void Qp::setupFlows(
   }
   txFlows_.reserve(txFlowCount);
   rxFlows_.reserve(rxFlowCount);
-  sender_ = CHECK_NOTNULL(sender);
+  sender_ = &sender;
   maxHeldSendsPerFlow_ = sender_->getSendBatch();
   // A limit installed before the flows takes its default burst from the send
   // batch and the path MTU, both final here.

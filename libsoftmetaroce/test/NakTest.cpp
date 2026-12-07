@@ -85,7 +85,7 @@ class NakTest : public Test {
       bool disableSendLoop = LimitedTestSender::kEnableSendLoop) {
     auto sender = std::make_unique<LimitedTestSender>(
         arbiter, mockUDPSocketMaker, kMetaRoceSendToPort, disableSendLoop);
-    qp->setupFlows(numFlows, numFlows, sender.get());
+    qp->setupFlows(numFlows, numFlows, *sender);
     return sender;
   }
 

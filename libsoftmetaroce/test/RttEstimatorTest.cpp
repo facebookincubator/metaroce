@@ -98,7 +98,7 @@ class RttEstimatorTest : public Test {
         mockUDPSocketMaker,
         kMetaRoceSendToPort,
         /*disableSendLoop=*/true);
-    qp_->setupFlows(1, 1, sender_.get());
+    qp_->setupFlows(1, 1, *sender_);
     return qp_->getTxFlowById(0);
   }
 

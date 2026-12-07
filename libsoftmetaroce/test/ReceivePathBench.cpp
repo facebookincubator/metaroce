@@ -88,7 +88,7 @@ struct ReceiveBenchFixture {
         mockUDPSocketMaker,
         kSendToPort,
         LimitedTestSender::kDisableSendLoop);
-    qp->setupFlows(1, 1, sender.get());
+    qp->setupFlows(1, 1, *sender);
     const bool configured =
         qp->getTag(kMetaRoceInitialTag)
             ->setReceiveSequenceNumbers({.nextMsn = kWriteMsn, .nextCsn = 0});

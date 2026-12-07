@@ -47,7 +47,7 @@ class RtoRetransmissionTest
         "libsoftmetaroce_rto_retransmission_count",
         std::to_string(GetParam().first).c_str());
     createAlwaysSendingMockCongestionController(qp);
-    qp.setupFlows(1, 1, &sender_);
+    qp.setupFlows(1, 1, sender_);
     flow_ = qp.getTxFlowById(0);
     auto& state = flow_->getTxState();
     state.sndUna = GetParam().second;

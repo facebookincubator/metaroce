@@ -538,7 +538,7 @@ class Qp {
   void setupFlows(
       uint32_t txFlowCount,
       uint32_t rxFlowCount,
-      Sender* FOLLY_NONNULL sender,
+      Sender& sender,
       SackRetransmissionConfig sackRetxConfig = {});
 
   void setMtu(uint16_t mtu) {

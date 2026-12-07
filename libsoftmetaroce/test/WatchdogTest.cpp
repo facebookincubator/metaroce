@@ -98,7 +98,7 @@ class WatchdogTest : public Test {
       bool disableSendLoop = false) {
     auto sender = std::make_unique<LimitedTestSender>(
         arbiter_, mockUDPSocketMaker, kMetaRoceSendToPort, disableSendLoop);
-    qp_->setupFlows(numFlows, numFlows, sender.get());
+    qp_->setupFlows(numFlows, numFlows, *sender);
     return sender;
   }
 

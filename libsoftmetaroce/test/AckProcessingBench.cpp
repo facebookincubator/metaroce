@@ -148,10 +148,7 @@ struct AckBenchFixture {
     // NEVER mode: applying a SACK ACK exercises only loop 2, without queueing
     // retransmits (which would grow unboundedly across benchmark iterations).
     qp->setupFlows(
-        1,
-        1,
-        sender.get(),
-        SackRetransmissionConfig{SackRetransmissionMode::NEVER});
+        1, 1, *sender, SackRetransmissionConfig{SackRetransmissionMode::NEVER});
     // Configured here to keep the per-ACK unconfigured-cdmsn warning out of
     // the measurement.
     const bool configured =

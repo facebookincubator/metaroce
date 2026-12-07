@@ -226,7 +226,7 @@ class RtoRepathTest : public QpTestBase, public WithParamInterface<bool> {
       result->addPortPair(
           pair.localId, pair.local, entry, pair.remoteId, pair.remote);
     }
-    result->setupFlows(numFlows, 0, sender.get());
+    result->setupFlows(numFlows, 0, *sender);
     retxTimer.scheduleTimeout(
         std::chrono::microseconds(0),
         HighResTimer::Callback([state = gate] { state->park(); }));

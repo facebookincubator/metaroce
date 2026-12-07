@@ -436,7 +436,7 @@ class ReceiverTest : public ::testing::Test {
     mockSender_ =
         std::make_shared<LimitedTestSender>(*arbiter, std::move(maker));
     mockSender_->setLimitNumSockets(socketLimit);
-    qp->setupFlows(1, rxFlowCount, mockSender_.get());
+    qp->setupFlows(1, rxFlowCount, *mockSender_);
     const bool configured = qp->getTag(kMetaRoceInitialTag)
                                 ->setReceiveSequenceNumbers(
                                     {.nextMsn = msn, .nextCsn = kFixtureRxCsn});
@@ -868,7 +868,7 @@ TEST_F(ReceiverTest, DataArrivingDuringSetupFlowsSendsHrnrNotFlowIdNak) {
 
     std::atomic<bool> setupDone{false};
     std::thread setup([&] {
-      qpRawPtr->setupFlows(kFlowCount, kFlowCount, &mockSender);
+      qpRawPtr->setupFlows(kFlowCount, kFlowCount, mockSender);
       qpRawPtr->setIbvQpState(IBV_QPS_RTR);
       setupDone.store(true, std::memory_order_relaxed);
     });
@@ -4440,7 +4440,7 @@ TEST_F(ReceiverTest, HrnrCancelOnBringUpEndToEnd) {
   mockReceiver_->simulateReceivePacket(std::move(dataPacket), kEcnECT0);
 
   LimitedTestSender hrnrMockSender(*arbiter, mockUDPSocketMaker);
-  qpRawPtr->setupFlows(1, 1, &hrnrMockSender);
+  qpRawPtr->setupFlows(1, 1, hrnrMockSender);
   EXPECT_EQ(qpRawPtr->getNextPacketToSend(), nullptr)
       << "no cancel leaves before RTR; setup alone must schedule none";
 
@@ -4492,7 +4492,7 @@ TEST_F(ReceiverTest, RtrTransitionSendsNoCancelWithoutPriorHrnr) {
   qpNumToQp_.wlock()->emplace(noHrnrQpn, std::move(noHrnrQp));
 
   LimitedTestSender noHrnrMockSender(*arbiter, mockUDPSocketMaker);
-  qpRawPtr->setupFlows(1, 1, &noHrnrMockSender);
+  qpRawPtr->setupFlows(1, 1, noHrnrMockSender);
   EXPECT_EQ(qpRawPtr->getNextPacketToSend(), nullptr)
       << "no cancel leaves before RTR; setup alone must schedule none";
 
@@ -4535,7 +4535,7 @@ TEST_F(ReceiverTest, HrnrAfterSetupFlowsBeforeRtrIsCancelledOnBringUp) {
   qpNumToQp_.wlock()->emplace(raceQpn, std::move(raceQp));
 
   LimitedTestSender raceMockSender(*arbiter, mockUDPSocketMaker);
-  qpRawPtr->setupFlows(1, 1, &raceMockSender);
+  qpRawPtr->setupFlows(1, 1, raceMockSender);
   EXPECT_EQ(qpRawPtr->getNextPacketToSend(), nullptr)
       << "no RNR cancel is pending before any HRNR is sent, so setup "
          "alone must schedule none";
@@ -4661,7 +4661,7 @@ TEST_F(ReceiverTest, DataBeforeSetupWithErroredTagGetsHrnr) {
       << "no cancel leaves for a QP that never reached RTR";
 
   LimitedTestSender errMockSender(*arbiter, mockUDPSocketMaker);
-  qpRawPtr->setupFlows(1, 1, &errMockSender);
+  qpRawPtr->setupFlows(1, 1, errMockSender);
   qpRawPtr->setIbvQpState(IBV_QPS_RTR);
   EXPECT_FALSE(qpRawPtr->hasCompletedReceiveSetup())
       << "an RTR transition over errored Tags publishes no setup";
@@ -4703,7 +4703,7 @@ TEST_F(ReceiverTest, DataAfterSetupWithErroredTagGetsOperationalErrorNak) {
   qpNumToQp_.wlock()->emplace(errQpn, std::move(errQp));
 
   LimitedTestSender errMockSender(*arbiter, mockUDPSocketMaker);
-  qpRawPtr->setupFlows(1, 1, &errMockSender);
+  qpRawPtr->setupFlows(1, 1, errMockSender);
   qpRawPtr->setIbvQpState(IBV_QPS_INIT);
   qpRawPtr->setIbvQpState(IBV_QPS_RTR);
   EXPECT_TRUE(qpRawPtr->hasCompletedReceiveSetup())
@@ -4765,7 +4765,7 @@ TEST_F(ReceiverTest, HrnrCancelCarriesThePostedCsn) {
   mockReceiver_->simulateReceivePacket(std::move(dataPacket), kEcnECT0);
 
   LimitedTestSender hrnrMockSender(*arbiter, mockUDPSocketMaker);
-  qpRawPtr->setupFlows(1, 1, &hrnrMockSender);
+  qpRawPtr->setupFlows(1, 1, hrnrMockSender);
   qpRawPtr->setIbvQpState(IBV_QPS_INIT);
   qpRawPtr->setIbvQpState(IBV_QPS_RTR);
 
@@ -4805,7 +4805,7 @@ TEST_F(ReceiverTest, RnrCancelIsHandedToTheSenderNotAppliedOnReceipt) {
   auto* qpRawPtr = cancelQp.get();
   qpNumToQp_.wlock()->emplace(cancelQpn, std::move(cancelQp));
   LimitedTestSender cancelMockSender(*arbiter, mockUDPSocketMaker);
-  qpRawPtr->setupFlows(1, 1, &cancelMockSender);
+  qpRawPtr->setupFlows(1, 1, cancelMockSender);
   qpRawPtr->setIbvQpState(IBV_QPS_INIT);
   qpRawPtr->setIbvQpState(IBV_QPS_RTR);
   ASSERT_TRUE(qpRawPtr->usesSingleOwnerRxRing())

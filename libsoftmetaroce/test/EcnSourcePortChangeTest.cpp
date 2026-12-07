@@ -142,7 +142,7 @@ class EcnSourcePortChangeTest : public QpTestBase {
           1,
           folly::IPAddress("fc00::102"));
     }
-    target_->setupFlows(rcn ? 7 : 2, 0, sender_.get());
+    target_->setupFlows(rcn ? 7 : 2, 0, *sender_);
     markedId_ = rcn ? 6 : 1;
     payload_.resize(frames * mtu);
     auto* wqe = postWqeHelper(

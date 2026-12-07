@@ -120,7 +120,7 @@ class QpTest : public QpTestBase {};
 TEST_F(QpTest, SendRecordsWirePadding) {
   ScopedSuppressedTxTimers suppressTimers;
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   std::array<char, 1> payload{};
   postWqeHelper(
       &qp,
@@ -145,7 +145,7 @@ TEST_F(QpTest, SendRecordsWirePadding) {
 TEST_F(QpTest, ASegmentedSendCarriesItsSgesInOrder) {
   ScopedSuppressedTxTimers suppressTimers;
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   std::vector<uint8_t> first(mtu / 2);
   std::vector<uint8_t> second(mtu);
   std::vector<uint8_t> third(mtu * 3 / 2);
@@ -203,7 +203,7 @@ TEST_F(QpTest, GetNextPacketToSend) {
   EXPECT_EQ(qp.getMtu(), mtu);
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   auto flow = qp.getTxFlowById(0);
   auto egressPacket = flow->getNextPacketToSend();
@@ -282,7 +282,7 @@ TEST_F(QpTest, GetNextPacketToSend) {
 TEST_F(QpTest, ARetransmissionCarriesTheTimeItIsSent) {
   ScopedSuppressedTxTimers suppressTimers;
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
   auto payload = std::make_unique<char[]>(mtu);
   postWqeHelper(
@@ -315,7 +315,7 @@ TEST_F(QpTest, SendLastMarksFinalPacketAndRetransmission) {
   FLAGS_libsoftmetaroce_emit_send_last = true;
   ScopedSuppressedTxTimers suppressTimers;
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   auto flow = qp.getTxFlowById(0);
   uint16_t msgSizeToSendBytes = mtu * 3; // 3 packets
@@ -403,7 +403,7 @@ TEST_F(QpTest, ZeroLengthSendUsesSendLast) {
   FLAGS_libsoftmetaroce_emit_send_last = true;
   ScopedSuppressedTxTimers suppressTimers;
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   postWqeHelper(
       &qp,
       {.workType = Wqe::WorkType::kSend,
@@ -433,7 +433,7 @@ TEST_F(QpTest, SendLastEmissionCanBeDisabled) {
   FLAGS_libsoftmetaroce_emit_send_last = false;
   ScopedSuppressedTxTimers suppressTimers;
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   std::array<char, 1> payload{};
   postWqeHelper(
       &qp,
@@ -457,7 +457,7 @@ TEST_F(QpTest, ReceiveOnlyFlowsTakeTheSendSocketsInTurn) {
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
   mockSender.setLimitNumSockets(2);
-  qp.setupFlows(2, 5, &mockSender);
+  qp.setupFlows(2, 5, mockSender);
   const uint16_t firstSendSocket = qp.getTxFlowById(0)->getSocketId();
   const uint16_t secondSendSocket = qp.getTxFlowById(1)->getSocketId();
   ASSERT_NE(firstSendSocket, secondSendSocket)
@@ -483,7 +483,7 @@ TEST_F(QpTest, RtoWithQueuedPacketsKeepsTimerArmed) {
   FLAGS_libsoftmetaroce_min_rto_us = 1000;
   qp.setCongestionController(std::make_unique<MockCongestionController>());
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto* const flow = qp.getTxFlowById(0);
 
   constexpr uint16_t kFrames = 4;
@@ -569,7 +569,7 @@ TEST_F(QpTest, RtoRequeuesQpAfterEagain) {
   FLAGS_libsoftmetaroce_min_rto_us = 1000;
   qp.setCongestionController(std::make_unique<MockCongestionController>());
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto* const flow = qp.getTxFlowById(0);
 
   constexpr uint16_t kFrames = 2;
@@ -641,7 +641,7 @@ TEST_F(QpTest, RtoRequeuesQpAfterEagain) {
 TEST_F(QpTest, SendPathAcquiresSndCurBeforeTag) {
   ScopedSuppressedTxTimers suppressTimers;
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   uint16_t msgSizeBytes = mtu;
@@ -689,7 +689,7 @@ TEST_F(QpTest, ProcessDataPackets) {
   const auto flowId = 0;
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   auto congestionController = std::make_unique<MockCongestionController>();
   qp.setCongestionController(std::move(congestionController));
@@ -765,7 +765,7 @@ TEST_F(QpTest, SendAckCondition) {
   qp.setCongestionController(std::move(congestionController));
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   auto flow = qp.getRxFlowById(flowId);
 
@@ -835,7 +835,7 @@ TEST_F(QpTest, BrnrReceiver) {
   const auto flowId = 0;
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   // Set up a mock congestion controller that always allows sending packets
   createAlwaysSendingMockCongestionController(qp);
@@ -931,7 +931,7 @@ TEST_F(QpTest, BrnrBitmapHandling) {
   const auto flowId = 0;
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(0, 1, &mockSender);
+  qp.setupFlows(0, 1, mockSender);
 
   // Create a receive WQE that can handle 4 MTU-sized packets
   const uint32_t length = 4u * mtu;
@@ -1224,7 +1224,7 @@ TEST_F(QpTest, CeReception) {
   const auto flowId = 0;
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   auto flow = qp.getRxFlowById(flowId);
   auto pktFsn = 10;
@@ -1292,7 +1292,7 @@ TEST_F(QpTest, AckOnceTheCeCountReachesItsThreshold) {
   const auto flowId = 0;
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   auto flow = qp.getRxFlowById(flowId);
   auto pktFsn = 0;
@@ -1374,7 +1374,7 @@ TEST_F(QpTest, AFrameSelectivelyAckedWhileQueuedIsNotRetransmitted) {
   ON_CALL(*rawCongestionController, getAvailableWindowSize(_))
       .WillByDefault(Return(0)); // no window for new packets, only retx
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(flowId);
 
   constexpr int kFrames = 4;
@@ -1481,7 +1481,7 @@ struct TrackedMessageFixture {
     auto ownedController = std::make_unique<MockCongestionController>();
     congestionController = ownedController.get();
     qp.setCongestionController(std::move(ownedController));
-    qp.setupFlows(1, 1, &mockSender);
+    qp.setupFlows(1, 1, mockSender);
     flow = qp.getTxFlowById(0);
 
     const uint32_t length = messageFrames * mtu;
@@ -1595,7 +1595,7 @@ TEST_F(QpTest, RetiringTheWindowHeadDoesNotStopAtAnAlreadyAckedFrame) {
 TEST_F(QpTest, AFatalNakCompletesTheTagsReceivesRatherThanStrandingThem) {
   qp.setCongestionController(std::make_unique<MockCongestionController>());
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   std::array<char, 4096> boundBuffer{};
@@ -1650,7 +1650,7 @@ TEST_F(QpTest, AFatalNakCompletesTheTagsReceivesRatherThanStrandingThem) {
 TEST_F(QpTest, AFatalNakForAMessageCarryingItsOwnErrorHandsTheStatusOn) {
   qp.setCongestionController(std::make_unique<MockCongestionController>());
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   std::array<char, 4096> payload{};
@@ -1751,7 +1751,7 @@ TEST_F(QpTest, RnrExhaustionIsAppliedOnTheSendersVisit) {
   }
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   std::array<char, 4096> payload{};
   ASSERT_NE(
@@ -2069,7 +2069,7 @@ TEST_F(QpTest, AFatalNakErrorsOnlyTheTagItCarries) {
 
   qp.setCongestionController(std::make_unique<MockCongestionController>());
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   std::array<char, 4096> payload{};
@@ -2142,7 +2142,7 @@ TEST_F(QpTest, AReservedAckStatusErrorsTheTagAndWorkRequestItNames) {
 
   qp.setCongestionController(std::make_unique<MockCongestionController>());
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   std::array<char, 4096> payload{};
@@ -2217,7 +2217,7 @@ TEST_F(QpTest, AReservedAckStatusErrorsTheTagAndWorkRequestItNames) {
 TEST_F(QpTest, ASecondFatalNakForTheSameTagReportsNothingFurther) {
   qp.setCongestionController(std::make_unique<MockCongestionController>());
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   std::array<char, 4096> payload{};
@@ -2280,7 +2280,7 @@ TEST_F(QpTest, ATagFailureLeavesAnotherTagSendingOnTheSharedFlow) {
 
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   std::array<char, 2 * 4096> payload{};
@@ -2363,7 +2363,7 @@ TEST_F(QpTest, TakingTheFlowsOutOfServiceEndsHrnrBackoff) {
   qp.setCongestionController(std::move(congestionController));
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   std::array<char, 4096> payload{};
@@ -2416,7 +2416,7 @@ TEST_F(QpTest, TheLastTagFailingTakesTheQpsFlowsOutOfService) {
   qp.setCongestionController(std::move(congestionController));
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   std::array<char, 4096> payload{};
@@ -2477,7 +2477,7 @@ TEST_F(QpTest, TheLastTagFailingTakesTheQpsFlowsOutOfService) {
 TEST_F(QpTest, AFatalNakStillReportsItsStatusOnATagErroredByTheReceivePath) {
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   std::array<char, 4096> payload{};
@@ -2532,7 +2532,7 @@ TEST_F(QpTest, AFatalNakStillReportsItsStatusOnATagErroredByTheReceivePath) {
 TEST_F(QpTest, AFatalNakForAnMsnWeNeverIssuedIsDiscarded) {
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   std::array<char, 4096> payload{};
@@ -2575,7 +2575,7 @@ TEST_F(QpTest, AFatalNakForAnMsnWeNeverIssuedIsDiscarded) {
 TEST_F(QpTest, AFatalNakForAReadResponseFailsTheResponderTag) {
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   // A response carries the initiator's msn, which this side's own sends never
@@ -2622,7 +2622,7 @@ TEST_F(QpTest, AFatalNakForAReadResponseFailsTheResponderTag) {
 TEST_F(QpTest, AFatalNakForAReadResponsePassesTheAckPath) {
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   const uint16_t initiatorMsn = initialTag->getNextMsn();
@@ -2668,7 +2668,7 @@ TEST_F(QpTest, AFatalNakNamingAnotherTagThanTheResponseIsCheckedAsThatTags) {
   qp.addTag(kOtherTag, &cq, &otherIbvQpStorage);
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   ReadWriteHeader rwHeader(
@@ -2716,7 +2716,7 @@ TEST_F(QpTest, AFatalNakNamingAnotherTagThanTheResponseIsCheckedAsThatTags) {
 TEST_F(QpTest, AFatalNakForAReadResponseSelectsNoSendByTheInitiatorsMsn) {
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   // The second local send below takes this msn too.
@@ -2797,7 +2797,7 @@ TEST_F(QpTest, AFatalNakForAReadResponseSelectsNoSendByTheInitiatorsMsn) {
 TEST_F(QpTest, AFatalNakLeavesTheQpsHrnrBackoffAlone) {
   qp.setCongestionController(std::make_unique<MockCongestionController>());
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   std::array<char, 4096> payload{};
@@ -2973,7 +2973,7 @@ TEST_F(QpTest, ABrnrdFrameAbandonedLaterIsAccountedOnce) {
 TEST_F(QpTest, AFailingReadReportsWhenItsRequestFrameIsAcked) {
   qp.setCongestionController(std::make_unique<MockCongestionController>());
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   auto payload = std::make_unique<char[]>(2 * mtu);
   Wqe* const wqe = postWqeHelper(
@@ -3031,7 +3031,7 @@ TEST_F(QpTest, AFailingReadReportsWhenItsRequestFrameIsAcked) {
 TEST_F(QpTest, TheWatchdogErrorsATagHoldingOnlyAReportedRead) {
   qp.setCongestionController(std::make_unique<MockCongestionController>());
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   auto payload = std::make_unique<char[]>(mtu);
   Wqe* const read = postWqeHelper(
@@ -3079,7 +3079,7 @@ TEST_F(QpTest, TheWatchdogErrorsATagHoldingOnlyAReportedRead) {
 TEST_F(QpTest, AFailingReadIsHeldUntilItsRequestFrameSettles) {
   qp.setCongestionController(std::make_unique<MockCongestionController>());
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   auto payload = std::make_unique<char[]>(2 * mtu);
   Wqe* const wqe = postWqeHelper(
@@ -3119,7 +3119,7 @@ TEST_F(QpTest, AFailingReadIsHeldUntilItsRequestFrameSettles) {
 TEST_F(QpTest, AnRtoAbandonsAFailingReadsRequestAndReportsItOnce) {
   qp.setCongestionController(std::make_unique<MockCongestionController>());
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto* const flow = qp.getTxFlowById(0);
   auto& txState = flow->getTxState();
 
@@ -3187,7 +3187,7 @@ TEST_F(QpTest, AnRtoAbandonsAFailingReadsRequestAndReportsItOnce) {
 TEST_F(QpTest, AFailingReadWaitsForAnEarlierWorkRequestBeforeReporting) {
   qp.setCongestionController(std::make_unique<MockCongestionController>());
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   std::array<char, 4096> sendPayload{};
   Wqe* const earlierSend = postWqeHelper(
@@ -3258,7 +3258,7 @@ TEST_F(QpTest, AFailingReadWaitsForAnEarlierWorkRequestBeforeReporting) {
 TEST_F(QpTest, AnUnsentFailingReadIsNotSentAndStillWaitsItsTurn) {
   qp.setCongestionController(std::make_unique<MockCongestionController>());
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   std::array<char, 4096> sendPayload{};
   Wqe* const earlierSend = postWqeHelper(
@@ -3477,7 +3477,7 @@ TEST_F(QpTest, AnErroredTagsPartlySentWorkRequestOutlivesTheVisitThatFindsIt) {
   constexpr uint64_t kWrId = 0xF00D;
   ScopedSuppressedTxTimers noTimers;
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto* flow = qp.getTxFlowById(0);
 
   // Two packets, posted and sent the way production does so the tracker entry
@@ -3568,7 +3568,7 @@ TEST_F(QpTest, RtoAbandonsAFailingWqesFrameInsteadOfRetransmitting) {
 TEST_F(QpTest, AnRtoOnAFailingTagReportsOneErrorAndRetiresTheWorkRequest) {
   qp.setCongestionController(std::make_unique<MockCongestionController>());
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto* const flow = qp.getTxFlowById(0);
   auto& txState = flow->getTxState();
 
@@ -3649,7 +3649,7 @@ TEST_F(QpTest, ErroringTheQpWakesTheSenderThatWillFailItsWork) {
 TEST_F(QpTest, TheWatchdogAbandonsTheFramesOfTheWorkItFails) {
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   std::array<char, 4096> payload{};
@@ -3696,7 +3696,7 @@ TEST_F(QpTest, TheWatchdogAbandonsTheFramesOfTheWorkItFails) {
 TEST_F(QpTest, TheWatchdogLeavesNoFrameOfASecondWorkRequestUnresolved) {
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   std::array<char, 4096> payload{};
@@ -3752,7 +3752,7 @@ TEST_F(QpTest, TheWatchdogLeavesNoFrameOfASecondWorkRequestUnresolved) {
 TEST_F(QpTest, TheWatchdogResolvesTheFrameOfAReadItsResponseHasCompleted) {
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   std::array<char, 4096> payload{};
@@ -3836,7 +3836,7 @@ TEST_F(QpTest, AVisitThatReturnsEarlyStillFailsAnErroredTagsWork) {
   // No window: the visit reaches its early return without building a packet.
   qp.setCongestionController(std::make_unique<MockCongestionController>());
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   std::array<char, 4096> payload{};
   Wqe* const wqe = postWqeHelper(
@@ -4344,7 +4344,7 @@ TEST_F(QpTest, ProcessAnAckPacket) {
   qp.setCongestionController(std::move(congestionController));
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   auto flow = qp.getTxFlowById(flowId);
 
@@ -4751,7 +4751,7 @@ TEST_F(QpTest, MarkedTagFlushesNewWqeWithoutConsumingMsn) {
  */
 TEST_F(QpTest, MarkedTagNaksIncomingReadRequest) {
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   createAlwaysSendingMockCongestionController(qp);
   auto flow = qp.getRxFlowById(0);
 
@@ -4786,7 +4786,7 @@ TEST_F(QpTest, MarkedTagNaksIncomingReadRequest) {
 
 TEST_F(QpTest, MarkedTagNaksIncomingReadWithImmediate) {
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   createAlwaysSendingMockCongestionController(qp);
   auto flow = qp.getRxFlowById(0);
 
@@ -4840,7 +4840,7 @@ TEST_F(QpTest, MarkedTagNaksIncomingReadWithImmediate) {
  */
 TEST_F(QpTest, ANewReadRequestRecordsWatchdogProgress) {
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto* const rxFlow = qp.getRxFlowById(0);
 
   const uint16_t pktFsn = 10;
@@ -4887,7 +4887,7 @@ TEST_F(QpTest, ANewReadRequestRecordsWatchdogProgress) {
 
 TEST_F(QpTest, ReadWithImmediateCarryingPayloadIsNakd) {
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   createAlwaysSendingMockCongestionController(qp);
   auto flow = qp.getRxFlowById(0);
 
@@ -4956,7 +4956,7 @@ TEST_F(QpTest, ReadWithImmediateCarryingPayloadIsNakd) {
  */
 TEST_F(QpTest, MarkedTagStillAcceptsIncomingSendData) {
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto congestionController = std::make_unique<MockCongestionController>();
   qp.setCongestionController(std::move(congestionController));
   auto flow = qp.getRxFlowById(0);
@@ -4997,7 +4997,7 @@ TEST_F(QpTest, MarkedTagStillAcceptsIncomingSendData) {
 TEST_F(QpTest, MarkedTagKeepsRetransmittingOutstandingFrames) {
   ScopedSuppressedTxTimers suppressTimers;
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   uint16_t msgSizeToSendBytes = mtu * 2; // 2 packets
@@ -5209,7 +5209,7 @@ TEST_F(QpTest, ReadWithImmediateInitiatorCompletesAsRdmaRead) {
  */
 TEST_F(QpTest, ReadWithImmediateRetryConsumesReceiveAndCreatesResponse) {
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   createAlwaysSendingMockCongestionController(qp);
 
   auto flow = qp.getRxFlowById(0);
@@ -5353,7 +5353,7 @@ TEST_F(QpTest, ReadWithImmediateRetryConsumesReceiveAndCreatesResponse) {
  */
 TEST_F(QpTest, FailingReadImmResponseLeavesReceiveForErrorFlush) {
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   createAlwaysSendingMockCongestionController(qp);
 
   auto flow = qp.getRxFlowById(0);
@@ -5774,7 +5774,7 @@ TEST_F(QpTest, GetNextPacketToSendWithHrnr) {
   createAlwaysSendingMockCongestionController(qp);
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   auto flow = qp.getTxFlowById(0);
   // Create a WQE with 3 packets
@@ -5966,7 +5966,7 @@ TEST_F(QpTest, HrnrProbingSendsOneDataProbeDespiteQueuedAck) {
   ScopedSuppressedTxTimers suppressTimers;
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto txFlow = qp.getTxFlowById(0);
 
   // Post a three-packet message and send it so three FSNs are in flight, then
@@ -6028,7 +6028,7 @@ TEST_F(QpTest, HrnrBlockedTxSendsAcksButNotData) {
   ScopedSuppressedTxTimers suppressTimers;
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto txFlow = qp.getTxFlowById(0);
 
   // Post a three-packet message and send it, then queue it for retransmission
@@ -6080,7 +6080,7 @@ TEST_F(QpTest, HrnrBlockedTxSendsAcksButNotData) {
 TEST_F(QpTest, ReceivedAckRingCountsWhatItDrops) {
   ScopedSuppressedTxTimers suppressTimers;
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   ASSERT_TRUE(qp.usesSingleOwnerRxRing())
       << "the ring must exist on this QP, since the drop under test happens on "
          "enqueue to that ring";
@@ -6106,7 +6106,7 @@ TEST_F(QpTest, RnrCancelIsAppliedAtTheSendersVisitNotOnReceipt) {
   ScopedSuppressedTxTimers suppressTimers;
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   ASSERT_TRUE(qp.usesSingleOwnerRxRing())
       << "the ring must exist on this QP for the cancel to be deferred at all";
 
@@ -6132,7 +6132,7 @@ TEST_F(QpTest, RnrCancelQueuedBehindAnHrnrIsAppliedAfterIt) {
   ScopedSuppressedTxTimers suppressTimers;
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   // Send a three-packet message so the HRNR below covers outstanding data and
   // is not discarded as stale.
@@ -6183,7 +6183,7 @@ TEST_F(QpTest, HrnrClearsOnAnAckThatAdvancesNothing) {
   ScopedSuppressedTxTimers suppressTimers;
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto txFlow = qp.getTxFlowById(0);
 
   // Send a three-packet message, so fsn 0..2 are outstanding.
@@ -6231,7 +6231,7 @@ TEST_F(QpTest, HrnrClearsOnABrnrThatDrainsTheLastUnackedFrame) {
   ScopedSuppressedTxTimers suppressTimers;
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto txFlow = qp.getTxFlowById(0);
 
   // Send a three-packet message, so fsn 0..2 are outstanding.
@@ -6276,7 +6276,7 @@ TEST_F(QpTest, HrnrForAnAckedFsnIsIgnored) {
   ScopedSuppressedTxTimers suppressTimers;
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto txFlow = qp.getTxFlowById(0);
 
   // Send a three-packet message and ack all of it, so the QP holds no
@@ -6325,7 +6325,7 @@ TEST_F(QpTest, AnHrnrDoesNotAcknowledgeTheFramesBeforeTheOneItRefuses) {
   ScopedSuppressedTxTimers suppressTimers;
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 0, &mockSender);
+  qp.setupFlows(1, 0, mockSender);
   auto* txFlow = qp.getTxFlowById(0);
 
   constexpr uint16_t kFrames = 11;
@@ -6432,7 +6432,7 @@ TEST_F(QpHrnrProbeTest, HrnrBlockedTxProbesFromSendPathAfterBackoff) {
   ScopedSuppressedTxTimers suppressTimers;
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto txFlow = qp.getTxFlowById(0);
   primeProbeableData(txFlow);
   ASSERT_GT(txFlow->getNumPendingRetxPackets(), 0u)
@@ -6469,7 +6469,7 @@ TEST_F(QpHrnrProbeTest, HrnrProbeDrawsOnNewWqeWhenNothingToRetransmit) {
   ScopedSuppressedTxTimers suppressTimers;
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto txFlow = qp.getTxFlowById(0);
   postProbeMessage();
   ASSERT_EQ(txFlow->getNumPendingRetxPackets(), 0u)
@@ -6518,7 +6518,7 @@ TEST_F(QpHrnrProbeTest, HrnrBackoffTimerCallbackDrivesSenderProbe) {
   ScopedSuppressedTxTimers suppressTimers;
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto txFlow = qp.getTxFlowById(0);
   primeProbeableData(txFlow);
   ASSERT_GT(txFlow->getNumPendingRetxPackets(), 0u)
@@ -6567,7 +6567,7 @@ TEST_F(QpTest, CancelRnrBackoff) {
   createAlwaysSendingMockCongestionController(qp);
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   auto flow = qp.getTxFlowById(0);
 
@@ -6699,7 +6699,7 @@ TEST_F(QpTest, ProcessAckPacketWithRnrBitVector) {
   createAlwaysSendingMockCongestionController(qp);
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   // Get the flow
   auto flow = qp.getTxFlowById(0);
@@ -6821,7 +6821,7 @@ TEST_F(QpTest, ProcessBrnrAckPausesEachFramesOwnTag) {
 
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   // One in-flight frame per tag on this flow, with distinct MSNs so a fix that
@@ -6899,7 +6899,7 @@ struct BrnrPerCsnFixture {
       int count)
       : mockSender(arbiter, mockUDPSocketMaker) {
     qp.setCongestionController(std::make_unique<MockCongestionController>());
-    qp.setupFlows(1, 1, &mockSender);
+    qp.setupFlows(1, 1, mockSender);
     flow = qp.getTxFlowById(0);
     txState = &flow->getTxState();
     txState->sndUna = 10;
@@ -7122,7 +7122,7 @@ TEST_F(QpTest, ABrnrLongAfterAnRnrCancelBlocksTheTag) {
 TEST_F(QpTest, ProcessBrnrPacketSetsStateAndBlockedMsnTogether) {
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto* flow = qp.getTxFlowById(0);
   auto tag = qp.getTag(kMetaRoceInitialTag);
 
@@ -7191,7 +7191,7 @@ TEST_F(QpTest, BrnrBlockedMsnIsStillRetransmitted) {
   ScopedSuppressedTxTimers suppressTimers;
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto txFlow = qp.getTxFlowById(0);
 
   // Post and send a three-packet message so its frames are outstanding.
@@ -7235,7 +7235,7 @@ TEST_F(QpTest, BrnrRetransmitsTheHolesItReportsOnArrival) {
   ScopedSuppressedTxTimers suppressTimers;
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto txFlow = qp.getTxFlowById(0);
 
   // Four single-frame messages occupy fsn 0..3, one msn each.
@@ -7302,7 +7302,7 @@ TEST_F(QpTest, BrnrRetransmitsTheHolesItReportsOnArrival) {
 TEST_F(QpTest, CancelRnrBackoffClearsStateAndBlockedMsnTogether) {
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto tag = qp.getTag(kMetaRoceInitialTag);
 
   constexpr uint16_t kBlockedMsn = 5;
@@ -7334,7 +7334,7 @@ TEST_F(QpTest, ProcessAckWithUnknownTagStillAdvancesFsn) {
 
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   auto wqe0 =
@@ -7391,7 +7391,7 @@ TEST_F(QpTest, ProcessAckExitsBrnrBackoffOnlyWhenBlockedOutboundMsnAcked) {
 
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   auto wqeBelow =
@@ -7461,7 +7461,7 @@ TEST_F(QpTest, ProcessAckClearsHrnrWithoutClearingUnrelatedBrnrBlock) {
 
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   qp.setHrnrState(HrnrState::HRNR_BLOCKED_TX);
@@ -7514,7 +7514,7 @@ TEST_F(QpTest, ProcessAckPacketWithMultipleRnrMsns) {
   createAlwaysSendingMockCongestionController(qp);
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   // Get the flow
   auto flow = qp.getTxFlowById(0);
@@ -7635,7 +7635,7 @@ TEST_F(QpTest, ProcessAckPacketWithContiguousAckRnrSequence) {
   createAlwaysSendingMockCongestionController(qp);
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   // Get the flow
   auto flow = qp.getTxFlowById(0);
@@ -7741,7 +7741,7 @@ TEST_F(QpTest, ProcessAckPacketWithContiguousAckRnrSequence) {
 TEST_F(QpTest, AnAlternatingBrnrAndSackReturnsOnlyTheRefusedPosns) {
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   constexpr uint32_t kFrames = 10;
@@ -7819,7 +7819,7 @@ TEST_F(QpTest, BrnrSenderBasicFunctionality) {
   createAlwaysSendingMockCongestionController(qp);
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   auto flow = qp.getTxFlowById(0);
 
@@ -8034,7 +8034,7 @@ TEST_F(QpTest, BrnrMultipleMsns) {
   createAlwaysSendingMockCongestionController(qp);
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   auto flow = qp.getTxFlowById(0);
 
@@ -8230,7 +8230,7 @@ TEST_F(QpTest, BrnrCancelBackoff) {
   createAlwaysSendingMockCongestionController(qp);
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   // Set up BRNR state
   const uint16_t blockedMsn = initialTag->getNextMsn();
@@ -8254,7 +8254,7 @@ TEST_F(QpTest, ResolicitedFsnReacked) {
   ScopedSuppressedTxTimers suppressTimers;
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(0, 1, &mockSender);
+  qp.setupFlows(0, 1, mockSender);
   auto* receiversFlow = qp.getRxFlowById(0);
 
   // Post a matching receive WQE so the first SEND is delivered, not BRNR'd.
@@ -8268,7 +8268,7 @@ TEST_F(QpTest, ResolicitedFsnReacked) {
   sendingQp.addPortPair(
       *qp.getRemoteAddrs().begin(), *qp.getLocalAddrs().begin());
   LimitedTestSender sendingMockSender(arbiter, mockUDPSocketMaker);
-  sendingQp.setupFlows(1, 0, &sendingMockSender);
+  sendingQp.setupFlows(1, 0, sendingMockSender);
 
   auto sendPayload = std::make_unique<char[]>(mtu);
   postWqeHelper(
@@ -8321,7 +8321,7 @@ TEST_F(QpTest, BrnrFirstPacket) {
   createAlwaysSendingMockCongestionController(qp);
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(0, 1, &mockSender);
+  qp.setupFlows(0, 1, mockSender);
 
   auto receiversFlow = qp.getRxFlowById(0);
   auto& rxState = receiversFlow->getRxState();
@@ -8338,7 +8338,7 @@ TEST_F(QpTest, BrnrFirstPacket) {
       *qp.getRemoteAddrs().begin(), *qp.getLocalAddrs().begin());
 
   LimitedTestSender sendingMocksender(arbiter, mockUDPSocketMaker);
-  sendingQp.setupFlows(1, 0, &sendingMocksender);
+  sendingQp.setupFlows(1, 0, sendingMocksender);
 
   auto sendersFlow = sendingQp.getTxFlowById(0);
 
@@ -8460,7 +8460,7 @@ TEST_F(QpTest, BrnrSingleInSequence) {
 
   // qp is just a sending qp, no receive flows.
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 0, &mockSender);
+  qp.setupFlows(1, 0, mockSender);
 
   // create a receiving qp/flow to simplify making the brnr nak
   Qp receivingQp{kSecondQpNum, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
@@ -8468,7 +8468,7 @@ TEST_F(QpTest, BrnrSingleInSequence) {
       *qp.getRemoteAddrs().begin(), *qp.getLocalAddrs().begin());
 
   LimitedTestSender receivingMocksender(arbiter, mockUDPSocketMaker);
-  receivingQp.setupFlows(0, 1, &receivingMocksender);
+  receivingQp.setupFlows(0, 1, receivingMocksender);
 
   auto receivingFlow = receivingQp.getRxFlowById(0);
 
@@ -8568,7 +8568,7 @@ TEST_F(QpTest, BrnrDoubleInSequence) {
 
   // qp is just a sending qp, no receive flows.
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 0, &mockSender);
+  qp.setupFlows(1, 0, mockSender);
 
   // create a receiving qp/flow to simplify making the brnr nak
   Qp receivingQp{kSecondQpNum, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
@@ -8577,7 +8577,7 @@ TEST_F(QpTest, BrnrDoubleInSequence) {
       *qp.getRemoteAddrs().begin(), *qp.getLocalAddrs().begin());
 
   LimitedTestSender receivingMocksender2(arbiter, mockUDPSocketMaker);
-  receivingQp.setupFlows(0, 1, &receivingMocksender2);
+  receivingQp.setupFlows(0, 1, receivingMocksender2);
 
   auto receivingFlow = receivingQp.getRxFlowById(0);
 
@@ -8737,14 +8737,14 @@ TEST_F(QpTest, ABrnrAtTheHeadOfAFullWindowIsReleasedByTheNextWindowsUna) {
   ScopedSuppressedTxTimers suppressTimers;
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 0, &mockSender);
+  qp.setupFlows(1, 0, mockSender);
 
   Qp receivingQp{kSecondQpNum, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
   receivingQp.setMtu(mtu);
   receivingQp.addPortPair(
       *qp.getRemoteAddrs().begin(), *qp.getLocalAddrs().begin());
   LimitedTestSender receivingSender(arbiter, mockUDPSocketMaker);
-  receivingQp.setupFlows(0, 1, &receivingSender);
+  receivingQp.setupFlows(0, 1, receivingSender);
   auto* receivingFlow = receivingQp.getRxFlowById(0);
   auto* sendingFlow = qp.getTxFlowById(0);
 
@@ -8841,7 +8841,7 @@ TEST_F(QpTest, SetupTellsTheControllerHowManyPortPairsTheFlowsSpan) {
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
   mockSender.setLimitNumSockets(0);
-  multiportQp.setupFlows(6, 6, &mockSender);
+  multiportQp.setupFlows(6, 6, mockSender);
 }
 
 TEST_F(QpTest, WithGsoSetupKeepsEachOpeningBurstOnOnePath) {
@@ -8861,7 +8861,7 @@ TEST_F(QpTest, WithGsoSetupKeepsEachOpeningBurstOnOnePath) {
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
   mockSender.setLimitNumSockets(0);
-  gsoQp.setupFlows(6, 6, &mockSender);
+  gsoQp.setupFlows(6, 6, mockSender);
 }
 
 /*
@@ -8888,7 +8888,7 @@ TEST_F(QpTest, MultiportPacketGeneration) {
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
   mockSender.setLimitNumSockets(0);
-  multiportQp.setupFlows(6, 6, &mockSender);
+  multiportQp.setupFlows(6, 6, mockSender);
 
   const uint16_t msgSizeBytes = mtu * 6;
   auto payload = std::make_unique<char[]>(msgSizeBytes);
@@ -8964,7 +8964,7 @@ TEST_F(QpTest, GsoHoldsFlowUntilWindowDrainsThenAdvances) {
       LimitedTestSender::kDisableSendLoop,
       /*sendBatch=*/kWindow + 1);
   mockSender.setLimitNumSockets(0);
-  gsoQp.setupFlows(2, 2, &mockSender);
+  gsoQp.setupFlows(2, 2, mockSender);
 
   // One send past a full window, so both the hold and the advance are visible.
   const uint32_t msgSizeBytes =
@@ -9040,7 +9040,7 @@ TEST_F(QpTest, GsoHoldCountRestartsWhenTheControllerSwitchesFlows) {
       LimitedTestSender::kDisableSendLoop,
       /*sendBatch=*/kBatch);
   mockSender.setLimitNumSockets(0);
-  gsoQp.setupFlows(2, 2, &mockSender);
+  gsoQp.setupFlows(2, 2, mockSender);
 
   constexpr uint32_t kSends = 8;
   const uint32_t msgSizeBytes = static_cast<uint32_t>(gsoQp.getMtu()) * kSends;
@@ -9113,7 +9113,7 @@ TEST_F(QpTest, GsoHoldReleasesAnAlwaysReadyFlowSoOthersStillSend) {
       LimitedTestSender::kDisableSendLoop,
       /*sendBatch=*/kBatch);
   mockSender.setLimitNumSockets(0);
-  gsoQp.setupFlows(2, 2, &mockSender);
+  gsoQp.setupFlows(2, 2, mockSender);
 
   const uint32_t msgSizeBytes = static_cast<uint32_t>(gsoQp.getMtu()) * kSends;
   auto payload = std::make_unique<char[]>(msgSizeBytes);
@@ -9157,7 +9157,7 @@ TEST_F(QpTest, GsoHoldReleasesAnAlwaysReadyFlowSoOthersStillSend) {
  */
 TEST_F(QpTest, OversizeWqeDoesNotFreeAWqeAnotherFlowsTrackerHolds) {
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(2, 1, &mockSender);
+  qp.setupFlows(2, 1, mockSender);
   auto flow0 = qp.getTxFlowById(0);
   auto flow1 = qp.getTxFlowById(1);
   auto payload = std::make_unique<char[]>(1 << 16);
@@ -9209,7 +9209,7 @@ TEST_F(QpTest, OversizeWqeDoesNotFreeAWqeAnotherFlowsTrackerHolds) {
  */
 TEST_F(QpTest, OversizeWqeReportsBehindEarlierWorkOnceItSettles) {
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
   auto payload = std::make_unique<char[]>(1 << 16);
 
@@ -9276,7 +9276,7 @@ TEST_F(QpTest, OversizeWqeReportsBehindEarlierWorkOnceItSettles) {
  */
 TEST_F(QpTest, OversizeWqeError) {
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
   // 512 MB - it is possible to send this with 8k mtu, so not inherently
   // busted.
@@ -9371,7 +9371,7 @@ TEST_F(QpTest, TxWqeInOrderCompletion) {
   createAlwaysSendingMockCongestionController(qp);
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   // Create three WQEs, each with a single packet
   auto payload = std::make_unique<char[]>(mtu * 3);
@@ -9457,7 +9457,7 @@ TEST_F(QpTest, ExecutionFenceMultiplePackets) {
   createAlwaysSendingMockCongestionController(qp);
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   // Create WQE1 with 3 packets (msgSize > mtu)
@@ -9537,7 +9537,7 @@ TEST_F(QpTest, AnExecutionFenceHoldsTheWorkPostedBehindIt) {
   createAlwaysSendingMockCongestionController(qp);
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   auto payload = std::make_unique<char[]>(mtu);
@@ -9598,7 +9598,7 @@ TEST_F(QpTest, AFenceHoldsBackOnlyItsOwnTag) {
   qp.addTag(kOtherTag, &cq, &otherIbvQpStorage);
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   auto payload = std::make_unique<char[]>(mtu);
@@ -9675,7 +9675,7 @@ TEST_F(QpTest, AFencedSendDoesNotStopTheRtoRetransmittingItsPrior) {
   ScopedSuppressedTxTimers suppressTimers;
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto* const flow = qp.getTxFlowById(0);
 
   auto payload = std::make_unique<char[]>(mtu);
@@ -9709,7 +9709,7 @@ class RetxTimerExpiryTest : public QpTest {
   void SetUp() override {
     QpTest::SetUp();
     createAlwaysSendingMockCongestionController(qp);
-    qp.setupFlows(1, 1, &mockSender_);
+    qp.setupFlows(1, 1, mockSender_);
     flow_ = qp.getTxFlowById(0);
     ASSERT_NE(flow_, nullptr);
   }
@@ -9911,7 +9911,7 @@ TEST_F(QpTest, BrnrCancelTriggerEndToEnd) {
   createAlwaysSendingMockCongestionController(qp);
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   qp.startProcessingWqes();
 
   auto receiversFlow = qp.getRxFlowById(0);
@@ -9926,7 +9926,7 @@ TEST_F(QpTest, BrnrCancelTriggerEndToEnd) {
       *qp.getRemoteAddrs().begin(), *qp.getLocalAddrs().begin());
 
   LimitedTestSender sendingMockSender(arbiter, mockUDPSocketMaker);
-  sendingQp.setupFlows(1, 0, &sendingMockSender);
+  sendingQp.setupFlows(1, 0, sendingMockSender);
 
   auto payload = std::make_unique<char[]>(mtu);
   postWqeHelper(
@@ -9970,7 +9970,7 @@ TEST_F(QpTest, BrnrCancelTriggerEndToEnd) {
 TEST_F(QpTest, AReceiveMissWithoutAckRequestIsReportedByALaterAck) {
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   qp.startProcessingWqes();
 
   auto flow = qp.getRxFlowById(0);
@@ -10031,7 +10031,7 @@ TEST_F(QpTest, RnrCancelOffersTheReceiveFlowCount) {
   ScopedSuppressedTxTimers suppressTimers;
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
   // Asymmetric on purpose: an equal count cannot tell the two apart.
-  qp.setupFlows(/*txFlowCount=*/1, /*rxFlowCount=*/2, &mockSender);
+  qp.setupFlows(/*txFlowCount=*/1, /*rxFlowCount=*/2, mockSender);
 
   const auto rnrCancelPacket = qp.buildRnrCancelPacket(
       /*flowId=*/0,
@@ -10051,7 +10051,7 @@ TEST_F(QpTest, PostAtomicWqeAndFindNextWqe) {
   createAlwaysSendingMockCongestionController(qp);
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   auto flow = qp.getTxFlowById(0);
   uint64_t localBuffer = 0;
@@ -10082,7 +10082,7 @@ TEST_F(QpTest, AtomicFetchAddResponder) {
   createAlwaysSendingMockCongestionController(qp);
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   // Set up target memory in the registered MR
   // NOLINTNEXTLINE(performance-no-int-to-ptr)
@@ -10130,7 +10130,7 @@ TEST_F(QpTest, AtomicCmpSwpResponder) {
   createAlwaysSendingMockCongestionController(qp);
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   // Set up target memory in the registered MR
   // NOLINTNEXTLINE(performance-no-int-to-ptr)
@@ -10173,7 +10173,7 @@ TEST_F(QpTest, AtomicCmpSwpResponderCompareFails) {
   createAlwaysSendingMockCongestionController(qp);
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   // Set up target memory — value does NOT match compareData
   // NOLINTNEXTLINE(performance-no-int-to-ptr)
@@ -10212,7 +10212,7 @@ TEST_F(QpTest, AtomicDeferredAfterWrite) {
   createAlwaysSendingMockCongestionController(qp);
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   // Set up target memory for the atomic operation
   // NOLINTNEXTLINE(performance-no-int-to-ptr)
@@ -10275,7 +10275,7 @@ TEST_F(QpTest, AtomicAckRespRequester) {
   createAlwaysSendingMockCongestionController(qp);
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   auto rxFlow = qp.getRxFlowById(0);
 
@@ -10332,7 +10332,7 @@ TEST_F(QpTest, AtomicAckRespLocalProtErrorFlushesTrailingWqe) {
   createAlwaysSendingMockCongestionController(qp);
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   auto* const rxFlow = qp.getRxFlowById(0);
 
@@ -10407,7 +10407,7 @@ TEST_F(QpTest, AtomicAckRespNullLocalAddrCompletesLocalProtError) {
   createAlwaysSendingMockCongestionController(qp);
 
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   auto* const rxFlow = qp.getRxFlowById(0);
 
@@ -10480,7 +10480,7 @@ struct SackRetxTestFixture {
     rawCC = congestionController.get();
     qp.setCongestionController(std::move(congestionController));
 
-    qp.setupFlows(1, 1, &mockSender, sackRetxConfig);
+    qp.setupFlows(1, 1, mockSender, sackRetxConfig);
     flow = qp.getTxFlowById(0);
 
     const uint32_t length = 20 * mtu;
@@ -11183,7 +11183,7 @@ TEST_F(QpTest, ExplicitPortPairsAllowOneLocalToManyRemotes) {
 
   LimitedTestSender sender(arbiter, mockUDPSocketMaker);
   sender.setLimitNumSockets(LimitedTestSender::kMaxSocketsNoLimit);
-  multiQp.setupFlows(2, 0, &sender);
+  multiQp.setupFlows(2, 0, sender);
 
   std::set<folly::IPAddress> usedLocals;
   std::set<folly::IPAddress> usedRemotes;
@@ -11213,7 +11213,7 @@ TEST_F(QpTest, ExplicitPortPairsAllowManyLocalsToOneRemote) {
 
   LimitedTestSender sender(arbiter, mockUDPSocketMaker);
   sender.setLimitNumSockets(LimitedTestSender::kMaxSocketsNoLimit);
-  multiQp.setupFlows(2, 0, &sender);
+  multiQp.setupFlows(2, 0, sender);
 
   std::set<folly::IPAddress> usedLocals;
   std::set<uint16_t> usedRemoteIds;
@@ -11279,7 +11279,7 @@ TEST_F(QpTest, DuplicateRemoteAddressCanRepresentDistinctRemotePorts) {
 
   LimitedTestSender sender(arbiter, mockUDPSocketMaker);
   sender.setLimitNumSockets(LimitedTestSender::kMaxSocketsNoLimit);
-  multiQp.setupFlows(2, 0, &sender);
+  multiQp.setupFlows(2, 0, sender);
 
   std::set<uint16_t> usedRemoteIds;
   for (uint32_t i = 0; i < multiQp.getNumTxFlows(); i++) {
@@ -11312,7 +11312,7 @@ TEST_F(QpTest, VerbsCompatibilityPortPairsAreIdempotentForRepeatedAv) {
 
   LimitedTestSender sender(arbiter, mockUDPSocketMaker);
   sender.setLimitNumSockets(LimitedTestSender::kMaxSocketsNoLimit);
-  multiQp.setupFlows(2, 0, &sender);
+  multiQp.setupFlows(2, 0, sender);
 
   std::set<folly::IPAddress> usedRemotes;
   for (uint32_t i = 0; i < multiQp.getNumTxFlows(); i++) {
@@ -11338,7 +11338,7 @@ TEST_F(QpTest, FailoverOnlyChoosesConfiguredPortPairs) {
 
   LimitedTestSender sender(arbiter, mockUDPSocketMaker);
   sender.setLimitNumSockets(LimitedTestSender::kMaxSocketsNoLimit);
-  multiQp.setupFlows(2, 0, &sender);
+  multiQp.setupFlows(2, 0, sender);
 
   TxFlow* flowOnRemote0 = nullptr;
   for (uint32_t i = 0; i < multiQp.getNumTxFlows(); i++) {
@@ -11378,7 +11378,7 @@ TEST_F(QpTest, FailoverSocketAcquisitionFailurePreservesRoute) {
     const auto entry = makeUdpEntry();
     multiQp.addPortPair(0, local0, entry, 0, remote0);
     multiQp.addPortPair(1, local1, entry, 1, remote1);
-    multiQp.setupFlows(1, 0, &sender);
+    multiQp.setupFlows(1, 0, sender);
     auto* flow = multiQp.getTxFlowById(0);
     ASSERT_NE(flow, nullptr);
     ASSERT_EQ(flow->getRemoteAddr(), remote0)
@@ -11429,7 +11429,7 @@ TEST_F(QpTest, FailoverScanIsOffsetByQpRotation) {
 
   LimitedTestSender sender(arbiter, mockUDPSocketMaker);
   sender.setLimitNumSockets(LimitedTestSender::kMaxSocketsNoLimit);
-  multiQp.setupFlows(1, 0, &sender);
+  multiQp.setupFlows(1, 0, sender);
 
   auto* flow = multiQp.getTxFlowById(0);
   ASSERT_EQ(multiQp.getRemotePortId(flow->getRemotePortIdx()), 1);
@@ -11467,7 +11467,7 @@ TEST_F(QpTest, PathRotationStartsDifferentQpsOnDifferentPairs) {
     for (uint16_t i = 0; i < locals.size(); i++) {
       q.addPortPair(i, locals[i], entry, i, remotes[i]);
     }
-    q.setupFlows(1, 0, &sender);
+    q.setupFlows(1, 0, sender);
   };
 
   Qp qpA{3, retxTimer, arbiter, executor, mrs, &cq, ibvQp}; // rotation 1
@@ -11515,7 +11515,7 @@ TEST_F(QpTest, PathRotationCoversAllConfiguredPairs) {
 
   LimitedTestSender sender(arbiter, mockUDPSocketMaker);
   sender.setLimitNumSockets(LimitedTestSender::kMaxSocketsNoLimit);
-  multiQp.setupFlows(static_cast<uint32_t>(locals.size()), 0, &sender);
+  multiQp.setupFlows(static_cast<uint32_t>(locals.size()), 0, sender);
 
   std::set<folly::IPAddress> usedLocals;
   std::set<folly::IPAddress> usedRemotes;
@@ -11550,7 +11550,7 @@ TEST_F(QpTest, ZeroActivePortSetDoesNotTriggerFailover) {
 
   LimitedTestSender sender(arbiter, mockUDPSocketMaker);
   sender.setLimitNumSockets(LimitedTestSender::kMaxSocketsNoLimit);
-  multiQp.setupFlows(2, 0, &sender);
+  multiQp.setupFlows(2, 0, sender);
   multiQp.updateRemoteActivePortSet(0x3);
 
   std::vector<uint16_t> originalRemoteIds;
@@ -11598,7 +11598,7 @@ TEST_F(QpTest, FailoverRestoresOriginalPairWhenRemoteRecovers) {
 
   LimitedTestSender sender(arbiter, mockUDPSocketMaker);
   sender.setLimitNumSockets(LimitedTestSender::kMaxSocketsNoLimit);
-  multiQp.setupFlows(2, 0, &sender);
+  multiQp.setupFlows(2, 0, sender);
 
   TxFlow* flowOnRemote0 = nullptr;
   for (uint32_t i = 0; i < multiQp.getNumTxFlows(); i++) {
@@ -11650,7 +11650,7 @@ TEST_F(QpTest, FailoverPrefersSameLocalPortWhenAvailable) {
 
   LimitedTestSender sender(arbiter, mockUDPSocketMaker);
   sender.setLimitNumSockets(LimitedTestSender::kMaxSocketsNoLimit);
-  multiQp.setupFlows(1, 0, &sender);
+  multiQp.setupFlows(1, 0, sender);
 
   auto* flow = multiQp.getTxFlowById(0);
   ASSERT_EQ(multiQp.getRemotePortId(flow->getRemotePortIdx()), 0)
@@ -11694,7 +11694,7 @@ TEST_F(QpTest, MultiplaneSharedRemoteAddressSpreadsAndFailsOver) {
   LimitedTestSender sender(arbiter, mockUDPSocketMaker);
   sender.setLimitNumSockets(LimitedTestSender::kMaxSocketsNoLimit);
   constexpr uint32_t kNumFlows = 8; // more flows than planes
-  multiQp.setupFlows(kNumFlows, 0, &sender);
+  multiQp.setupFlows(kNumFlows, 0, sender);
 
   std::set<folly::IPAddress> usedLocals;
   std::set<uint16_t> usedRemoteIds;
@@ -11735,7 +11735,7 @@ TEST_F(QpTest, MultiplaneSharedRemoteAddressSpreadsAndFailsOver) {
 TEST_F(QpTest, AnAckIsProcessedForATagThatHasFailed) {
   qp.setCongestionController(std::make_unique<MockCongestionController>());
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   std::array<char, 4096> payload{};
@@ -11800,7 +11800,7 @@ TEST_F(QpTest, ABrnrThatAbandonsTheLastPosnCompletesTheMessage) {
   auto congestionController = std::make_unique<MockCongestionController>();
   qp.setCongestionController(std::move(congestionController));
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(flowId);
 
   // Posted through the tag, so the tag owns it and can retire it; a WQE the
@@ -11860,7 +11860,7 @@ TEST_F(QpTest, ABrnrThatAbandonsTheLastPosnCompletesTheMessage) {
 TEST_F(QpTest, AFlowIdErrorAbandonsAFailingReadsFrameRatherThanHandingItBack) {
   qp.setCongestionController(std::make_unique<MockCongestionController>());
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(2, 2, &mockSender);
+  qp.setupFlows(2, 2, mockSender);
   auto flow = qp.getTxFlowById(1);
 
   std::array<char, 4096> payload{};
@@ -11926,7 +11926,7 @@ TEST_F(QpTest, AFlowIdErrorAbandonsAFailingReadsFrameRatherThanHandingItBack) {
 TEST_F(QpTest, AFlowIdErrorAbandonsAServedReadsFrameRatherThanHandingItBack) {
   qp.setCongestionController(std::make_unique<MockCongestionController>());
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(2, 2, &mockSender);
+  qp.setupFlows(2, 2, mockSender);
   auto flow = qp.getTxFlowById(1);
 
   std::array<char, 4096> payload{};
@@ -11993,7 +11993,7 @@ static folly::coro::Task<void> countOneRun(std::atomic<int>* ran) {
 TEST_F(QpTest, AResponseAfterBrnrDoesNotCrash) {
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   std::array<char, 4096> payload{};
   Wqe* const read = postWqeHelper(
       &qp,
@@ -12094,7 +12094,7 @@ TEST_F(QpTest, ClosingAdmissionDoesNotRaceSubmission) {
 TEST_F(QpTest, TheRetransmitScanAbandonsAServedReadsRequestFrame) {
   qp.setCongestionController(std::make_unique<MockCongestionController>());
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   auto flow = qp.getTxFlowById(0);
 
   std::array<char, 4096> payload{};
@@ -12152,7 +12152,7 @@ TEST_F(QpTest, AReceiveMissRecordsTheRnrCancelRequestOnItsOwnTag) {
   qp.addTag(kDeliveredTag, &cq, &otherIbvQpStorage);
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
   qp.startProcessingWqes();
   auto receiversFlow = qp.getRxFlowById(0);
 
@@ -12163,7 +12163,7 @@ TEST_F(QpTest, AReceiveMissRecordsTheRnrCancelRequestOnItsOwnTag) {
       *qp.getRemoteAddrs().begin(), *qp.getLocalAddrs().begin());
   sendingQp.addTag(kDeliveredTag, &cq, &otherIbvQpStorage);
   LimitedTestSender sendingMockSender(arbiter, mockUDPSocketMaker);
-  sendingQp.setupFlows(1, 0, &sendingMockSender);
+  sendingQp.setupFlows(1, 0, sendingMockSender);
 
   // The refused tag goes first, so the flow holds its bit when the delivered
   // tag's packet arrives behind it.
@@ -12241,7 +12241,7 @@ TEST_F(QpTest, ACancelIsEnqueuedWhileTheSendPathIsAlreadyBuilding) {
   qp.addTag(kSendingTag, &cq, &otherIbvQpStorage);
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   // Work on one tag keeps each visit building, so a cancel for another tag
   // arrives while the send path is already inside one.
@@ -12288,7 +12288,7 @@ TEST_F(QpTest, ACancelIsEnqueuedWhileTheSendPathIsAlreadyBuilding) {
 TEST_F(QpTest, DataAndAckClaimingPathsAreSeparate) {
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   std::array<char, 4096> payload{};
   Wqe* const sendWqe = postWqeHelper(
@@ -12349,7 +12349,7 @@ TEST_F(QpTest, DataAndAckClaimingPathsAreSeparate) {
 TEST_F(QpTest, ReceivingReadRequestFrameWakesDataArbiter) {
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   std::vector<char> readBuffer(mtu, 'R');
   struct ibv_mr* mr = mrs.reg_mr(
@@ -12413,7 +12413,7 @@ TEST_F(QpTest, ReceivingReadRequestFrameWakesDataArbiter) {
 TEST_F(QpTest, ClosingGapOverDeferredAtomicWakesDataArbiter) {
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
-  qp.setupFlows(1, 1, &mockSender);
+  qp.setupFlows(1, 1, mockSender);
 
   alignas(8) std::array<char, 4096> targetBuf{};
   auto* target = reinterpret_cast<uint64_t*>(targetBuf.data());

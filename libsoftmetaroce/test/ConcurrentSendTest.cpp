@@ -241,7 +241,7 @@ void runManyQps(
     ON_CALL(*congestionController, getAvailableWindowSize(_))
         .WillByDefault(Return(kFramesPerQp));
     qp->setCongestionController(std::move(congestionController));
-    qp->setupFlows(1, 1, &sender);
+    qp->setupFlows(1, 1, sender);
     qp->startProcessingWqes();
     qps.push_back(std::move(qp));
   }
@@ -393,7 +393,7 @@ TEST(ConcurrentSendTest, RtoRecoversFramesDiscardedByGsoFault) {
   ON_CALL(*congestionController, getAvailableWindowSize(_))
       .WillByDefault(Return(kFrames));
   qp->setCongestionController(std::move(congestionController));
-  qp->setupFlows(1, 1, &sender);
+  qp->setupFlows(1, 1, sender);
   qp->startProcessingWqes();
 
   const uint32_t length = kFrames * qp->getMtu();
@@ -486,7 +486,7 @@ TEST(ConcurrentSendTest, SendBatchWithSingleConsumerDrainsAllQps) {
     ON_CALL(*congestionController, getAvailableWindowSize(_))
         .WillByDefault(Return(kFramesPerQp));
     qp->setCongestionController(std::move(congestionController));
-    qp->setupFlows(1, 1, &sender);
+    qp->setupFlows(1, 1, sender);
     qp->startProcessingWqes();
     qps.push_back(std::move(qp));
   }
@@ -552,7 +552,7 @@ TEST(ConcurrentSendTest, SendmmsgCarriesEachSocketsPacketsInOneCall) {
   ON_CALL(*congestionController, getAvailableWindowSize(_))
       .WillByDefault(Return(kFrames));
   qp->setCongestionController(std::move(congestionController));
-  qp->setupFlows(kNumFlows, kNumFlows, &sender);
+  qp->setupFlows(kNumFlows, kNumFlows, sender);
   qp->startProcessingWqes();
 
   const uint32_t length = kFrames * qp->getMtu();
@@ -703,7 +703,7 @@ TEST(ConcurrentSendTest, EachFlowReachesItsSocketInFsnOrderAcrossSendThreads) {
   ON_CALL(*congestionController, getAvailableWindowSize(_))
       .WillByDefault(Return(kFrames));
   qp->setCongestionController(std::move(congestionController));
-  qp->setupFlows(kNumFlows, kNumFlows, &sender);
+  qp->setupFlows(kNumFlows, kNumFlows, sender);
   qp->startProcessingWqes();
 
   auto postMessage = [&qp, &payloads](uint32_t frames) {
@@ -964,7 +964,7 @@ void runGsoFastStartTrace(uint16_t packetsPerVisit) {
   auto cc = std::make_unique<FastStart>();
   cc->setPacketsPerVisit(packetsPerVisit);
   qp->setCongestionController(std::move(cc));
-  qp->setupFlows(kNumFlows, kNumFlows, &sender);
+  qp->setupFlows(kNumFlows, kNumFlows, sender);
   qp->startProcessingWqes();
 
   auto postPackets = [&](uint32_t packets) {

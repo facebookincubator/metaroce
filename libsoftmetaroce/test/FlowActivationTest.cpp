@@ -775,7 +775,7 @@ TEST_F(QpFlowActivationTest, GrowingWindowSendsAcrossEveryPortPair) {
     target.addPortPair(pair, local, entry, pair, remote);
     configuredRemotes.insert(remote);
   }
-  target.setupFlows(kFlows, 0, &sender);
+  target.setupFlows(kFlows, 0, sender);
   std::vector<uint16_t> initialSockets;
   initialSockets.reserve(kFlows);
   for (uint16_t id = 0; id < kFlows; ++id) {

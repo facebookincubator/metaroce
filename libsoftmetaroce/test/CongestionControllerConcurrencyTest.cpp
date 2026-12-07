@@ -52,7 +52,7 @@ TEST_F(CongestionControllerConcurrencyTest, RetransmitTimerAndSenderDoNotRace) {
 
   LimitedTestSender sender(
       arbiter, mockUDPSocketMaker, 0xace, LimitedTestSender::kDisableSendLoop);
-  qp.setupFlows(2 /*txFlowCount*/, 2 /*rxFlowCount*/, &sender);
+  qp.setupFlows(2 /*txFlowCount*/, 2 /*rxFlowCount*/, sender);
 
   // Two flows, so each thread takes its own sndCur and only the controller
   // is left to serialize them.

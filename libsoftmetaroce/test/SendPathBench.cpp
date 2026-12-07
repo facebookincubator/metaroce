@@ -134,10 +134,7 @@ struct SendBenchFixture {
         kSendToPort,
         LimitedTestSender::kDisableSendLoop);
     qp->setupFlows(
-        1,
-        1,
-        sender.get(),
-        SackRetransmissionConfig{SackRetransmissionMode::NEVER});
+        1, 1, *sender, SackRetransmissionConfig{SackRetransmissionMode::NEVER});
     const bool configured =
         qp->getTag(kMetaRoceInitialTag)
             ->setReceiveSequenceNumbers({.nextMsn = 1, .nextCsn = 0});

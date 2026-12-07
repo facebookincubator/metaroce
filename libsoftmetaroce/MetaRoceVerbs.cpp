@@ -2057,7 +2057,7 @@ int MetaRoceVerbs::ibv_modify_qp(
           qp->setupFlows(
               txFlows(),
               rxFlows(),
-              sender_.get(),
+              *sender_,
               SackRetransmissionConfig{
                   .mode = parseSackRetransmissionMode(
                               FLAGS_libsoftmetaroce_sack_retransmission_mode)

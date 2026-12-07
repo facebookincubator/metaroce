@@ -69,7 +69,7 @@ testRoundRobin(int baseQpNum, int numQps, int numPacketsPerQp) {
     qp->setCongestionController(std::move(congestionController));
     ON_CALL(*rawCongestionController, getAvailableWindowSize(0 /* flowId */))
         .WillByDefault(Return(1));
-    qp->setupFlows(1, 1, &mockSender);
+    qp->setupFlows(1, 1, mockSender);
     EXPECT_EQ(qp->getNumPendingWqes(), 0);
     qp->startProcessingWqes();
   }

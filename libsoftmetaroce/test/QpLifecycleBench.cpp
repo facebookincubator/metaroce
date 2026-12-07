@@ -164,7 +164,7 @@ struct TeardownEnvironment {
     qp->setRemoteQpNum(100);
     qp->setMtu(kMtu);
     qp->setCongestionController(std::make_unique<StaticQwnd>(128));
-    qp->setupFlows(flowCount, 1, &sender);
+    qp->setupFlows(flowCount, 1, sender);
     const bool configured =
         qp->existingTag(kMetaRoceInitialTag)
             .setReceiveSequenceNumbers({.nextMsn = 1, .nextCsn = 0});

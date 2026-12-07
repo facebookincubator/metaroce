@@ -106,7 +106,7 @@ class SenderTest : public Test {
       bool disableSendLoop = false) {
     auto sender = std::make_unique<LimitedTestSender>(
         arbiter, socketMaker, kMetaRoceSendToPort, disableSendLoop);
-    qp->setupFlows(1, 1, sender.get());
+    qp->setupFlows(1, 1, *sender);
     return sender;
   }
 
@@ -382,7 +382,7 @@ TEST_F(SenderTest, RtoMovesTheWholePairAfterEntropy) {
     qp = nullptr;
     sender = nullptr;
   };
-  qp->setupFlows(2, 2, sender.get());
+  qp->setupFlows(2, 2, *sender);
   std::ignore = sender->getSocketIdFromAddress(localAddr);
   auto* flow = qp->getTxFlowById(0);
   ASSERT_NE(flow, nullptr);
@@ -920,7 +920,7 @@ TEST_F(SenderTest, ZeroBurstTakesOneSendBatch) {
       kMetaRoceSendToPort,
       LimitedTestSender::kDisableSendLoop,
       kSendBatch);
-  qp->setupFlows(1, 1, sender.get());
+  qp->setupFlows(1, 1, *sender);
 
   qp->setRateLimit(
       QpPacer::RateLimit{.rateBytesPerSec = 1250, .burstBytes = 0});
@@ -954,7 +954,7 @@ TEST_F(SenderTest, ARateLimitSetBeforeTheFlowsTakesTheirSendBatch) {
       kMetaRoceSendToPort,
       LimitedTestSender::kDisableSendLoop,
       kSendBatch);
-  qp->setupFlows(1, 1, sender.get());
+  qp->setupFlows(1, 1, *sender);
 
   EXPECT_EQ(qp->getEffectiveRateLimit().burstBytes, kSendBatch * qp->getMtu())
       << "a limit installed before the flows must take its default burst from "
@@ -1021,7 +1021,7 @@ TEST_F(SenderTest, PacingReachesRetransmissionsOnOtherFlows) {
       mockUDPSocketMaker,
       kMetaRoceSendToPort,
       LimitedTestSender::kDisableSendLoop);
-  qp->setupFlows(2, 2, sender.get());
+  qp->setupFlows(2, 2, *sender);
 
   qp->setRateLimit(
       QpPacer::RateLimit{.rateBytesPerSec = 1250, .burstBytes = 4096});
@@ -1148,7 +1148,7 @@ TEST_F(SenderTest, NakDoesNotClearRcnHint) {
       kMetaRoceSendToPort,
       LimitedTestSender::kDisableSendLoop);
   // The NAK goes to flow 1 because the sender ignores a flow ID NAK for flow 0.
-  qp->setupFlows(2, 2, sender.get());
+  qp->setupFlows(2, 2, *sender);
   auto wqePayload = createAndPostTestWqe(1);
   qp->startProcessingWqes();
   ASSERT_TRUE(qp->waitForWqesToBePosted(1))
@@ -2396,7 +2396,7 @@ TEST_F(SenderTest, SendPathShift) {
       kMetaRoceSendToPort,
       LimitedTestSender::kEnableSendLoop);
   sender->setLimitNumSockets(LimitedTestSender::kMaxSocketsNoLimit);
-  qp->setupFlows(1, 1, sender.get());
+  qp->setupFlows(1, 1, *sender);
 
   // ensure the repath threshold is one RTO
   auto old_libsoftmetaroce_rtos_before_repath =
@@ -2640,7 +2640,7 @@ TEST_F(SenderTest, SingleOwnerTxEnqueuedAckIsAppliedBySenderDrain) {
       mockUDPSocketMaker,
       kMetaRoceSendToPort,
       LimitedTestSender::kDisableSendLoop);
-  qp->setupFlows(1, 1, sender.get());
+  qp->setupFlows(1, 1, *sender);
   const uint16_t flowId = 0;
   auto* flow = qp->getTxFlowById(flowId);
 

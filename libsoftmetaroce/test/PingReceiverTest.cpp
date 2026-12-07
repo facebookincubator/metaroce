@@ -157,7 +157,7 @@ class PingReceiverTest : public ::testing::Test {
     // Create a path with ID 0 for the QP
     LimitedTestSender mocksender(*arbiter, mockUDPSocketMaker);
     mocksender.setLimitNumSockets(2);
-    qp->setupFlows(1, 1, &mocksender);
+    qp->setupFlows(1, 1, mocksender);
     qp->setIbvQpState(IBV_QPS_INIT);
     qp->setIbvQpState(IBV_QPS_RTR);
     // Add the QP to the qp map
