@@ -82,6 +82,13 @@ class HighResTimer : public Timer {
     evb_.runInEventBaseThreadAndWait([] {});
   }
 
+  [[nodiscard]] uint64_t minResolutionNs() const override {
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            wheelTimer_->getTickInterval())
+            .count());
+  }
+
   // The armed state is written on the timer thread, so it is read there.
   bool isScheduled(Callback* callback) {
     bool scheduled = false;
@@ -123,8 +130,11 @@ class HighResTimer : public Timer {
     }
   };
 
+  // Runtime state.
   // Written only by the owner tearing this down, never on the timer thread.
   bool stopped_{false};
+
+  // Owned subsystems.
   folly::EventBase evb_;
   std::unique_ptr<std::thread> thread_;
   folly::HHWheelTimerHighRes::UniquePtr wheelTimer_;

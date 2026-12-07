@@ -18,8 +18,10 @@
 
 #include <folly/Function.h>
 #include <folly/io/async/HHWheelTimer.h>
+#include <libsoftmetaroce/Constants.h>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <utility>
 
 namespace libsoftmetaroce {
@@ -88,6 +90,12 @@ class Timer {
   // Returns once every callback running at the call has returned. A timeout
   // armed before the call still expires.
   virtual void fenceCallbacks() = 0;
+
+  // Callback wakeup granularity in nanoseconds. Defaults to the microsecond
+  // precision of scheduleTimeout.
+  [[nodiscard]] virtual uint64_t minResolutionNs() const {
+    return kNsPerUs;
+  }
 };
 
 } // namespace libsoftmetaroce

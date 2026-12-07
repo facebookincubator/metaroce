@@ -1267,6 +1267,25 @@ TEST_F(SenderTest, RcnDeactivationRestoresVerbsLimit) {
          "pair the receiver stopped limiting";
 }
 
+TEST_F(SenderTest, MinSleepFollowsTimerResolution) {
+  gflags::FlagSaver flagSaver;
+  FLAGS_libsoftmetaroce_rcn_pacing_multiplier = 2;
+
+  qp->updateRcnHintGbps(100);
+  EXPECT_EQ(qp->getEffectiveRateLimit().minSleepNs, retxTimer.minResolutionNs())
+      << "an implicit burst takes the timer's minimum wake resolution so "
+         "pacing waits shorter than a timer tick do not arm wake timers";
+  EXPECT_EQ(retxTimer.minResolutionNs(), 200'000ULL)
+      << "a system-clock HighResTimer reports the wheel timer's 200 us tick "
+         "interval";
+
+  qp->setRateLimit(
+      QpPacer::RateLimit{.rateBytesPerSec = 0, .burstBytes = 4096});
+  EXPECT_EQ(qp->getEffectiveRateLimit().minSleepNs, retxTimer.minResolutionNs())
+      << "an explicit verbs burst still stacks with the timer's minimum wake "
+         "resolution so short waits do not stall on a coarse timer";
+}
+
 TEST_F(SenderTest, SendLoopWithDropModifier) {
   const auto mockUDPSocketMakerWModifier = [](folly::EventBase* evb) {
     // modification_times = 1000 to ensure all the retx will be dropped as well

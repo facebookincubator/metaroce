@@ -15,11 +15,42 @@
  */
 
 #include <gtest/gtest.h>
+#include <libsoftmetaroce/ClockSource.h>
 #include <libsoftmetaroce/HighResTimer.h>
 
 #include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
 
 namespace libsoftmetaroce {
+
+TEST(HighResTimerTest, ReportsWheelResolutionWithPtpClock) {
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  EXPECT_EXIT(
+      {
+        setClockSourceFactory(
+            [] { return std::make_unique<PTPClockSource>("/dev/null"); });
+        const auto resolutionNs = HighResTimer{}.minResolutionNs();
+        const auto tickNs = std::chrono::nanoseconds(
+            std::chrono::microseconds(
+                folly::HHWheelTimerHighRes::DEFAULT_TICK_INTERVAL));
+        if (resolutionNs != static_cast<uint64_t>(tickNs.count())) {
+          std::fprintf(
+              stderr,
+              "reported %llu ns\n",
+              static_cast<unsigned long long>(resolutionNs));
+          std::_Exit(EXIT_FAILURE);
+        }
+        std::_Exit(EXIT_SUCCESS);
+      },
+      ::testing::ExitedWithCode(EXIT_SUCCESS),
+      "")
+      << "a PTP clock changes how the wheel is armed, but the wheel still "
+         "sets callback granularity";
+}
 
 TEST(HighResTimerTest, CancelAllDoesNotExecuteValueCallbacks) {
   std::atomic<bool> executed{false};

@@ -1494,7 +1494,9 @@ void Qp::refreshPacerRate() {
   auto pacer = pacer_.lock();
   pacer->setRateLimit(
       QpPacer::RateLimit{
-          .rateBytesPerSec = ceiling.value_or(0), .burstBytes = burstBytes},
+          .rateBytesPerSec = ceiling.value_or(0),
+          .burstBytes = burstBytes,
+          .minSleepNs = retxTimer_.minResolutionNs()},
       getNowNs64());
 }
 

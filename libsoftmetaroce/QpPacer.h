@@ -25,11 +25,10 @@ namespace libsoftmetaroce {
 //
 // The pacer is a virtual send clock. The gate asks whether a packet may leave
 // (isSendDue) and records each packet it builds (onPacketSent), charging its
-// wire bytes. Admitted bytes over any window never exceed rate * window
-// length + the burst allowance + one packet: the check runs before the
-// packet's size is known, so one packet can overdraw.
-// After an idle stretch the gate admits back to back only up to the
-// allowance; older lateness is lost.
+// wire bytes. At a fixed rate, the gate admits at most rate * (window length
+// + minSleepNs) + the burst allowance + one packet: the check runs before the
+// packet's size is known, so one packet can overdraw. The burst allowance
+// caps the credit accumulated while idle.
 //
 // A zero rate means unlimited, matching ibv_qp_rate_limit_attr. Time arrives
 // as a parameter in the protocol clock's nanoseconds, so tests pass an
@@ -44,6 +43,9 @@ class QpPacer {
     // Allowance in bytes, clamped at kMaxBurstBytes. uint32_t keeps the
     // nanosecond product below 2^64.
     uint32_t burstBytes = 0;
+    // Waits at or below this duration do not hold the pacer, so short waits
+    // keep sending instead of arming a wake timer.
+    uint64_t minSleepNs = 0;
   };
 
   explicit QpPacer(RateLimit rateLimit);

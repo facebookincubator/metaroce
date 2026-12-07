@@ -214,4 +214,105 @@ TEST(QpPacerTest, CapsBurstAt100MiB) {
          "buy bulk-sized catch-up";
 }
 
+TEST(QpPacerTest, DoesNotHoldWhileDeadlineIsWithinMinSleep) {
+  constexpr uint64_t kMinSleepNs = 2500;
+  QpPacer pacer(
+      QpPacer::RateLimit{
+          .rateBytesPerSec = kRateBytesPerSec,
+          .burstBytes = 0,
+          .minSleepNs = kMinSleepNs});
+
+  pacer.onPacketSent(0, kPacketBytes);
+  EXPECT_EQ(pacer.nsUntilSendDue(0), std::nullopt)
+      << "a deadline 1000 ns ahead fits within a 2500 ns minSleepNs, so the "
+         "pacer keeps sending instead of sleeping";
+  pacer.onPacketSent(0, kPacketBytes);
+  EXPECT_EQ(pacer.nsUntilSendDue(0), std::nullopt)
+      << "a deadline 2000 ns ahead still fits within minSleepNs";
+  pacer.onPacketSent(0, kPacketBytes);
+  ASSERT_EQ(pacer.getNextSendTimeNs(), 3 * kPacketBytes)
+      << "precondition: three packets place the deadline 3000 ns ahead of now";
+
+  EXPECT_EQ(pacer.nsUntilSendDue(0), 3 * kPacketBytes - kMinSleepNs)
+      << "once the deadline exceeds minSleepNs, the wait is the excess until "
+         "the next send becomes due again";
+  EXPECT_FALSE(pacer.isSendDue(3 * kPacketBytes - kMinSleepNs - 1))
+      << "the gate stays held one nanosecond before the reported wait expires";
+  EXPECT_TRUE(pacer.isSendDue(3 * kPacketBytes - kMinSleepNs))
+      << "the gate reopens once the reported wait elapses";
+}
+
+TEST(QpPacerTest, SustainsRateAcrossSteppedClockWithinMinSleep) {
+  constexpr uint64_t kHighRateBytesPerSec = 400'000'000'000ULL;
+  constexpr uint32_t kPayloadBurstBytes = 4096;
+  constexpr uint32_t kPduBytes = 4128;
+  constexpr uint64_t kStepNs = 305;
+  constexpr uint64_t kWindowNs = 100'000;
+  constexpr uint64_t kMinSleepNs = 1000;
+
+  auto runStepped = [](uint64_t minSleepNs) {
+    QpPacer pacer(
+        QpPacer::RateLimit{
+            .rateBytesPerSec = kHighRateBytesPerSec,
+            .burstBytes = kPayloadBurstBytes,
+            .minSleepNs = minSleepNs});
+    uint64_t admittedBytes = 0;
+    for (uint64_t nowNs = 0; nowNs < kWindowNs; nowNs += kStepNs) {
+      while (pacer.isSendDue(nowNs)) {
+        pacer.onPacketSent(nowNs, kPduBytes);
+        admittedBytes += kPduBytes;
+      }
+    }
+    return admittedBytes;
+  };
+
+  const uint64_t strictBytes = runStepped(/*minSleepNs=*/0);
+  const uint64_t smoothedBytes = runStepped(kMinSleepNs);
+  // At 400 B/ns and 11 ns per rounded PDU, a 100 us window admits ~37.5 MB.
+  const uint64_t ceilingBytes =
+      (kWindowNs + kMinSleepNs) * kHighRateBytesPerSec / kNsPerSecond +
+      kPayloadBurstBytes + kPduBytes;
+  const uint64_t expectedFloorBytes = (kWindowNs / 11) * kPduBytes * 9 / 10;
+
+  EXPECT_LT(strictBytes, expectedFloorBytes / 10)
+      << "precondition: strict gating collapses to one PDU per clock step "
+         "(strictBytes="
+      << strictBytes << ")";
+  EXPECT_GE(smoothedBytes, expectedFloorBytes)
+      << "minSleepNs covering the clock step keeps the pacer from discarding "
+         "elapsed time between steps (smoothedBytes="
+      << smoothedBytes << ")";
+  EXPECT_LE(smoothedBytes, ceilingBytes)
+      << "borrowing up to minSleepNs still obeys the rate ceiling over the "
+         "window";
+}
+
+TEST(QpPacerTest, RateCutRescalesWaitWhileAheadWithinMinSleep) {
+  constexpr uint64_t kMinSleepNs = 2000;
+  QpPacer pacer(
+      QpPacer::RateLimit{
+          .rateBytesPerSec = kRateBytesPerSec,
+          .burstBytes = 0,
+          .minSleepNs = kMinSleepNs});
+
+  pacer.onPacketSent(0, kPacketBytes);
+  pacer.onPacketSent(0, kPacketBytes);
+  ASSERT_TRUE(pacer.isSendDue(0))
+      << "precondition: two packets sit at the minSleepNs edge and have not "
+         "triggered a hold";
+
+  pacer.setRateLimit(
+      QpPacer::RateLimit{
+          .rateBytesPerSec = kRateBytesPerSec / 2,
+          .burstBytes = 0,
+          .minSleepNs = kMinSleepNs},
+      0);
+  EXPECT_EQ(pacer.getNextSendTimeNs(), 4 * kPacketBytes)
+      << "halving the rate doubles the time required to pay back bytes already "
+         "borrowed within minSleepNs";
+  EXPECT_EQ(pacer.nsUntilSendDue(0), 4 * kPacketBytes - kMinSleepNs)
+      << "the rescaled debt past minSleepNs holds the pacer until the slower "
+         "rate catches up";
+}
+
 } // namespace libsoftmetaroce

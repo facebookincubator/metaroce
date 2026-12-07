@@ -92,7 +92,11 @@ std::optional<uint64_t> QpPacer::nsUntilSendDue(uint64_t nowNs) const {
   if (isUnlimited() || nextSendTimeNs_ <= nowNs) {
     return std::nullopt;
   }
-  return nextSendTimeNs_ - nowNs;
+  const uint64_t aheadNs = nextSendTimeNs_ - nowNs;
+  if (aheadNs <= rateLimit_.minSleepNs) {
+    return std::nullopt;
+  }
+  return aheadNs - rateLimit_.minSleepNs;
 }
 
 uint64_t QpPacer::getNextSendTimeNs() const {
