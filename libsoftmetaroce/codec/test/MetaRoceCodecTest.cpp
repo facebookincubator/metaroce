@@ -690,5 +690,53 @@ TEST(MetaRoceCodecTest, ParsedPayloadOutlivesInputBuffer) {
       << "the parsed packet must own payload bytes after the input is released";
 }
 
+TEST(MetaRoceCodecTest, ParseLeavesInputCursorUnmoved) {
+  const std::vector<uint8_t> payload = {0xDE, 0xAD, 0xBE, 0xEF};
+  const DataPacket packet(
+      makeBaseHeader(), makeDataHeader(), payload.data(), payload.size());
+  auto buffer = serializePacket(packet);
+  const folly::io::Cursor input(buffer.get());
+  const PayloadOnlyEncapsulation encapsulation;
+  const MetaRoceCodec codec;
+  const size_t position = input.getCurrentPosition();
+  const size_t remaining = input.totalLength();
+
+  auto parsed = codec.parse(input, encapsulation);
+
+  ASSERT_NE(parsed, nullptr);
+  EXPECT_EQ(input.getCurrentPosition(), position)
+      << "callers rely on parse leaving the input cursor where they put it";
+  EXPECT_EQ(input.totalLength(), remaining)
+      << "callers rely on parse leaving the remaining input length unchanged";
+}
+
+TEST(MetaRoceCodecTest, RejectedParseLeavesInputCursorUnmoved) {
+  const RnrCancelPacket packet(
+      makeBaseHeader(BaseHeader::Opcode::OperationType::RNR_CANCEL),
+      RnrCancelHeader::RnrCancelHeaderBuilder()
+          .setFlowsAvailable(1)
+          .setTag(0)
+          .setPostedCsn(2)
+          .setRateHints(0)
+          .build());
+  const MetaRoceCodec codec;
+  const PayloadOnlyEncapsulation encapsulation;
+
+  auto exact = serializeWithCodec(codec, packet);
+  ASSERT_NE(exact, nullptr);
+  auto truncated = exact->clone();
+  truncated->trimEnd(1);
+  const folly::io::Cursor input(truncated.get());
+  const size_t position = input.getCurrentPosition();
+  const size_t remaining = input.totalLength();
+
+  EXPECT_EQ(codec.parse(input, encapsulation), nullptr)
+      << "a truncated frame must be dropped rather than parsed";
+  EXPECT_EQ(input.getCurrentPosition(), position)
+      << "callers rely on parse leaving the input cursor where they put it";
+  EXPECT_EQ(input.totalLength(), remaining)
+      << "callers rely on parse leaving the remaining input length unchanged";
+}
+
 } // namespace
 } // namespace libsoftmetaroce

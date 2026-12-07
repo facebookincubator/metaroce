@@ -105,7 +105,7 @@ void MetaRoceCodec::serializeToMinimumFrame(
 }
 
 std::unique_ptr<Packet> MetaRoceCodec::parse(
-    folly::io::Cursor& cursorWithTrailer,
+    const folly::io::Cursor& cursorWithTrailer,
     const Encapsulation& encapsulation) const {
   folly::io::Cursor cursor(
       cursorWithTrailer, encapsulation.payloadSize(cursorWithTrailer));

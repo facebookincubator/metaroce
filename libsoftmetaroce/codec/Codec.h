@@ -41,7 +41,7 @@ class Codec {
   // Reads a packet, or nullptr to drop it; the encapsulation bounds the
   // payload.
   [[nodiscard]] virtual std::unique_ptr<Packet> parse(
-      folly::io::Cursor& cursor,
+      const folly::io::Cursor& cursor,
       const Encapsulation& encapsulation) const = 0;
 };
 

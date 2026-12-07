@@ -31,7 +31,7 @@ class MetaRoceCodec final : public Codec {
       const override;
 
   [[nodiscard]] std::unique_ptr<Packet> parse(
-      folly::io::Cursor& cursorWithTrailer,
+      const folly::io::Cursor& cursorWithTrailer,
       const Encapsulation& encapsulation) const override;
 
  private:
