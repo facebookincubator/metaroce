@@ -262,7 +262,6 @@ Qp::Qp(
       localQpNum_{qpNum},
       remoteQpNum_{0},
       gsoEnabled_{FLAGS_libsoftmetaroce_send == "gso"},
-      uniqueSender_{nullptr},
       // Capturing this is safe: a receive post is the only caller, and none
       // can reach a Qp still being constructed.
       tagSet_{
@@ -650,7 +649,7 @@ bool Qp::isRemotePortActive(uint16_t remotePortIdx, uint16_t activePortSet)
 void Qp::setupFlows(
     uint32_t txFlowCount,
     uint32_t rxFlowCount,
-    Sender* sender /*optional*/,
+    Sender* FOLLY_NONNULL sender,
     SackRetransmissionConfig sackRetxConfig) {
   if (portPairs_.empty()) {
     throw std::runtime_error("No port pairs");
@@ -664,13 +663,7 @@ void Qp::setupFlows(
   }
   txFlows_.reserve(txFlowCount);
   rxFlows_.reserve(rxFlowCount);
-  if (sender == nullptr) {
-    uniqueSender_ = std::make_unique<Sender>(arbiter_); // default port
-    sender_ = uniqueSender_.get();
-  } else {
-    uniqueSender_ = nullptr;
-    sender_ = sender;
-  }
+  sender_ = CHECK_NOTNULL(sender);
   maxHeldSendsPerFlow_ = sender_->getSendBatch();
   // A limit installed before the flows takes its default burst from the send
   // batch and the path MTU, both final here.

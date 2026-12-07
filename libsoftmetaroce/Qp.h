@@ -538,7 +538,7 @@ class Qp {
   void setupFlows(
       uint32_t txFlowCount,
       uint32_t rxFlowCount,
-      Sender* sender = nullptr,
+      Sender* FOLLY_NONNULL sender,
       SackRetransmissionConfig sackRetxConfig = {});
 
   void setMtu(uint16_t mtu) {
@@ -926,7 +926,6 @@ class Qp {
   // removeQp(). Signal readiness through this handle directly.
   QpArbiterIface::ReadySignal* readySignal_{nullptr};
   MemoryRegions& memoryRegions_;
-  // Aliases uniqueSender_ (this QP's Sender) or an externally supplied one.
   Sender* sender_;
   RcnRateHint* rcnRateHint_{nullptr};
   const folly::Executor::KeepAlive<>& executor_;
@@ -1019,8 +1018,6 @@ class Qp {
   // so permission and spawn are one step.
   std::mutex scopeAdmission_;
   bool scopeAdmissionClosed_{false};
-  // Owns this QP's Sender when it creates its own; sender_ (above) aliases it.
-  std::unique_ptr<Sender> uniqueSender_;
   std::unique_ptr<Timer::Callback> hrnrTimerCallback_;
   std::unique_ptr<Timer::Callback> brnrTimerCallback_;
   std::unique_ptr<Timer::Callback> pacingTimerCallback_;
