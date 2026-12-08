@@ -144,7 +144,10 @@ void RdmaGenEndpoint::limitParamsToDevice() {
   auto device_attr = ctx()->ctx_adapter->queryAttributes();
 
   limitInt(params_.tx_depth, device_attr.max_qp_wr, "tx buffers");
-  limitInt(params_.rx_depth, device_attr.max_cqe, "rx buffers");
+  limitInt(
+      params_.rx_depth,
+      device_attr.max_recv_wr.value_or(device_attr.max_cqe),
+      "rx buffers");
   limitInt(params_.tx_depth, device_attr.max_mr, "tx memory regions");
   limitInt(params_.rx_depth, device_attr.max_mr, "rx memory regions");
 }

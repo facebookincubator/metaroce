@@ -68,6 +68,7 @@ struct DeviceAttributesAdapter {
   int max_qp_wr;
   int max_cqe;
   int max_mr;
+  std::optional<int> max_recv_wr = std::nullopt;
 };
 
 struct PeerStateAdapter {
