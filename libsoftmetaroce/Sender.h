@@ -50,16 +50,17 @@ class Sender : public folly::NonCopyableNonMovable {
 
   explicit Sender(
       QpArbiterIface& arbiter,
+      QpArbiterIface& ackArbiter,
       DatagramSocketMaker socketMaker,
       uint16_t sendToPort = kDefaultSendToPort,
       uint32_t numSendingThreads = 1,
       uint32_t sendBatch = 1,
       folly::Executor::KeepAlive<> sendExecutor = {},
       SendWaiter waitToSend = {},
-      QpArbiterIface* FOLLY_NULLABLE ackArbiter = nullptr,
       SendWaiter waitToSendAck = {})
       : Sender(
             arbiter,
+            ackArbiter,
             std::move(socketMaker),
             sendToPort,
             true,
@@ -67,15 +68,16 @@ class Sender : public folly::NonCopyableNonMovable {
             sendBatch,
             std::move(sendExecutor),
             std::move(waitToSend),
-            ackArbiter,
             std::move(waitToSendAck)) {}
 
   explicit Sender(
       QpArbiterIface& arbiter,
+      QpArbiterIface& ackArbiter,
       uint16_t sendToPort = kDefaultSendToPort,
       uint32_t numSendingThreads = 1)
       : Sender(
             arbiter,
+            ackArbiter,
             defaultUdpDatagramSocketMaker(),
             sendToPort,
             true,
@@ -163,6 +165,7 @@ class Sender : public folly::NonCopyableNonMovable {
    */
   explicit Sender(
       QpArbiterIface& arbiter,
+      QpArbiterIface& ackArbiter,
       DatagramSocketMaker socketMaker,
       uint16_t sendToPort,
       bool startSendLoop,
@@ -170,7 +173,6 @@ class Sender : public folly::NonCopyableNonMovable {
       uint32_t sendBatch = 1,
       folly::Executor::KeepAlive<> sendExecutor = {},
       SendWaiter waitToSend = {},
-      QpArbiterIface* FOLLY_NULLABLE ackArbiter = nullptr,
       SendWaiter waitToSendAck = {});
 
   // Runs until the arbiter shuts down or the send waiter returns false.
@@ -275,7 +277,7 @@ class Sender : public folly::NonCopyableNonMovable {
 
   // Injected dependencies (arbiters owned by MetaRoceVerbs).
   QpArbiterIface& arbiter_;
-  QpArbiterIface* const ackArbiter_{nullptr};
+  QpArbiterIface& ackArbiter_;
   SendWaiter waitToSend_;
   SendWaiter waitToSendAck_;
 

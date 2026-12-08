@@ -32,13 +32,17 @@
 
 namespace libsoftmetaroce {
 
+struct LimitedTestSenderAckArbiter {
+  QpArbiter ackArbiter;
+};
+
 /*
  * This class is used to provide some limits to the regular Sender class
  * for testing.  In particular, it can limit the socket count and avoid the
  * sendLoop in Socket.h.  To keep the sendLoop, provide the ENABLE_SENDLOOP
  * option to the constructor.  The default is DISABLE_SENDLOOP.
  */
-class LimitedTestSender : public Sender {
+class LimitedTestSender : private LimitedTestSenderAckArbiter, public Sender {
  public:
   static constexpr unsigned int kMaxSocketsNoLimit = 0;
   static constexpr bool kDisableSendLoop = true;
@@ -52,6 +56,7 @@ class LimitedTestSender : public Sender {
       uint32_t sendBatch = 1)
       : Sender(
             arbiter,
+            ackArbiter,
             std::move(socketMaker),
             sendToPort,
             !disableSendLoop,

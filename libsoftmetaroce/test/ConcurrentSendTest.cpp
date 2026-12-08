@@ -218,9 +218,11 @@ void runManyQps(
   // until the sender joins them.
   std::vector<std::unique_ptr<char[]>> payloads;
   ConcurrentQpArbiter arbiter;
+  QpArbiter ackArbiter;
   const folly::Executor::KeepAlive<> executor;
   Sender sender(
       arbiter,
+      ackArbiter,
       socketMaker,
       kMetaRoceSendToPort,
       kNumSendingThreads,
@@ -374,9 +376,11 @@ TEST(ConcurrentSendTest, RtoRecoversFramesDiscardedByGsoFault) {
   // with payload destroyed last since the sender reads it until it joins.
   std::unique_ptr<char[]> payload;
   ConcurrentQpArbiter arbiter;
+  QpArbiter ackArbiter;
   const folly::Executor::KeepAlive<> executor;
   Sender sender(
       arbiter,
+      ackArbiter,
       socketMaker,
       kMetaRoceSendToPort,
       /*numSendingThreads=*/1u,
@@ -464,10 +468,11 @@ TEST(ConcurrentSendTest, SendBatchWithSingleConsumerDrainsAllQps) {
   struct ibv_qp ibvQpStorage{};
 
   std::vector<std::unique_ptr<char[]>> payloads;
-  QpArbiter arbiter;
+  QpArbiter arbiter, ackArbiter;
   const folly::Executor::KeepAlive<> executor;
   Sender sender(
       arbiter,
+      ackArbiter,
       socketMaker,
       kMetaRoceSendToPort,
       kNumSendingThreads,
@@ -532,11 +537,13 @@ TEST(ConcurrentSendTest, SendmmsgCarriesEachSocketsPacketsInOneCall) {
   // with payload destroyed last since the sender reads it until it joins.
   std::unique_ptr<char[]> payload;
   ConcurrentQpArbiter arbiter;
+  QpArbiter ackArbiter;
   const folly::Executor::KeepAlive<> executor;
   // One send loop and a batch that holds the whole WQE, so the WQE goes out
   // as a single batch.
   Sender sender(
       arbiter,
+      ackArbiter,
       socketMaker,
       kMetaRoceSendToPort,
       /*numSendingThreads=*/1u,
@@ -683,11 +690,13 @@ TEST(ConcurrentSendTest, EachFlowReachesItsSocketInFsnOrderAcrossSendThreads) {
 
   std::vector<std::unique_ptr<char[]>> payloads;
   ConcurrentQpArbiter arbiter;
+  QpArbiter ackArbiter;
   const folly::Executor::KeepAlive<> executor;
   // Two send threads, so one can take a turn while the other is held. The
   // batch cap exceeds the first message, so its build runs dry.
   Sender sender(
       arbiter,
+      ackArbiter,
       socketMaker,
       kMetaRoceSendToPort,
       /*numSendingThreads=*/2u,
@@ -941,9 +950,11 @@ void runGsoFastStartTrace(uint16_t packetsPerVisit) {
 
   std::vector<std::unique_ptr<char[]>> payloads;
   IdleNotifyingArbiter arbiter(std::move(onIdle));
+  QpArbiter ackArbiter;
   const folly::Executor::KeepAlive<> executor;
   Sender sender(
       arbiter,
+      ackArbiter,
       socketMaker,
       kMetaRoceSendToPort,
       kNumSendingThreads,

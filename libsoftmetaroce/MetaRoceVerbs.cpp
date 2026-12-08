@@ -522,13 +522,13 @@ MetaRoceVerbs::MetaRoceVerbs(VerbsRuntime runtime)
   ackArbiter_ = std::make_unique<QpArbiter>();
   sender_ = std::make_unique<Sender>(
       *arbiter_,
+      *ackArbiter_,
       socketMaker_,
       metaRoceSendToPort_,
       sendingThreads,
       FLAGS_libsoftmetaroce_send_batch,
       executor_,
       std::move(runtime.waitToSend),
-      ackArbiter_.get(),
       std::move(runtime.waitToSendAck));
   rcnRateHint_ =
       std::make_unique<RcnRateHint>(FLAGS_libsoftmetaroce_nic_rate_gbps);

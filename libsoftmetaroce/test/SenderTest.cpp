@@ -2831,12 +2831,13 @@ TEST(SenderSendWaiterTest, WaitsBeforeClaimingAndTimestampingFrame) {
   };
 
   size_t writeCount = 0;
-  QpArbiter arbiter;
+  QpArbiter arbiter, ackArbiter;
   folly::ManualExecutor executor;
   folly::coro::Baton gate;
   int waitCalls = 0;
   Sender sender(
       arbiter,
+      ackArbiter,
       [&writeCount](folly::EventBase*) -> DatagramSocketWithModifier {
         return {std::make_unique<RecordingDatagramSocket>(writeCount), nullptr};
       },
@@ -2924,11 +2925,13 @@ TEST(SenderSendWaiterTest, WaitsBeforeClaimingAndTimestampingFrame) {
          "again";
   EXPECT_EQ(sender.getSendBatch(), 1u)
       << "a send waiter must force one packet per claim";
+  folly::coro::blockingWait(ackArbiter.shutdown());
+  executor.drain();
   arbiter.removeQp(10);
 }
 
 TEST(SenderSendWaiterTest, FalseWaiterEndsLoopWithoutClaiming) {
-  QpArbiter arbiter;
+  QpArbiter arbiter, ackArbiter;
   folly::ManualExecutor executor;
   int claimCalls = 0;
   auto* ready = arbiter.addQp(
@@ -2941,6 +2944,7 @@ TEST(SenderSendWaiterTest, FalseWaiterEndsLoopWithoutClaiming) {
 
   Sender sender(
       arbiter,
+      ackArbiter,
       defaultUdpDatagramSocketMaker(),
       Sender::kDefaultSendToPort,
       /*numSendingThreads=*/1,
@@ -2952,6 +2956,8 @@ TEST(SenderSendWaiterTest, FalseWaiterEndsLoopWithoutClaiming) {
   EXPECT_EQ(claimCalls, 0)
       << "returning false from the send waiter must stop the loop before "
          "claiming from the arbiter";
+  folly::coro::blockingWait(ackArbiter.shutdown());
+  executor.drain();
   arbiter.removeQp(10);
 }
 
@@ -3000,6 +3006,7 @@ TEST(SenderSendWaiterTest, ParallelSenderDrainsDataAndAckArbiters) {
 
   Sender sender(
       dataArbiter,
+      ackArbiter,
       [&](folly::EventBase*) -> DatagramSocketWithModifier {
         // SendChannelPool makes Data first (even), then Ack (odd) per channel.
         const bool isAck = (socketsMade++ % 2) == 1;
@@ -3012,10 +3019,7 @@ TEST(SenderSendWaiterTest, ParallelSenderDrainsDataAndAckArbiters) {
       },
       Sender::kDefaultSendToPort,
       /*numSendingThreads=*/2u,
-      /*sendBatch=*/1u,
-      /*sendExecutor=*/{},
-      /*waitToSend=*/{},
-      &ackArbiter);
+      /*sendBatch=*/1u);
 
   const folly::IPAddress localAddr("fc00::1");
   const uint16_t socketId = sender.getSocketIdFromAddress(localAddr);
