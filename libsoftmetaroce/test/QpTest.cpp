@@ -12599,4 +12599,213 @@ TEST_F(QpTest, ClosingGapOverDeferredAtomicWakesDataArbiter) {
   EXPECT_TRUE(mrs.dereg_mr(*mr));
 }
 
+TEST_F(QpTest, AckArbiterReceivesAckAndRnrCancelWakesSeparatelyFromData) {
+  QpArbiter dataArbiter;
+  QpArbiter ackArbiter;
+  struct ibv_qp dualIbvQp{.pd = &pd};
+  Qp dualQp(
+      /*qpNum=*/20,
+      retxTimer,
+      dataArbiter,
+      executor,
+      mrs,
+      &cq,
+      &dualIbvQp,
+      /*rcnRateHint=*/nullptr,
+      /*sqSigAll=*/false,
+      /*maxInlineData=*/0,
+      kMaxQpWorkRequests,
+      kMaxQpWorkRequests,
+      /*sharedReceiveQueue=*/nullptr,
+      /*watchdogClock=*/{},
+      &ackArbiter);
+  dualQp.setRemoteQpNum(21);
+  dualQp.setMtu(mtu);
+  dualQp.addPortPair(
+      folly::IPAddress("fc00::1"), makeUdpEntry(), folly::IPAddress("fc00::2"));
+  createAlwaysSendingMockCongestionController(dualQp);
+  LimitedTestSender mockSender(dataArbiter, mockUDPSocketMaker);
+  dualQp.setupFlows(1, 1, mockSender);
+
+  folly::ManualExecutor manualExec;
+  auto dataClaim = folly::coro::co_withExecutor(
+                       &manualExec, dataArbiter.claimNextPacketToSend())
+                       .start();
+  auto ackClaim = folly::coro::co_withExecutor(
+                      &manualExec, ackArbiter.claimNextPacketToSend())
+                      .start();
+  manualExec.drain();
+  ASSERT_FALSE(dataClaim.isReady()) << "precondition: data arbiter starts idle";
+  ASSERT_FALSE(ackClaim.isReady()) << "precondition: ACK arbiter starts idle";
+
+  dualQp.scheduleRnrCancelPacket(kMetaRoceInitialTag, /*postedCsn=*/1);
+  manualExec.drain();
+  EXPECT_FALSE(dataClaim.isReady())
+      << "scheduling an RNR-cancel must wake only the ACK arbiter";
+  ASSERT_TRUE(ackClaim.isReady())
+      << "scheduling an RNR-cancel must wake the ACK arbiter";
+  auto cancelClaim = std::move(ackClaim).get();
+  ASSERT_NE(cancelClaim.packet, nullptr);
+  EXPECT_TRUE(
+      cancelClaim.packet->packet->getBaseHeader().getOpcode().isRnrCancel())
+      << "the ACK arbiter must emit the queued RNR-cancel";
+
+  ackClaim = folly::coro::co_withExecutor(
+                 &manualExec, ackArbiter.claimNextPacketToSend())
+                 .start();
+  manualExec.drain();
+  ASSERT_FALSE(ackClaim.isReady())
+      << "precondition: ACK arbiter settles to idle once RNR-cancel drains";
+
+  dualQp.getRxFlowById(0)->setPendingAck(
+      AckHeader::AckHeaderBuilder()
+          .setCumulativeFsn(0)
+          .setMaxRcvdFsn(0)
+          .setTimestamp(0)
+          .setAckStatus(AckStatus::ACK)
+          .build(),
+      /*ingressSourcePort=*/12345);
+  manualExec.drain();
+  EXPECT_FALSE(dataClaim.isReady())
+      << "recording a pending ACK must wake only the ACK arbiter";
+  ASSERT_TRUE(ackClaim.isReady())
+      << "recording a pending ACK must wake the ACK arbiter";
+  auto pendingAckClaim = std::move(ackClaim).get();
+  ASSERT_NE(pendingAckClaim.packet, nullptr);
+  EXPECT_TRUE(
+      pendingAckClaim.packet->packet->getBaseHeader().getOpcode().isAnAck())
+      << "the ACK arbiter must emit the pending ACK";
+
+  ackClaim = folly::coro::co_withExecutor(
+                 &manualExec, ackArbiter.claimNextPacketToSend())
+                 .start();
+  manualExec.drain();
+
+  std::array<char, 4096> payload{};
+  ASSERT_NE(
+      postWqeHelper(
+          &dualQp,
+          {.workType = Wqe::WorkType::kSend,
+           .msgSizeBytes = static_cast<uint32_t>(payload.size()),
+           .tagNum = kMetaRoceInitialTag,
+           .workReqId = 402,
+           .address = payload.data()}),
+      nullptr);
+  ASSERT_TRUE(processWqes(&dualQp, 1, 0))
+      << "precondition: posted send must enter the tag before claiming";
+  manualExec.drain();
+  EXPECT_FALSE(ackClaim.isReady())
+      << "posting transmit work must wake only the data arbiter";
+  ASSERT_TRUE(dataClaim.isReady())
+      << "posting transmit work must wake the data arbiter";
+  auto sentDataClaim = std::move(dataClaim).get();
+  ASSERT_NE(sentDataClaim.packet, nullptr);
+  EXPECT_TRUE(
+      sentDataClaim.packet->packet->getBaseHeader().getOpcode().isData())
+      << "the data arbiter must emit the posted data frame";
+
+  folly::coro::blockingWait(ackArbiter.shutdown());
+  folly::coro::blockingWait(dataArbiter.shutdown());
+  manualExec.drain();
+  EXPECT_EQ(std::move(ackClaim).get().packet, nullptr)
+      << "shutting down ackArbiter resolves the pending claim without a packet";
+}
+
+TEST_F(QpTest, ReadRequestFrameWakesDataArbiterWhileAckWakesAckArbiter) {
+  QpArbiter dataArbiter;
+  QpArbiter ackArbiter;
+  struct ibv_qp dualIbvQp{.pd = &pd};
+  Qp dualQp(
+      /*qpNum=*/22,
+      retxTimer,
+      dataArbiter,
+      executor,
+      mrs,
+      &cq,
+      &dualIbvQp,
+      /*rcnRateHint=*/nullptr,
+      /*sqSigAll=*/false,
+      /*maxInlineData=*/0,
+      kMaxQpWorkRequests,
+      kMaxQpWorkRequests,
+      /*sharedReceiveQueue=*/nullptr,
+      /*watchdogClock=*/{},
+      &ackArbiter);
+  dualQp.setRemoteQpNum(23);
+  dualQp.setMtu(mtu);
+  dualQp.addPortPair(
+      folly::IPAddress("fc00::1"), makeUdpEntry(), folly::IPAddress("fc00::2"));
+  createAlwaysSendingMockCongestionController(dualQp);
+  LimitedTestSender mockSender(dataArbiter, mockUDPSocketMaker);
+  dualQp.setupFlows(1, 1, mockSender);
+
+  std::vector<char> readBuffer(mtu, 'R');
+  struct ibv_mr* mr = mrs.reg_mr(
+      &pd,
+      readBuffer.data(),
+      readBuffer.size(),
+      IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_READ);
+  ASSERT_NE(mr, nullptr);
+
+  auto* flow = dualQp.getRxFlowById(0);
+  flow->getRxState().rcvNxt = 1;
+  const BaseHeader baseHeader =
+      BaseHeader::BaseHeaderBuilder()
+          .setSrcQp(dualQp.getRemoteQpNum())
+          .setDstQp(dualQp.getLocalQpNum())
+          .setFlowId(0)
+          .setOpcode(
+              BaseHeader::Opcode(BaseHeader::Opcode::OperationType::READ))
+          .setVersion(0)
+          .build();
+  const DataHeader dataHeader = DataHeader::DataHeaderBuilder()
+                                    .setFsn(1)
+                                    .setUna(1)
+                                    .setPosn(0)
+                                    .setMsn(dualQp.getTag(0)->getCDMSN() + 1)
+                                    .setAckRequest(true)
+                                    .build();
+  const ReadWriteHeader rwHeader =
+      ReadWriteHeader::ReadWriteHeaderBuilder()
+          .setMessageAddr(reinterpret_cast<uint64_t>(readBuffer.data()))
+          .setKey(mr->rkey)
+          .setMessageLength(static_cast<uint32_t>(mtu))
+          .build();
+  ReadWritePacket readPacket(baseHeader, dataHeader, rwHeader, nullptr, 0);
+
+  folly::ManualExecutor manualExec;
+  auto dataClaim = folly::coro::co_withExecutor(
+                       &manualExec, dataArbiter.claimNextPacketToSend())
+                       .start();
+  auto ackClaim = folly::coro::co_withExecutor(
+                      &manualExec, ackArbiter.claimNextPacketToSend())
+                      .start();
+  manualExec.drain();
+
+  auto maybeAck = flow->processDataPacket(&readPacket, kEcnECT0);
+  ASSERT_TRUE(maybeAck.has_value())
+      << "precondition: incoming READ frame with ackRequest produces an ACK";
+  flow->setPendingAck(*maybeAck, /*ingressSourcePort=*/12345);
+  manualExec.drain();
+
+  ASSERT_TRUE(dataClaim.isReady())
+      << "a READ request frame must wake the data arbiter for READ_RESP";
+  ASSERT_TRUE(ackClaim.isReady())
+      << "the READ request frame's ACK must wake the ACK arbiter";
+  auto readResp = std::move(dataClaim).get();
+  auto ackResp = std::move(ackClaim).get();
+  ASSERT_NE(readResp.packet, nullptr);
+  ASSERT_NE(ackResp.packet, nullptr);
+  EXPECT_EQ(
+      readResp.packet->packet->getBaseHeader().getOpcode().operationType(),
+      BaseHeader::Opcode::OperationType::READ_RESP)
+      << "the data arbiter must emit the READ_RESP";
+  EXPECT_TRUE(ackResp.packet->packet->getBaseHeader().getOpcode().isAnAck())
+      << "the ACK arbiter must emit the ACK";
+
+  folly::coro::blockingWait(ackArbiter.shutdown());
+  folly::coro::blockingWait(dataArbiter.shutdown());
+  EXPECT_TRUE(mrs.dereg_mr(*mr));
+}
+
 } // namespace libsoftmetaroce

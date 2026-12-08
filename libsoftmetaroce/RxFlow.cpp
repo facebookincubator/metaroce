@@ -75,7 +75,7 @@ void RxFlow::setPendingAck(AckHeader ackHeader, uint16_t ingressSourcePort) {
 
   const bool slotWasEmpty = prev != seq || seq == 0;
   if (slotWasEmpty) {
-    qp_.signalReadyAsync();
+    qp_.signalAckReadyAsync();
   }
 }
 
@@ -103,7 +103,7 @@ std::unique_ptr<struct EgressPacket> RxFlow::getNextAckToSend() {
   if (!ackSeq_.compare_exchange_strong(seq, 0, std::memory_order_acq_rel)) {
     // A new write started between our copy and the CAS. Re-signal
     // so the arbiter retries after the writer finishes.
-    qp_.signalReadyAsync();
+    qp_.signalAckReadyAsync();
     return nullptr;
   }
 

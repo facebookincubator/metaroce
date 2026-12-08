@@ -165,7 +165,8 @@ class Qp {
       uint32_t sendQueueDepth = kMaxQpWorkRequests,
       uint32_t receiveQueueDepth = kMaxQpWorkRequests,
       SharedReceiveQueue* FOLLY_NULLABLE sharedReceiveQueue = nullptr,
-      WatchdogClock watchdogClock = {});
+      WatchdogClock watchdogClock = {},
+      QpArbiterIface* FOLLY_NULLABLE ackArbiter = nullptr);
 
   explicit Qp(
       uint32_t qpNum,
@@ -181,7 +182,8 @@ class Qp {
       uint32_t sendQueueDepth = kMaxQpWorkRequests,
       uint32_t receiveQueueDepth = kMaxQpWorkRequests,
       SharedReceiveQueue* FOLLY_NULLABLE sharedReceiveQueue = nullptr,
-      WatchdogClock watchdogClock = {})
+      WatchdogClock watchdogClock = {},
+      QpArbiterIface* FOLLY_NULLABLE ackArbiter = nullptr)
       : Qp(qpNum,
            timer,
            arbiter,
@@ -196,7 +198,8 @@ class Qp {
            sendQueueDepth,
            receiveQueueDepth,
            sharedReceiveQueue,
-           std::move(watchdogClock)) {}
+           std::move(watchdogClock),
+           ackArbiter) {}
 
   // The queue pair keeps a reference to its executor binding. This overload
   // refuses a temporary binding, which is destroyed at the end of the
@@ -745,30 +748,20 @@ class Qp {
   [[nodiscard]] SenderWake processRnrRetryExceeded();
 
   folly::coro::Task<void> co_signalReady() {
-    co_await readySignal().co_signalReady();
+    return co_signalReadyOn(readySignal());
   }
 
   // Signals without awaiting a coroutine, so timer callbacks and receiver
   // threads can call it -- though not while holding a Tag semaphore, sndCur or
   // a TagSet lock, which a build under arbiterMutex_ waits on.
   void signalReadyAsync() {
-    if (isTearingDown()) {
-      return;
-    }
-    if (FLAGS_libsoftmetaroce_lockfree_signal) {
-      // Signal via the arbiter's lock-free intake instead of the mutex path.
-      readySignal().postSignal();
-      return;
-    }
-    if (readySignal().trySignalReady()) {
-      return;
-    }
-    signalReadyFallbacks_.fetch_add(1, std::memory_order_relaxed);
-    addToScopeIfOpen(
-        folly::coro::co_withExecutor(
-            executorForWork(),
-            folly::coro::co_withCancellation(
-                cancellationSource_.getToken(), co_signalReady())));
+    signalReadyOn(readySignal());
+  }
+
+  // Signals the dedicated ACK arbiter when supplied, or the main arbiter.
+  void signalAckReadyAsync() {
+    signalReadyOn(
+        ackReadySignal_ != nullptr ? *ackReadySignal_ : readySignal());
   }
 
   [[nodiscard]] uint64_t getSignalReadyFallbacks() const {
@@ -866,6 +859,32 @@ class Qp {
     return executor_ ? executor_.copy() : folly::getGlobalCPUExecutor();
   }
 
+  // Arbiter signaling.
+  folly::coro::Task<void> co_signalReadyOn(
+      QpArbiterIface::ReadySignal& signal) {
+    co_await signal.co_signalReady();
+  }
+
+  void signalReadyOn(QpArbiterIface::ReadySignal& signal) {
+    if (isTearingDown()) {
+      return;
+    }
+    if (FLAGS_libsoftmetaroce_lockfree_signal) {
+      // Signal via the arbiter's lock-free intake instead of the mutex path.
+      signal.postSignal();
+      return;
+    }
+    if (signal.trySignalReady()) {
+      return;
+    }
+    signalReadyFallbacks_.fetch_add(1, std::memory_order_relaxed);
+    addToScopeIfOpen(
+        folly::coro::co_withExecutor(
+            executorForWork(),
+            folly::coro::co_withCancellation(
+                cancellationSource_.getToken(), co_signalReadyOn(signal))));
+  }
+
   // Port topology.
   // Assigns each flowId a configured pair by rotating through portPairs_. When
   // there are more pairs than flows, the surplus pairs get no flow at setup
@@ -922,9 +941,11 @@ class Qp {
   // Injected dependencies (owned by MetaRoceVerbs unless noted).
   Timer& retxTimer_;
   QpArbiterIface& arbiter_;
-  // Readiness handle from arbiter_.addQp(); owned by the arbiter, valid until
-  // removeQp(). Signal readiness through this handle directly.
+  QpArbiterIface* const ackArbiter_{nullptr};
+  // Readiness handles from arbiter_.addQp() and ackArbiter_->addQp(); owned by
+  // each arbiter and valid until removeQp().
   QpArbiterIface::ReadySignal* readySignal_{nullptr};
+  QpArbiterIface::ReadySignal* ackReadySignal_{nullptr};
   MemoryRegions& memoryRegions_;
   Sender* sender_;
   RcnRateHint* rcnRateHint_{nullptr};

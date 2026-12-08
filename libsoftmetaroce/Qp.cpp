@@ -252,9 +252,11 @@ Qp::Qp(
     uint32_t sendQueueDepth,
     uint32_t receiveQueueDepth,
     SharedReceiveQueue* FOLLY_NULLABLE sharedReceiveQueue,
-    WatchdogClock watchdogClock)
+    WatchdogClock watchdogClock,
+    QpArbiterIface* FOLLY_NULLABLE ackArbiter)
     : retxTimer_(timer),
       arbiter_(arbiter),
+      ackArbiter_(ackArbiter),
       memoryRegions_(memoryRegions),
       sender_{nullptr},
       rcnRateHint_{rcnRateHint},
@@ -272,11 +274,23 @@ Qp::Qp(
       watchdog_{std::move(watchdogClock)} {
   readySignal_ = arbiter.addQp(
       localQpNum_,
-      [this]() { return this->getNextPacketToSend(); },
+      ackArbiter_ != nullptr
+          ? folly::Function<std::unique_ptr<struct EgressPacket>(void)>(
+                [this]() { return this->getNextDataPacketToSend(); })
+          : folly::Function<std::unique_ptr<struct EgressPacket>(void)>(
+                [this]() { return this->getNextPacketToSend(); }),
       [this]() { return this->applyHandedOffAcks(); });
   // Construction failure skips ~Qp, so unregister callbacks before unwinding.
-  auto removeFromArbiter =
-      folly::makeGuard([&] { arbiter_.removeQp(localQpNum_); });
+  auto removeFromArbiter = folly::makeGuard([&] {
+    if (ackArbiter_ != nullptr && ackReadySignal_ != nullptr) {
+      ackArbiter_->removeQp(localQpNum_);
+    }
+    arbiter_.removeQp(localQpNum_);
+  });
+  if (ackArbiter_ != nullptr) {
+    ackReadySignal_ = ackArbiter_->addQp(
+        localQpNum_, [this]() { return this->getNextAckOrRnrCancelToSend(); });
+  }
   addTag(
       kMetaRoceInitialTag,
       sendCq,
@@ -431,7 +445,10 @@ Qp::~Qp() {
   closeScopeAdmission();
   folly::coro::blockingWait(
       [this]() -> folly::coro::Task<> { co_await asyncScope_.joinAsync(); }());
-  // Keep the readiness handle valid until cancelCallbacks() returns.
+  // Keep the readiness handles valid until cancelCallbacks() returns.
+  if (ackArbiter_ != nullptr) {
+    ackArbiter_->stopServicingQp(localQpNum_);
+  }
   arbiter_.stopServicingQp(localQpNum_);
   folly::small_vector<std::reference_wrapper<Timer::Callback>, 32>
       timerCallbacks;
@@ -450,6 +467,9 @@ Qp::~Qp() {
     }
   }
   retxTimer_.cancelCallbacks(timerCallbacks);
+  if (ackArbiter_ != nullptr) {
+    ackArbiter_->removeQp(localQpNum_);
+  }
   arbiter_.removeQp(localQpNum_);
   for (auto& flow : txFlows_) {
     flow.releaseCanceledRetransmissionTimer();
@@ -1035,7 +1055,7 @@ void Qp::scheduleRnrCancelPacket(uint8_t tag, uint16_t postedCsn) {
   VLOG(1) << "Scheduling RNR cancel packet for qp: " << localQpNum_
           << " tag: " << (uint32_t)tag;
   pendingRnrCancels_.lock()->push({tag, postedCsn});
-  signalReadyAsync();
+  signalAckReadyAsync();
 }
 
 bool Qp::enqueueRxEvent(PendingRxEvent&& event) {
