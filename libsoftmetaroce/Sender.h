@@ -55,7 +55,9 @@ class Sender : public folly::NonCopyableNonMovable {
       uint32_t numSendingThreads = 1,
       uint32_t sendBatch = 1,
       folly::Executor::KeepAlive<> sendExecutor = {},
-      SendWaiter waitToSend = {})
+      SendWaiter waitToSend = {},
+      QpArbiterIface* FOLLY_NULLABLE ackArbiter = nullptr,
+      SendWaiter waitToSendAck = {})
       : Sender(
             arbiter,
             std::move(socketMaker),
@@ -64,7 +66,9 @@ class Sender : public folly::NonCopyableNonMovable {
             numSendingThreads,
             sendBatch,
             std::move(sendExecutor),
-            std::move(waitToSend)) {}
+            std::move(waitToSend),
+            ackArbiter,
+            std::move(waitToSendAck)) {}
 
   explicit Sender(
       QpArbiterIface& arbiter,
@@ -165,7 +169,9 @@ class Sender : public folly::NonCopyableNonMovable {
       uint32_t numSendingThreads = 1,
       uint32_t sendBatch = 1,
       folly::Executor::KeepAlive<> sendExecutor = {},
-      SendWaiter waitToSend = {});
+      SendWaiter waitToSend = {},
+      QpArbiterIface* FOLLY_NULLABLE ackArbiter = nullptr,
+      SendWaiter waitToSendAck = {});
 
   // Runs until the arbiter shuts down or the send waiter returns false.
   folly::coro::Task<void> sendLoop(
@@ -267,9 +273,11 @@ class Sender : public folly::NonCopyableNonMovable {
       QpArbiterIface& arbiter,
       std::unique_ptr<struct EgressPacket> egressPacket);
 
-  // Injected dependencies (arbiter_ owned by MetaRoceVerbs).
+  // Injected dependencies (arbiters owned by MetaRoceVerbs).
   QpArbiterIface& arbiter_;
+  QpArbiterIface* const ackArbiter_{nullptr};
   SendWaiter waitToSend_;
+  SendWaiter waitToSendAck_;
 
   // Configuration.
   // True when N>=2 send loops run; gates the per-socketId write lock.

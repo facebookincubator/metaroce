@@ -99,6 +99,9 @@ void Sender::shutdownAndJoinSendLoops() noexcept {
   cancellationSource_.requestCancellation();
   folly::coro::blockingWait([this]() -> folly::coro::Task<> {
     co_await arbiter_.shutdown();
+    if (ackArbiter_ != nullptr) {
+      co_await ackArbiter_->shutdown();
+    }
     co_await asyncScope_.joinAsync();
   }());
 }
@@ -111,19 +114,28 @@ Sender::Sender(
     uint32_t numSendingThreads,
     uint32_t sendBatch,
     folly::Executor::KeepAlive<> sendExecutor,
-    SendWaiter waitToSend)
+    SendWaiter waitToSend,
+    QpArbiterIface* FOLLY_NULLABLE ackArbiter,
+    SendWaiter waitToSendAck)
     : arbiter_(arbiter),
+      ackArbiter_(ackArbiter),
       waitToSend_(std::move(waitToSend)),
+      waitToSendAck_(std::move(waitToSendAck)),
       parallelSend_{numSendingThreads >= 2},
       gsoEnabled_{FLAGS_libsoftmetaroce_send == "gso"},
       sendmmsgEnabled_{FLAGS_libsoftmetaroce_send == "sendmmsg"},
       sendBatch_{sendBatch},
       sendToPort_{sendToPort},
+      // In single-consumer mode the data and ACK loops write to disjoint
+      // Kind::Data and Kind::Ack channels, so only parallelSend_ shares a
+      // socket across send loops.
       channelPool_(std::move(socketMaker), parallelSend_) {
   // The gflag validator enforces this, but a direct caller could pass 0.
   CHECK_GE(numSendingThreads, 1u);
-  CHECK(!parallelSend_ || (!sendExecutor && !waitToSend_))
+  CHECK(!parallelSend_ || (!sendExecutor && !waitToSend_ && !waitToSendAck_))
       << "custom send executor and send waiter require single-consumer mode";
+  CHECK(!waitToSendAck_ || ackArbiter_ != nullptr)
+      << "waitToSendAck requires an ACK arbiter";
   if (startSendLoop) {
     if (parallelSend_) {
       // Create the executors before adding any coroutine: a throw here then
@@ -135,6 +147,12 @@ Sender::Sender(
                 std::make_shared<folly::NamedThreadFactory>(
                     "lsmrSend" + std::to_string(i))));
       }
+      if (ackArbiter_ != nullptr) {
+        sendExecutors_.push_back(
+            std::make_unique<folly::CPUThreadPoolExecutor>(
+                1,
+                std::make_shared<folly::NamedThreadFactory>("lsmrAckSend0")));
+      }
       try {
         for (uint32_t i = 0; i < numSendingThreads; ++i) {
           asyncScope_.add(co_withExecutor(
@@ -142,6 +160,13 @@ Sender::Sender(
               folly::coro::co_withCancellation(
                   cancellationSource_.getToken(),
                   sendLoop(arbiter_, waitToSend_))));
+        }
+        if (ackArbiter_ != nullptr) {
+          asyncScope_.add(co_withExecutor(
+              sendExecutors_[numSendingThreads].get(),
+              folly::coro::co_withCancellation(
+                  cancellationSource_.getToken(),
+                  sendLoop(*ackArbiter_, waitToSendAck_))));
         }
       } catch (...) {
         // Constructor failure skips ~Sender; join any loops already started.
@@ -154,10 +179,17 @@ Sender::Sender(
           : folly::getGlobalCPUExecutor();
       try {
         asyncScope_.add(co_withExecutor(
-            std::move(loopExecutor),
+            loopExecutor,
             folly::coro::co_withCancellation(
                 cancellationSource_.getToken(),
                 sendLoop(arbiter_, waitToSend_))));
+        if (ackArbiter_ != nullptr) {
+          asyncScope_.add(co_withExecutor(
+              std::move(loopExecutor),
+              folly::coro::co_withCancellation(
+                  cancellationSource_.getToken(),
+                  sendLoop(*ackArbiter_, waitToSendAck_))));
+        }
       } catch (...) {
         // Constructor failure skips ~Sender; join any loops already started.
         shutdownAndJoinSendLoops();

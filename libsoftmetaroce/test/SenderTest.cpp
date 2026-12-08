@@ -25,6 +25,7 @@
 #include <gtest/gtest.h>
 #include <libsoftmetaroce/ClockSource.h>
 #include <libsoftmetaroce/CompletionQueue.h>
+#include <libsoftmetaroce/ConcurrentQpArbiter.h>
 #include <libsoftmetaroce/HighResTimer.h>
 #include <libsoftmetaroce/MemoryRegions.h>
 #include <libsoftmetaroce/Qp.h>
@@ -2952,6 +2953,128 @@ TEST(SenderSendWaiterTest, FalseWaiterEndsLoopWithoutClaiming) {
       << "returning false from the send waiter must stop the loop before "
          "claiming from the arbiter";
   arbiter.removeQp(10);
+}
+
+TEST(SenderSendWaiterTest, ParallelSenderDrainsDataAndAckArbiters) {
+  std::atomic<size_t> dataWrites{0};
+  std::atomic<size_t> ackWrites{0};
+  folly::Baton<> dataDone;
+  folly::Baton<> ackDone;
+
+  class CountingDatagramSocket final : public DatagramSocket {
+   public:
+    CountingDatagramSocket(
+        std::atomic<size_t>& writes,
+        folly::Baton<>& done,
+        size_t target)
+        : writes_(writes), done_(done), target_(target) {}
+    void resumeRead(ReadHandler*) override {}
+    void pauseRead() override {}
+    ssize_t write(
+        const folly::SocketAddress&,
+        std::unique_ptr<folly::IOBuf> data) override {
+      if (writes_.fetch_add(1, std::memory_order_acq_rel) + 1 == target_) {
+        done_.post();
+      }
+      return static_cast<ssize_t>(data->computeChainDataLength());
+    }
+    void bind(const folly::SocketAddress&) override {}
+    void close() override {}
+
+   private:
+    std::atomic<size_t>& writes_;
+    folly::Baton<>& done_;
+    size_t target_;
+  };
+
+  // Declared before Sender so callbacks and arbiters outlive ~Sender's join
+  // even if an assertion returns early.
+  ConcurrentQpArbiter dataArbiter;
+  QpArbiter ackArbiter;
+  const folly::IPAddress remoteAddr("fc00::2");
+  WireChannel* dataChannel = nullptr;
+  WireChannel* ackChannel = nullptr;
+  int dataRemaining = 2;
+  int ackRemaining = 2;
+  size_t socketsMade = 0;
+
+  Sender sender(
+      dataArbiter,
+      [&](folly::EventBase*) -> DatagramSocketWithModifier {
+        // SendChannelPool makes Data first (even), then Ack (odd) per channel.
+        const bool isAck = (socketsMade++ % 2) == 1;
+        return {
+            std::make_unique<CountingDatagramSocket>(
+                isAck ? ackWrites : dataWrites,
+                isAck ? ackDone : dataDone,
+                /*target=*/2),
+            nullptr};
+      },
+      Sender::kDefaultSendToPort,
+      /*numSendingThreads=*/2u,
+      /*sendBatch=*/1u,
+      /*sendExecutor=*/{},
+      /*waitToSend=*/{},
+      &ackArbiter);
+
+  const folly::IPAddress localAddr("fc00::1");
+  const uint16_t socketId = sender.getSocketIdFromAddress(localAddr);
+  dataChannel = sender.getSendSocket(socketId, EgressPacket::Kind::Data);
+  ackChannel = sender.getSendSocket(socketId, EgressPacket::Kind::Ack);
+  ASSERT_NE(dataChannel, nullptr);
+  ASSERT_NE(ackChannel, nullptr);
+
+  auto makeFrame = [&remoteAddr](WireChannel* channel, uint32_t timestamp) {
+    auto pkt = std::make_unique<DataPacket>(
+        BaseHeader::BaseHeaderBuilder()
+            .setOpcode(
+                BaseHeader::Opcode(BaseHeader::Opcode::OperationType::SEND))
+            .setVersion(kMetaRoceProtocolVersion)
+            .setFlowId(0)
+            .setDstQp(20)
+            .setSrcQp(10)
+            .build(),
+        DataHeader::DataHeaderBuilder()
+            .setFsn(0)
+            .setUna(0)
+            .setTag(0)
+            .setPosn(0)
+            .setMsn(1)
+            .setCsn(0)
+            .setTimestamp(timestamp)
+            .build(),
+        nullptr,
+        0);
+    return std::make_unique<struct EgressPacket>(
+        std::move(pkt), channel, remoteAddr, 10, EgressPacket::RxmitType::None);
+  };
+
+  auto* dataReady = dataArbiter.addQp(
+      10, [&, makeFrame]() -> std::unique_ptr<struct EgressPacket> {
+        if (dataRemaining-- <= 0) {
+          return nullptr;
+        }
+        return makeFrame(dataChannel, 1);
+      });
+  auto* ackReady = ackArbiter.addQp(
+      10, [&, makeFrame]() -> std::unique_ptr<struct EgressPacket> {
+        if (ackRemaining-- <= 0) {
+          return nullptr;
+        }
+        return makeFrame(ackChannel, 2);
+      });
+  ASSERT_NE(dataReady, nullptr);
+  ASSERT_NE(ackReady, nullptr);
+
+  dataReady->postSignal();
+  ackReady->postSignal();
+
+  ASSERT_TRUE(dataDone.try_wait_for(std::chrono::seconds(5)))
+      << "parallel data send threads must drain the data arbiter";
+  ASSERT_TRUE(ackDone.try_wait_for(std::chrono::seconds(5)))
+      << "the ACK send thread must drain the ACK arbiter";
+  EXPECT_EQ(dataWrites.load(), 2u) << "data loop must emit all queued frames";
+  EXPECT_EQ(ackWrites.load(), 2u) << "ACK loop must emit all queued frames";
 }
 
 } // namespace libsoftmetaroce
