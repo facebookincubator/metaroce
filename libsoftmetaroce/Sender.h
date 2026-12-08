@@ -128,7 +128,7 @@ class Sender : public folly::NonCopyableNonMovable {
 
   // The per-turn send cap, so a QP can bound how long it holds one tx flow.
   [[nodiscard]] uint32_t getSendBatch() const {
-    return sendBatch_;
+    return waitToSend_ ? 1u : sendBatch_;
   }
 
   // This is for testing purpose only.
@@ -167,12 +167,10 @@ class Sender : public folly::NonCopyableNonMovable {
       folly::Executor::KeepAlive<> sendExecutor = {},
       SendWaiter waitToSend = {});
 
-  /*
-   * One send loop: claim a QP's built packet from `arbiter`, write it, then
-   * release the QP. Runs as the single sender, or as one of N parallel send
-   * loops; the arbiter serializes per-QP servicing either way.
-   */
-  folly::coro::Task<void> sendLoop(QpArbiterIface& arbiter);
+  // Runs until the arbiter shuts down or the send waiter returns false.
+  folly::coro::Task<void> sendLoop(
+      QpArbiterIface& arbiter,
+      SendWaiter& waitToSend);
 
   // Yield the claimed QP for a fair turn; if the ready queue is full, keep
   // sending its packets in place rather than dropping it.
@@ -181,12 +179,13 @@ class Sender : public folly::NonCopyableNonMovable {
       uint32_t qpNum);
 
   // Send a short batch while we own this QP: fewer ready-queue round-trips and
-  // better cache locality, bounded by sendBatch_ so other QPs still progress
+  // better cache locality, bounded by batchLimit so other QPs still progress
   // and shutdown waits at most one short batch of non-blocking sends.
   folly::coro::Task<bool> sendClaimedBatch(
       QpArbiterIface& arbiter,
       uint32_t qpNum,
-      std::unique_ptr<struct EgressPacket> first);
+      std::unique_ptr<struct EgressPacket> first,
+      uint32_t batchLimit);
 
   // Whether two adjacent packets belong to the same emit run.
   using SameRunFn =

@@ -115,10 +115,9 @@ Sender::Sender(
     : arbiter_(arbiter),
       waitToSend_(std::move(waitToSend)),
       parallelSend_{numSendingThreads >= 2},
-      gsoEnabled_{!waitToSend_ && FLAGS_libsoftmetaroce_send == "gso"},
-      sendmmsgEnabled_{
-          !waitToSend_ && FLAGS_libsoftmetaroce_send == "sendmmsg"},
-      sendBatch_{waitToSend_ ? 1u : sendBatch},
+      gsoEnabled_{FLAGS_libsoftmetaroce_send == "gso"},
+      sendmmsgEnabled_{FLAGS_libsoftmetaroce_send == "sendmmsg"},
+      sendBatch_{sendBatch},
       sendToPort_{sendToPort},
       channelPool_(std::move(socketMaker), parallelSend_) {
   // The gflag validator enforces this, but a direct caller could pass 0.
@@ -141,12 +140,11 @@ Sender::Sender(
           asyncScope_.add(co_withExecutor(
               sendExecutors_[i].get(),
               folly::coro::co_withCancellation(
-                  cancellationSource_.getToken(), sendLoop(arbiter_))));
+                  cancellationSource_.getToken(),
+                  sendLoop(arbiter_, waitToSend_))));
         }
       } catch (...) {
-        // A partial add leaves started send loops parked in a non-cancellable
-        // claim; join them (via shutdown) before asyncScope_ is destroyed,
-        // since ~Sender does not run on constructor failure.
+        // Constructor failure skips ~Sender; join any loops already started.
         shutdownAndJoinSendLoops();
         throw;
       }
@@ -154,18 +152,30 @@ Sender::Sender(
       folly::Executor::KeepAlive<> loopExecutor = sendExecutor
           ? std::move(sendExecutor)
           : folly::getGlobalCPUExecutor();
-      asyncScope_.add(co_withExecutor(
-          std::move(loopExecutor),
-          folly::coro::co_withCancellation(
-              cancellationSource_.getToken(), sendLoop(arbiter_))));
+      try {
+        asyncScope_.add(co_withExecutor(
+            std::move(loopExecutor),
+            folly::coro::co_withCancellation(
+                cancellationSource_.getToken(),
+                sendLoop(arbiter_, waitToSend_))));
+      } catch (...) {
+        // Constructor failure skips ~Sender; join any loops already started.
+        shutdownAndJoinSendLoops();
+        throw;
+      }
     }
   }
 }
 
-folly::coro::Task<void> Sender::sendLoop(QpArbiterIface& arbiter) {
+folly::coro::Task<void> Sender::sendLoop(
+    QpArbiterIface& arbiter,
+    SendWaiter& waitToSend) {
+  const bool useMmsg = !waitToSend && sendmmsgEnabled_;
+  const bool useGso = !waitToSend && gsoEnabled_;
+  const uint32_t batchLimit = waitToSend ? 1u : sendBatch_;
   while (true) {
     co_await folly::coro::co_safe_point;
-    if (waitToSend_ && !co_await waitToSend_()) {
+    if (waitToSend && !co_await waitToSend()) {
       co_return;
     }
     QpArbiterIface::ClaimedPacket claimed =
@@ -179,14 +189,14 @@ folly::coro::Task<void> Sender::sendLoop(QpArbiterIface& arbiter) {
     // The chosen sendClaimedBatch* helper sends this QP's batch and yields
     // the QP, or keeps sending in place on a full ready queue.
     bool faulted;
-    if (sendmmsgEnabled_) {
+    if (useMmsg) {
       faulted = co_await sendClaimedBatchInRuns(
           arbiter,
           claimed.qpNum,
           std::move(claimed.packet),
           &Sender::sameMmsgRun,
           &Sender::emitMmsgRun);
-    } else if (gsoEnabled_) {
+    } else if (useGso) {
       faulted = co_await sendClaimedBatchInRuns(
           arbiter,
           claimed.qpNum,
@@ -195,7 +205,7 @@ folly::coro::Task<void> Sender::sendLoop(QpArbiterIface& arbiter) {
           &Sender::emitRun);
     } else {
       faulted = co_await sendClaimedBatch(
-          arbiter, claimed.qpNum, std::move(claimed.packet));
+          arbiter, claimed.qpNum, std::move(claimed.packet), batchLimit);
     }
     (void)faulted;
   }
@@ -217,16 +227,17 @@ folly::coro::Task<bool> Sender::yieldForAnotherTurn(
 folly::coro::Task<bool> Sender::sendClaimedBatch(
     QpArbiterIface& arbiter,
     uint32_t qpNum,
-    std::unique_ptr<struct EgressPacket> first) {
+    std::unique_ptr<struct EgressPacket> first,
+    uint32_t batchLimit) {
   bool faulted = co_await writeEgress(arbiter, std::move(first));
   std::unique_ptr<struct EgressPacket> next;
   uint32_t sent = 1;
-  for (; !faulted && sent < sendBatch_ &&
+  for (; !faulted && sent < batchLimit &&
        (next = arbiter.nextPacketOrIdle(qpNum)) != nullptr;
        ++sent) {
     faulted = co_await writeEgress(arbiter, std::move(next));
   }
-  const bool ranDry = !faulted && sent < sendBatch_;
+  const bool ranDry = !faulted && sent < batchLimit;
   if (faulted || ranDry) {
     co_return faulted;
   }
