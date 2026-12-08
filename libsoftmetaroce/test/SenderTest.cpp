@@ -2550,18 +2550,20 @@ TEST_F(SenderTest, AckPacketRoutesToAckSocket) {
   constexpr uint32_t kSyntheticQpNum = 7;
   constexpr uint16_t kSyntheticFlowId = 0;
   bool delivered = false;
-  arbiter.addQp(kSyntheticQpNum, [&]() -> std::unique_ptr<EgressPacket> {
-    if (delivered) {
-      return nullptr;
-    }
-    delivered = true;
-    return makeAckEgressPacket(
-        kSyntheticQpNum,
-        kSyntheticFlowId,
-        sender->getSendSocket(socketId, EgressPacket::Kind::Ack),
-        remoteAddr);
-  });
-  arbiter.signalReady(kSyntheticQpNum);
+  auto* signal =
+      arbiter.addQp(kSyntheticQpNum, [&]() -> std::unique_ptr<EgressPacket> {
+        if (delivered) {
+          return nullptr;
+        }
+        delivered = true;
+        return makeAckEgressPacket(
+            kSyntheticQpNum,
+            kSyntheticFlowId,
+            sender->getSendSocket(socketId, EgressPacket::Kind::Ack),
+            remoteAddr);
+      });
+  ASSERT_NE(signal, nullptr);
+  signal->postSignal();
 
   EXPECT_TRUE(ackWritten.try_wait_for(std::chrono::seconds(2)))
       << "ACK packet was not written to the ACK socket within 2s";

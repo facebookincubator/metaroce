@@ -18,7 +18,6 @@
 
 #include <folly/ScopeGuard.h>
 #include <folly/String.h>
-#include <folly/coro/BlockingWait.h>
 
 #include "libsoftmetaroce/BlockingCoroLock.h"
 #include "libsoftmetaroce/ClockSource.h"
@@ -100,25 +99,6 @@ folly::coro::Task<void> QpArbiter::shutdown() {
   shutdown_ = true;
   arbiterBaton_.post();
   co_return;
-}
-
-folly::coro::Task<void> QpArbiter::co_signalReady(uint32_t qpNum) {
-  auto arbiterLock = co_await arbiterMutex_.co_scoped_lock();
-  readyQpNums_.insert(qpNum);
-  arbiterBaton_.post();
-  co_return;
-}
-
-bool QpArbiter::trySignalReady(uint32_t qpNum) noexcept {
-  return tryWithCoroMutexHeld(arbiterMutex_, [&] {
-    readyQpNums_.insert(qpNum);
-    arbiterBaton_.post();
-  });
-}
-
-void QpArbiter::signalReady(uint32_t qpNum) {
-  folly::coro::blockingWait(
-      [&]() -> folly::coro::Task<> { co_await co_signalReady(qpNum); }());
 }
 
 void QpArbiter::postSignal(SingleReadySignal& signal) noexcept {

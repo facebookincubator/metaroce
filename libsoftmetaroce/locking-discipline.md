@@ -146,19 +146,15 @@ and blocks on a Tag's `freeSem_`. So `arbiterMutex_` sits above every lock in
 the order above, and anything that waits for it from inside the datapath
 inverts that.
 
-`co_signalReady()` awaits `arbiterMutex_`, so it must be reached with no
-`sndCur`, `freeSem_`, `wqeRetirementMutex_`, or `TagSet` lock held.
-`TagSet::processWqes` closes its Tag guard before signaling for this reason,
-and `TxFlow::processNakFlowIdError` closes its `sndCur` scope for the same one.
-
-`signalReadyAsync()` is the form that does not wait: `QpArbiter::postSignal`
-coalesces per QP onto an intrusive lock-free list without blocking or dropping
-signals, and `trySignalReady` backs off a contended mutex, falling back to a
-coroutine on the QP's async scope. Read that as a property of those two
-implementations, not a licence to signal from anywhere --
+`QpArbiter::postSignal` coalesces per QP onto an intrusive lock-free list
+without blocking or dropping signals. Read that as a property of `QpArbiter`,
+not a licence to signal from anywhere --
 `ConcurrentQpArbiter::RegisteredQp::signal()` enqueues with `blockingWrite`,
 bounded only by the ready queue being sized above the concurrently-ready QP
-count.
+count, so callers still signal with no `sndCur`, `freeSem_`,
+`wqeRetirementMutex_`, or `TagSet` lock held (`TagSet::processWqes` closes its
+Tag guard before signaling, and `TxFlow::processNakFlowIdError` closes its
+`sndCur` scope).
 
 An error path therefore publishes under its guards and signals after them.
 `tag-failure-lifecycle.md` walks the whole path from a tag error to the sweep.

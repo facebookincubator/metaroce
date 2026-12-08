@@ -1008,7 +1008,7 @@ TEST_F(TagSetTest, ProcessWqesBasic) {
         std::chrono::milliseconds(100));
   };
 
-  // The processWqes should process the WQE and call arbiter.co_signalReady
+  // The processWqes should process the WQE and call readySignal.postSignal()
   // We can't easily verify the exact behavior without a more complex setup,
   // but we can verify it doesn't crash
   try {

@@ -42,8 +42,8 @@ namespace libsoftmetaroce {
 // next packet to send.
 //
 // The user should call addQp() on Qp creation, otherwise no packets will be
-// sent from the Qp. When the Qp has a packet to send, signalReady() should be
-// called. Packets are retrieved from ready Qps by
+// sent from the Qp. When the Qp has a packet to send, call postSignal() on the
+// returned ReadySignal handle. Packets are retrieved from ready Qps by
 // waitForAndGetNextPacketToSend(). On destruction, the Qp should be removed
 // from the arbiter by removeQp() to prevent unsafe memory accesses via the
 // callback. On program exit, call shutdown() to cancel a pending wait for
@@ -75,17 +75,6 @@ class QpArbiter : public QpArbiterIface {
   // Qps.
   folly::coro::Task<void> shutdown() override;
 
-  // QP-keyed readiness signaling, reached through a QP's ReadySignal handle.
-  // Unsupported after removeQp().
-  void signalReady(uint32_t qpNum);
-  folly::coro::Task<void> co_signalReady(uint32_t qpNum);
-
-  // Non-blocking fast path: try to signal without scheduling a coroutine.
-  // Returns true if the arbiter mutex was uncontended and the signal was
-  // delivered synchronously; false if the caller should fall back to the
-  // async co_signalReady path.
-  bool trySignalReady(uint32_t qpNum) noexcept;
-
   // The intrusive intake holds one slot per registered QP and cannot overflow.
   uint64_t getIntakeFullCount() const noexcept override {
     return 0;
@@ -96,11 +85,11 @@ class QpArbiter : public QpArbiterIface {
   }
 
   // Wait for a packet to send and return it. This will block until a packet is
-  // available (i.e., until signalReady() is called) or shutdown() is called.
-  // Packets are returned one at a time in round-robin order across the Qps that
-  // have packets to send, in the order that the Qps were added. When
-  // claimedQpNum is non-null it receives the serviced qpNum captured under the
-  // arbiter mutex, so it stays consistent with the returned packet.
+  // available (i.e., until ReadySignal::postSignal() is called) or shutdown()
+  // is called. Packets are returned one at a time in round-robin order across
+  // the Qps that have packets to send, in the order that the Qps were added.
+  // When claimedQpNum is non-null it receives the serviced qpNum captured under
+  // the arbiter mutex, so it stays consistent with the returned packet.
   folly::coro::Task<std::unique_ptr<struct EgressPacket>>
   waitForAndGetNextPacketToSend(uint32_t* claimedQpNum = nullptr);
 
@@ -128,14 +117,8 @@ class QpArbiter : public QpArbiterIface {
    public:
     SingleReadySignal(QpArbiter* arbiter, uint32_t qpNum)
         : arbiter_(arbiter), qpNum_(qpNum) {}
-    folly::coro::Task<void> co_signalReady() override {
-      co_await arbiter_->co_signalReady(qpNum_);
-    }
     void postSignal() noexcept override {
       arbiter_->postSignal(*this);
-    }
-    bool trySignalReady() noexcept override {
-      return arbiter_->trySignalReady(qpNum_);
     }
 
     uint32_t qpNum() const noexcept {

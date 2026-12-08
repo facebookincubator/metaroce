@@ -50,12 +50,6 @@ DEFINE_bool(
     "received ACKs to the sender over a per-QP ring instead of applying them "
     "inline, and the sender applies them at the QP's arbiter visit.");
 
-DEFINE_bool(
-    libsoftmetaroce_lockfree_signal,
-    true,
-    "Signal QP readiness via a lock-free intake ring drained by the arbiter, "
-    "instead of taking the arbiter mutex (and a coroutine fallback) per signal.");
-
 DEFINE_uint32(
     libsoftmetaroce_qp_teardown_log_limit,
     10,
@@ -398,8 +392,7 @@ bool Qp::logTeardownDiagnostics() {
         "single-owner-tx qp {} diagnostics: acksEnqueued={} acksDrained={} "
         "acksDropped={} drainVisits={} avgBatch={:.2f} avgAckRecvToProcessUs={:.2f} "
         "ackApplyMs={:.1f} avgApplyUsPerAck={:.2f} "
-        "signalReadyFallbacks={} procWideArbiterIntakeFull={} "
-        "procWideStaleSignalDrop={}{}",
+        "procWideArbiterIntakeFull={} procWideStaleSignalDrop={}{}",
         localQpNum_,
         enqueued,
         drained,
@@ -414,7 +407,6 @@ bool Qp::logTeardownDiagnostics() {
         drained ? static_cast<double>(ackApplyNs) /
                 static_cast<double>(drained) / 1000.0
                 : 0.0,
-        getSignalReadyFallbacks(),
         arbiter_.getIntakeFullCount(),
         arbiter_.getStaleSignalDropCount(),
         rnrCancels);

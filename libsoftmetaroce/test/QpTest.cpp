@@ -3698,11 +3698,6 @@ TEST_F(QpTest, AnRtoOnAFailingTagReportsOneErrorAndRetiresTheWorkRequest) {
  * transition leaves the work for a visit that never arrives.
  */
 TEST_F(QpTest, ErroringTheQpWakesTheSenderThatWillFailItsWork) {
-  gflags::FlagSaver flagSaver;
-  // The lock-free intake reaches the ready set only through a drain, and this
-  // reads the set directly.
-  FLAGS_libsoftmetaroce_lockfree_signal = false;
-
   ASSERT_FALSE(arbiter.isQpnReady(qp.getLocalQpNum()))
       << "precondition: the QP is not already ready, or the signal below "
          "cannot be told apart from what was there before";
@@ -6569,11 +6564,6 @@ TEST_F(QpHrnrProbeTest, HrnrProbeDrawsOnNewWqeWhenNothingToRetransmit) {
 
 TEST_F(QpTest, HrnrBackoffTimerCallbackSignalsSenderReady) {
   ScopedSuppressedTxTimers suppressTimers;
-  // A running sender loop is what drains the arbiter's lock-free intake, and
-  // this test has none; the mutex path records readiness where isQpnReady()
-  // can observe it.
-  gflags::FlagSaver flagSaver;
-  FLAGS_libsoftmetaroce_lockfree_signal = false;
 
   qp.enterHrnrBlock(60 * 1000 * 1000 /*60s*/);
   ASSERT_FALSE(arbiter.isQpnReady(qp.getLocalQpNum()))

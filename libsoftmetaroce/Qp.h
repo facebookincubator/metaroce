@@ -68,7 +68,6 @@
 #include <vector>
 
 DECLARE_bool(libsoftmetaroce_single_owner_tx);
-DECLARE_bool(libsoftmetaroce_lockfree_signal);
 DECLARE_bool(libsoftmetaroce_rfc6298_first_rtt_sample);
 DECLARE_uint32(libsoftmetaroce_initial_est_rtt_us);
 
@@ -747,10 +746,6 @@ class Qp {
   // that a sweep is needed is TagSet's tag-error latch.
   [[nodiscard]] SenderWake processRnrRetryExceeded();
 
-  folly::coro::Task<void> co_signalReady() {
-    return co_signalReadyOn(readySignal());
-  }
-
   // Signals without awaiting a coroutine, so timer callbacks and receiver
   // threads can call it -- though not while holding a Tag semaphore, sndCur or
   // a TagSet lock, which a build under arbiterMutex_ waits on.
@@ -762,10 +757,6 @@ class Qp {
   void signalAckReadyAsync() {
     signalReadyOn(
         ackReadySignal_ != nullptr ? *ackReadySignal_ : readySignal());
-  }
-
-  [[nodiscard]] uint64_t getSignalReadyFallbacks() const {
-    return signalReadyFallbacks_.load(std::memory_order_relaxed);
   }
 
   // Received ACKs discarded because the ring was full, meaning the sender did
@@ -860,29 +851,11 @@ class Qp {
   }
 
   // Arbiter signaling.
-  folly::coro::Task<void> co_signalReadyOn(
-      QpArbiterIface::ReadySignal& signal) {
-    co_await signal.co_signalReady();
-  }
-
   void signalReadyOn(QpArbiterIface::ReadySignal& signal) {
     if (isTearingDown()) {
       return;
     }
-    if (FLAGS_libsoftmetaroce_lockfree_signal) {
-      // Signal via the arbiter's lock-free intake instead of the mutex path.
-      signal.postSignal();
-      return;
-    }
-    if (signal.trySignalReady()) {
-      return;
-    }
-    signalReadyFallbacks_.fetch_add(1, std::memory_order_relaxed);
-    addToScopeIfOpen(
-        folly::coro::co_withExecutor(
-            executorForWork(),
-            folly::coro::co_withCancellation(
-                cancellationSource_.getToken(), co_signalReadyOn(signal))));
+    signal.postSignal();
   }
 
   // Port topology.
@@ -1081,9 +1054,6 @@ class Qp {
   uint64_t qwndBlockedNs_{0};
   uint64_t qwndBlockedSinceNs_{0};
   uint64_t qwndBlockedEvents_{0};
-  // Counts signalReadyAsync calls that missed the try_lock fast path and fell
-  // back to scheduling a coroutine -- a measure of arbiter-signal contention.
-  std::atomic<uint64_t> signalReadyFallbacks_{0};
 };
 
 inline folly::IPAddress Flow::getRemoteAddr() const {

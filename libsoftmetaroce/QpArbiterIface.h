@@ -41,14 +41,9 @@ class QpArbiterIface {
   class ReadySignal {
    public:
     virtual ~ReadySignal() = default;
-    // Awaitable signal for coroutine callers.
-    virtual folly::coro::Task<void> co_signalReady() = 0;
     // Fire-and-forget readiness signal; cheap and non-blocking in normal
     // operation (behavior under backpressure is implementation-defined).
     virtual void postSignal() noexcept = 0;
-    // Non-blocking fast path; returns false if it could not signal
-    // synchronously (the caller should then schedule co_signalReady()).
-    virtual bool trySignalReady() noexcept = 0;
   };
 
   // Register a QP and return its ReadySignal handle. Required before a QP can

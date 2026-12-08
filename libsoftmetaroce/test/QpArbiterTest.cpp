@@ -161,7 +161,7 @@ CO_TEST(QpArbiterTest, HandleFaultEagainRemovesQpFromReadySet) {
   int callCount = 0;
   auto remoteAddr = folly::IPAddress("fc00::1");
 
-  arbiter.addQp(0, [&]() -> std::unique_ptr<EgressPacket> {
+  auto* signal = arbiter.addQp(0, [&]() -> std::unique_ptr<EgressPacket> {
     ++callCount;
     BaseHeader::Opcode ackOpcode(BaseHeader::Opcode::OperationType::SEL_ACK);
     // The arbiter never sends the packet, so no socket needs to be resolved.
@@ -186,11 +186,12 @@ CO_TEST(QpArbiterTest, HandleFaultEagainRemovesQpFromReadySet) {
         /*qpNum=*/0,
         EgressPacket::RxmitType::None);
   });
+  CO_ASSERT_NE(signal, nullptr);
 
   // Signal ready and consume one packet.
-  arbiter.signalReady(0);
+  signal->postSignal();
   auto pkt = co_await arbiter.waitForAndGetNextPacketToSend();
-  EXPECT_NE(pkt, nullptr) << "should get a packet after signalReady";
+  CO_ASSERT_NE(pkt, nullptr) << "should get a packet after postSignal";
   EXPECT_EQ(callCount, 1);
 
   // Simulate EAGAIN: the packet's data was already moved to the socket,
@@ -203,7 +204,7 @@ CO_TEST(QpArbiterTest, HandleFaultEagainRemovesQpFromReadySet) {
       << "EAGAIN fault should remove the QP from the ready set";
 
   // Re-signal and verify the QP can send again.
-  arbiter.signalReady(0);
+  signal->postSignal();
   EXPECT_TRUE(arbiter.isQpnReady(0))
       << "QP should be ready again after re-signaling";
   pkt = co_await arbiter.waitForAndGetNextPacketToSend();

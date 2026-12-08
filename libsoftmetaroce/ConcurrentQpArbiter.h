@@ -108,17 +108,8 @@ class ConcurrentQpArbiter : public QpArbiterIface {
     // Lock-free: a counter bump plus an enqueue on the 0 -> 1 edge. The QP
     // holds this handle, so signaling bumps the counter directly, staying off
     // the registry lock.
-    folly::coro::Task<void> co_signalReady() override {
-      signal();
-      co_return;
-    }
     void postSignal() noexcept override {
       signal();
-    }
-    // signal() is lock-free and always delivers, so the fast path never fails.
-    bool trySignalReady() noexcept override {
-      signal();
-      return true;
     }
 
     ConcurrentQpArbiter& arbiter;

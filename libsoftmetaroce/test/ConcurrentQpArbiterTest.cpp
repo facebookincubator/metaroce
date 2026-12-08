@@ -100,8 +100,7 @@ CO_TEST(ConcurrentQpArbiterTest, SignalThenClaimServicesSignaledQp) {
   auto* signal = arbiter.addQp(7, builder);
   CO_ASSERT_NE(signal, nullptr) << "addQp must return a readiness handle";
 
-  EXPECT_TRUE(signal->trySignalReady())
-      << "trySignalReady accepts the signal on the lock-free fast path";
+  signal->postSignal();
   auto claimed = co_await arbiter.claimNextPacketToSend();
   EXPECT_NE(claimed.packet, nullptr)
       << "a signaled QP must be claimable without blocking";
@@ -120,9 +119,9 @@ CO_TEST(ConcurrentQpArbiterTest, ReenqueueQpMakesClaimableAgain) {
     return makeTestPacket(5);
   };
   auto* signal = arbiter.addQp(5, builder);
+  CO_ASSERT_NE(signal, nullptr);
 
-  EXPECT_TRUE(signal->trySignalReady())
-      << "trySignalReady accepts the signal on the lock-free fast path";
+  signal->postSignal();
   auto first = co_await arbiter.claimNextPacketToSend();
   EXPECT_EQ(first.qpNum, 5u);
   EXPECT_TRUE(arbiter.reenqueueQp(5))

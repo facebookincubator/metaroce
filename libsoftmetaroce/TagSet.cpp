@@ -326,7 +326,7 @@ folly::coro::Task<void> TagSet::processWqes(
       // Signalled with the Tag guard dropped and no TagSet lock held: the
       // arbiter waits on both to find WQEs, so signalling under either would
       // close a cycle.
-      co_await readySignal.co_signalReady();
+      readySignal.postSignal();
     }
     // After the ready signal: a waiter that sees the count move drives the
     // arbiter next, so the QP must already be registered ready.
