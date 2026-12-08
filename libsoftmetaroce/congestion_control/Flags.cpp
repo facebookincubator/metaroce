@@ -96,7 +96,7 @@ DEFINE_validator(
 
 DEFINE_uint32(
     libsoftmetaroce_rcn_qwnd_max_floor,
-    6,
+    4,
     "Floor in packets for the rate-derived RCN QWND cap, before max_qwnd is applied.");
 DEFINE_validator(libsoftmetaroce_rcn_qwnd_max_floor, &validateUint16Range);
 
