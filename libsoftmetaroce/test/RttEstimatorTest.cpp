@@ -32,8 +32,6 @@
 // NOLINTNEXTLINE(facebook-hte-PreventUseOfDeclareGflag)
 DECLARE_bool(libsoftmetaroce_slow_receiver);
 // NOLINTNEXTLINE(facebook-hte-PreventUseOfDeclareGflag)
-DECLARE_bool(libsoftmetaroce_rfc6298_first_rtt_sample);
-// NOLINTNEXTLINE(facebook-hte-PreventUseOfDeclareGflag)
 DECLARE_uint32(libsoftmetaroce_initial_est_rtt_us);
 // NOLINTNEXTLINE(facebook-hte-PreventUseOfDeclareGflag)
 DECLARE_uint32(libsoftmetaroce_initial_mdev_rtt_us);
@@ -197,20 +195,6 @@ TEST_F(RttEstimatorTest, LaterSamplesAreFilteredRatherThanAdopted) {
   EXPECT_LT(estRttNs, 2 * kRttNs)
       << "only the first sample is adopted outright; letting every sample "
          "replace the estimate would hand the rto to a single outlier";
-}
-
-TEST_F(RttEstimatorTest, SeedingDisabledLeavesTheFirstSampleFiltered) {
-  FLAGS_libsoftmetaroce_rfc6298_first_rtt_sample = false;
-  auto* flow = makeFlow();
-  ASSERT_NE(flow, nullptr)
-      << "the fixture must produce flow 0, or the rest of this test crashes "
-         "instead of reporting a setup failure";
-
-  flow->updateRtt(kSentAtNs, kSentAtNs + kRttNs);
-
-  EXPECT_LT(flow->getTxState().estRttNs, kRttNs)
-      << "the flag has to restore the filtered behavior exactly, so the "
-         "seeding change can be turned off in the field without a rollback";
 }
 
 TEST_F(RttEstimatorTest, InitialEstimateFlagsDecideTheColdStartRto) {

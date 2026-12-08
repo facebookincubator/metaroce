@@ -72,14 +72,6 @@ DEFINE_uint32(
     "Rho, added to srtt + 4*mdev in the retransmission timeout, in "
     "microseconds.");
 
-DEFINE_bool(
-    libsoftmetaroce_rfc6298_first_rtt_sample,
-    true,
-    "RFC 6298 section 2.2: on a flow's first RTT sample R, set srtt to R and "
-    "mdev to R/2 outright instead of filtering R into the assumed values. "
-    "Turned off, the assumed values decay at 1/16 per ACK, so a short flow can "
-    "finish before the estimate ever reaches the real RTT.");
-
 namespace {
 // Both initial-estimate flags reach their uint32_t nanosecond fields as
 // `value * kNsPerUs`, which wraps rather than saturating. Reject the value at
@@ -1640,13 +1632,12 @@ void TxFlow::updateRtt(uint32_t timestampNs, uint32_t nowNs) {
   }
   const auto rttNs = computeRttNs(timestampNs, nowNs);
   txState_.latestRttSampleNs = rttNs;
+  // RFC 6298 section 2.2: seed srtt and mdev from the first RTT sample.
   if (!txState_.haveRttSample) {
     txState_.haveRttSample = true;
-    if (FLAGS_libsoftmetaroce_rfc6298_first_rtt_sample) {
-      txState_.estRttNs = rttNs;
-      txState_.mdevRttNs = rttNs / 2;
-      return;
-    }
+    txState_.estRttNs = rttNs;
+    txState_.mdevRttNs = rttNs / 2;
+    return;
   }
   const auto absoluteError = std::abs((int)(rttNs - txState_.estRttNs));
   txState_.estRttNs -= txState_.estRttNs >> kDefaultInverseLog2FlowAlpha;

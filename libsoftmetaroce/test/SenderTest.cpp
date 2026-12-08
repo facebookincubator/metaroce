@@ -2098,7 +2098,6 @@ class StaleAckTest : public SenderTest {
   void SetUp() override {
     SenderTest::SetUp();
     FLAGS_libsoftmetaroce_slow_receiver = false;
-    FLAGS_libsoftmetaroce_rfc6298_first_rtt_sample = true;
     sender_ = createTestSenderWithFlows(
         mockUDPSocketMaker, LimitedTestSender::kDisableSendLoop);
     flow_ = qp->getTxFlowById(0);

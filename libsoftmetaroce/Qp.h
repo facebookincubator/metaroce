@@ -68,7 +68,6 @@
 #include <vector>
 
 DECLARE_bool(libsoftmetaroce_single_owner_tx);
-DECLARE_bool(libsoftmetaroce_rfc6298_first_rtt_sample);
 DECLARE_uint32(libsoftmetaroce_initial_est_rtt_us);
 
 namespace libsoftmetaroce {
@@ -811,12 +810,11 @@ class Qp {
       const std::vector<PacketId>& newlyAckedPackets);
 
   void updateQpRtt(uint32_t rttNs) {
+    // RFC 6298 section 2.2: seed srtt from the first RTT sample.
     if (!haveQpRttSample_) {
       haveQpRttSample_ = true;
-      if (FLAGS_libsoftmetaroce_rfc6298_first_rtt_sample) {
-        estQpRttNs_ = rttNs;
-        return;
-      }
+      estQpRttNs_ = rttNs;
+      return;
     }
     // EWMA: estQpRttNs_ += (rttNs - estQpRttNs_) >> alpha
     auto diff = static_cast<int64_t>(rttNs) - estQpRttNs_;
