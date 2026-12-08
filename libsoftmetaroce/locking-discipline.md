@@ -152,8 +152,8 @@ inverts that.
 and `TxFlow::processNakFlowIdError` closes its `sndCur` scope for the same one.
 
 `signalReadyAsync()` is the form that does not wait: `QpArbiter::postSignal`
-drops the signal when its intake ring is full (the retransmit timer re-marks the
-QP) and `trySignalReady` backs off a contended mutex, falling back to a
+coalesces per QP onto an intrusive lock-free list without blocking or dropping
+signals, and `trySignalReady` backs off a contended mutex, falling back to a
 coroutine on the QP's async scope. Read that as a property of those two
 implementations, not a licence to signal from anywhere --
 `ConcurrentQpArbiter::RegisteredQp::signal()` enqueues with `blockingWrite`,

@@ -14,9 +14,14 @@
  * limitations under the License.
  */
 
+#include <atomic>
+#include <thread>
+#include <vector>
+
 #include <folly/Executor.h>
 #include <folly/coro/GmockHelpers.h>
 #include <folly/coro/Task.h>
+#include <folly/synchronization/Baton.h>
 #include <gtest/gtest.h>
 
 #include <libsoftmetaroce/CompletionQueue.h>
@@ -237,12 +242,14 @@ static std::unique_ptr<EgressPacket> makeArbiterTestPacket(uint32_t qpNum) {
 CO_TEST(QpArbiterTest, PostSignalDeliversViaLockFreeIntake) {
   QpArbiter arbiter;
   constexpr uint32_t kQpNum = 3;
-  arbiter.addQp(kQpNum, [&]() { return makeArbiterTestPacket(kQpNum); });
+  auto* signal =
+      arbiter.addQp(kQpNum, [&]() { return makeArbiterTestPacket(kQpNum); });
+  CO_ASSERT_NE(signal, nullptr);
 
-  arbiter.postSignal(kQpNum);
+  signal->postSignal();
 
   auto pkt = co_await arbiter.waitForAndGetNextPacketToSend();
-  EXPECT_NE(pkt, nullptr)
+  CO_ASSERT_NE(pkt, nullptr)
       << "postSignal must enqueue the QP on the lock-free intake and make it "
          "selectable once the arbiter drains the intake on its next loop";
   EXPECT_EQ(pkt->qpNum, kQpNum)
@@ -251,30 +258,29 @@ CO_TEST(QpArbiterTest, PostSignalDeliversViaLockFreeIntake) {
   co_await arbiter.shutdown();
 }
 
-CO_TEST(QpArbiterTest, StaleSignalForRemovedQpIsDroppedAndCounted) {
+CO_TEST(QpArbiterTest, RemoveQpUnlinksQueuedSignalAndLeavesLiveQpServiced) {
   QpArbiter arbiter;
-  constexpr uint32_t kStaleQpNum = 1; // smaller qpNum is selected first
+  constexpr uint32_t kRemovedQpNum = 1; // smaller qpNum is selected first
   constexpr uint32_t kLiveQpNum = 2;
-  arbiter.addQp(
-      kStaleQpNum, [&]() { return makeArbiterTestPacket(kStaleQpNum); });
-  arbiter.addQp(
+  auto* removedSignal = arbiter.addQp(
+      kRemovedQpNum, [&]() { return makeArbiterTestPacket(kRemovedQpNum); });
+  auto* liveSignal = arbiter.addQp(
       kLiveQpNum, [&]() { return makeArbiterTestPacket(kLiveQpNum); });
+  CO_ASSERT_NE(removedSignal, nullptr);
+  CO_ASSERT_NE(liveSignal, nullptr);
 
-  arbiter.postSignal(kStaleQpNum);
-  arbiter.postSignal(kLiveQpNum);
-  // removeQp does not purge the lock-free intake, so kStaleQpNum lingers there
-  // with no callback -- the case the selection loop must tolerate.
-  arbiter.removeQp(kStaleQpNum);
+  removedSignal->postSignal();
+  liveSignal->postSignal();
+  arbiter.removeQp(kRemovedQpNum);
 
   auto pkt = co_await arbiter.waitForAndGetNextPacketToSend();
-  EXPECT_NE(pkt, nullptr)
-      << "the stale (removed) QP in the intake must not stall selection -- a "
-         "packet must still be returned for the live QP";
+  CO_ASSERT_NE(pkt, nullptr)
+      << "removing a queued QP must leave the live QP selectable";
   EXPECT_EQ(pkt->qpNum, kLiveQpNum)
-      << "a signaled-then-removed QP must be skipped at selection and the live "
-         "QP serviced instead";
-  EXPECT_EQ(arbiter.getStaleSignalDropCount(), 1u)
-      << "dropping the stale (removed) QP must be counted for observability";
+      << "removing a queued QP must drop its wake and service the live QP";
+  EXPECT_EQ(arbiter.getStaleSignalDropCount(), 0u)
+      << "draining intake during removeQp clears the removed QP before "
+         "selection sees it";
 
   co_await arbiter.shutdown();
 }
@@ -331,15 +337,245 @@ TEST(QpArbiterTest, DefaultBuildBatchLeavesTheTurnOpen) {
          "would end the turn the sender holds until the batch is out";
 }
 
-TEST(QpArbiterTest, PostSignalDropsAndCountsWhenIntakeFull) {
+CO_TEST(QpArbiterTest, PostSignalCoalescesFloodAndPreservesOtherQpWake) {
   QpArbiter arbiter;
-  // Overfill the lock-free intake (capacity 8192) without draining it.
-  for (int i = 0; i < 9000; ++i) {
-    arbiter.postSignal(1);
+  constexpr uint32_t kNoisyQpNum = 1;
+  constexpr uint32_t kTargetQpNum = 2;
+  int noisyVisits = 0;
+  auto* noisySignal =
+      arbiter.addQp(kNoisyQpNum, [&]() -> std::unique_ptr<EgressPacket> {
+        ++noisyVisits;
+        return nullptr;
+      });
+  auto* targetSignal = arbiter.addQp(
+      kTargetQpNum, [&]() { return makeArbiterTestPacket(kTargetQpNum); });
+  CO_ASSERT_NE(noisySignal, nullptr);
+  CO_ASSERT_NE(targetSignal, nullptr);
+
+  for (int i = 0; i < 10000; ++i) {
+    noisySignal->postSignal();
   }
-  EXPECT_GT(arbiter.getIntakeFullCount(), 0u)
-      << "postSignal must drop and count signals once the intake ring is full, "
-         "rather than block the producer";
+  targetSignal->postSignal();
+
+  auto pkt = co_await arbiter.waitForAndGetNextPacketToSend();
+  CO_ASSERT_NE(pkt, nullptr)
+      << "a signal flood on one QP must not drop a one-shot wake on another QP";
+  EXPECT_EQ(pkt->qpNum, kTargetQpNum)
+      << "a signal flood on one QP must not starve the target QP";
+  EXPECT_EQ(noisyVisits, 1)
+      << "duplicate wakes before drain must coalesce into one visit";
+
+  co_await arbiter.shutdown();
+}
+
+CO_TEST(QpArbiterTest, PostSignalServicesManyDistinctQpsWithoutOverflow) {
+  QpArbiter arbiter;
+  constexpr uint32_t kNumQps = 9000;
+  std::vector<QpArbiterIface::ReadySignal*> signals;
+  signals.reserve(kNumQps);
+  std::vector<bool> sent(kNumQps, false);
+
+  for (uint32_t qpNum = 0; qpNum < kNumQps; ++qpNum) {
+    auto* signal =
+        arbiter.addQp(qpNum, [&, qpNum]() -> std::unique_ptr<EgressPacket> {
+          if (sent[qpNum]) {
+            return nullptr;
+          }
+          sent[qpNum] = true;
+          return makeArbiterTestPacket(qpNum);
+        });
+    CO_ASSERT_NE(signal, nullptr);
+    signals.push_back(signal);
+  }
+
+  for (auto* signal : signals) {
+    signal->postSignal();
+  }
+
+  for (uint32_t expectedQpNum = 0; expectedQpNum < kNumQps; ++expectedQpNum) {
+    auto pkt = co_await arbiter.waitForAndGetNextPacketToSend();
+    CO_ASSERT_NE(pkt, nullptr)
+        << "intake must retain all " << kNumQps
+        << " distinct wakes; stalled at " << expectedQpNum;
+    EXPECT_EQ(pkt->qpNum, expectedQpNum)
+        << "round-robin fairness must hold across all " << kNumQps << " QPs";
+  }
+
+  co_await arbiter.shutdown();
+}
+
+CO_TEST(QpArbiterTest, PostSignalDuringEmptyBuildSchedulesAnotherVisit) {
+  QpArbiter arbiter;
+  constexpr uint32_t kQpNum = 1;
+  folly::Baton<> enteredFirstBuild;
+  folly::Baton<> signalPosted;
+  int visits = 0;
+  QpArbiterIface::ReadySignal* signal = nullptr;
+
+  signal = arbiter.addQp(kQpNum, [&]() -> std::unique_ptr<EgressPacket> {
+    ++visits;
+    if (visits == 1) {
+      enteredFirstBuild.post();
+      signalPosted.wait();
+      return nullptr;
+    }
+    return makeArbiterTestPacket(kQpNum);
+  });
+  CO_ASSERT_NE(signal, nullptr);
+
+  std::thread signaler([&] {
+    enteredFirstBuild.wait();
+    signal->postSignal();
+    signalPosted.post();
+  });
+
+  signal->postSignal();
+  auto pkt = co_await arbiter.waitForAndGetNextPacketToSend();
+  signaler.join();
+
+  CO_ASSERT_NE(pkt, nullptr)
+      << "a postSignal arriving while a build returns null must schedule a "
+         "follow-up visit rather than strand the QP";
+  EXPECT_EQ(pkt->qpNum, kQpNum) << "revisit must serve the re-signaled QP";
+  EXPECT_EQ(visits, 2) << "racing signal must trigger exactly one revisit";
+
+  co_await arbiter.shutdown();
+}
+
+CO_TEST(QpArbiterTest, CoalescedPostSignalPublishesStateToConsumer) {
+  QpArbiter arbiter;
+  constexpr uint32_t kQpNum = 1;
+  int firstProducerValue = 0;
+  int coalescedProducerValue = 0;
+  int observedFirst = 0;
+  int observedCoalesced = 0;
+
+  auto* signal = arbiter.addQp(kQpNum, [&]() -> std::unique_ptr<EgressPacket> {
+    observedFirst = firstProducerValue;
+    observedCoalesced = coalescedProducerValue;
+    return makeArbiterTestPacket(kQpNum);
+  });
+  CO_ASSERT_NE(signal, nullptr);
+
+  // Poll a relaxed flag and join after the claim so thread::join() does not
+  // supply the happens-before edge being tested.
+  folly::Baton<> firstQueued;
+  std::atomic<bool> secondCoalesced{false};
+  std::thread firstProducer([&] {
+    firstProducerValue = 11;
+    signal->postSignal();
+    firstQueued.post();
+  });
+  std::thread secondProducer([&] {
+    firstQueued.wait();
+    // Coalesces onto the undrained first signal.
+    coalescedProducerValue = 22;
+    signal->postSignal();
+    secondCoalesced.store(true, std::memory_order_relaxed);
+  });
+
+  while (!secondCoalesced.load(std::memory_order_relaxed)) {
+    std::this_thread::yield();
+  }
+  auto pkt = co_await arbiter.waitForAndGetNextPacketToSend();
+  firstProducer.join();
+  secondProducer.join();
+
+  CO_ASSERT_NE(pkt, nullptr)
+      << "coalesced wakes must still deliver a visit to the QP";
+  EXPECT_EQ(observedFirst, 11)
+      << "first postSignal must publish prior state to the consumer";
+  EXPECT_EQ(observedCoalesced, 22)
+      << "coalesced postSignal must publish prior state through the coalescing "
+         "latch";
+
+  co_await arbiter.shutdown();
+}
+
+TEST(QpArbiterTest, IsQpnReadyObservesLockFreePostSignal) {
+  QpArbiter arbiter;
+  constexpr uint32_t kQpNum = 7;
+  auto* signal =
+      arbiter.addQp(kQpNum, [&]() { return makeArbiterTestPacket(kQpNum); });
+  ASSERT_NE(signal, nullptr);
+
+  ASSERT_FALSE(arbiter.isQpnReady(kQpNum))
+      << "precondition: an added QP is not ready before any signal";
+  signal->postSignal();
+  EXPECT_TRUE(arbiter.isQpnReady(kQpNum))
+      << "lock-free signals must be observable through isQpnReady before a "
+         "claim drains intake";
+}
+
+CO_TEST(QpArbiterTest, ConcurrentPostSignalNeverStrandsOneShotWakes) {
+  QpArbiter arbiter;
+  constexpr uint32_t kNumNoisyQps = 4;
+  constexpr uint32_t kNumTargetQps = 64;
+  std::vector<QpArbiterIface::ReadySignal*> noisySignals;
+  std::vector<QpArbiterIface::ReadySignal*> targetSignals;
+  std::vector<int> payloads(kNumTargetQps, 0);
+  std::vector<int> observed(kNumTargetQps, 0);
+
+  for (uint32_t i = 0; i < kNumNoisyQps; ++i) {
+    auto* signal = arbiter.addQp(
+        i, []() -> std::unique_ptr<EgressPacket> { return nullptr; });
+    CO_ASSERT_NE(signal, nullptr);
+    noisySignals.push_back(signal);
+  }
+  for (uint32_t i = 0; i < kNumTargetQps; ++i) {
+    const uint32_t qpNum = kNumNoisyQps + i;
+    auto* signal =
+        arbiter.addQp(qpNum, [&, i, qpNum]() -> std::unique_ptr<EgressPacket> {
+          if (observed[i] != 0) {
+            return nullptr;
+          }
+          observed[i] = payloads[i];
+          return makeArbiterTestPacket(qpNum);
+        });
+    CO_ASSERT_NE(signal, nullptr);
+    targetSignals.push_back(signal);
+  }
+
+  std::atomic<bool> stopFlood{false};
+  std::vector<std::thread> flooders;
+  flooders.reserve(2);
+  for (int t = 0; t < 2; ++t) {
+    flooders.emplace_back([&, t] {
+      while (!stopFlood.load(std::memory_order_relaxed)) {
+        for (uint32_t i = 0; i < kNumNoisyQps; ++i) {
+          noisySignals[(i + t) % kNumNoisyQps]->postSignal();
+        }
+      }
+    });
+  }
+
+  std::thread targetSignaler([&] {
+    for (uint32_t i = 0; i < kNumTargetQps; ++i) {
+      payloads[i] = static_cast<int>(i + 1);
+      targetSignals[i]->postSignal();
+    }
+  });
+
+  for (uint32_t claimed = 0; claimed < kNumTargetQps; ++claimed) {
+    auto pkt = co_await arbiter.waitForAndGetNextPacketToSend();
+    CO_ASSERT_NE(pkt, nullptr)
+        << "each one-shot target QP must be claimed under concurrent flood; "
+           "claimed "
+        << claimed << " of " << kNumTargetQps;
+  }
+
+  stopFlood.store(true, std::memory_order_relaxed);
+  targetSignaler.join();
+  for (auto& flooder : flooders) {
+    flooder.join();
+  }
+
+  for (uint32_t i = 0; i < kNumTargetQps; ++i) {
+    EXPECT_EQ(observed[i], static_cast<int>(i + 1))
+        << "target QP " << i << " must observe its published payload";
+  }
+
+  co_await arbiter.shutdown();
 }
 
 } // namespace libsoftmetaroce

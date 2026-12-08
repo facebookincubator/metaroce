@@ -74,6 +74,7 @@ class QpArbiterIface {
   virtual void stopServicingQp(uint32_t qpNum) = 0;
 
   // Waits for sender visits to finish and invalidates the readiness handle.
+  // All signaling through that handle must have finished.
   virtual void removeQp(uint32_t qpNum) = 0;
 
   // Stop servicing QPs and release any consumers blocked waiting for work.

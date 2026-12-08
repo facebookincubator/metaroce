@@ -16,20 +16,21 @@
 
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <set>
 
+#include <folly/AtomicIntrusiveLinkedList.h>
 #include <folly/Function.h>
 #include <folly/IPAddress.h>
-#include <folly/MPMCQueue.h>
 #include <folly/container/F14Map.h>
 #include <folly/coro/Baton.h>
 #include <folly/coro/Mutex.h>
 #include <folly/coro/Task.h>
+#include <folly/lang/Align.h>
 
 #include <libsoftmetaroce/EgressPacket.h>
 #include <libsoftmetaroce/QpArbiterIface.h>
-#include <atomic>
 
 namespace libsoftmetaroce {
 
@@ -67,9 +68,6 @@ class QpArbiter : public QpArbiterIface {
   using QpArbiterIface::addQp;
 
   void stopServicingQp(uint32_t qpNum) override;
-
-  // Remove a Qp from the arbiter. Make sure this is done before the Qp is
-  // deallocated elsewhere; invalidates the QP's ReadySignal handle.
   void removeQp(uint32_t qpNum) override;
 
   // Shutdown the arbiter. This will cancel a pending wait in
@@ -88,15 +86,9 @@ class QpArbiter : public QpArbiterIface {
   // async co_signalReady path.
   bool trySignalReady(uint32_t qpNum) noexcept;
 
-  // Mark a QP ready off the arbiter mutex: post to the intake ring for the
-  // consumer to fold in. A full ring drops the signal (the retransmit timer
-  // re-marks the QP) rather than blocking the producer.
-  void postSignal(uint32_t qpNum) noexcept;
-
-  // Count of postSignal() calls that found the intake ring full and dropped the
-  // signal -- a measure of signaling pressure under an overloaded consumer.
+  // The intrusive intake holds one slot per registered QP and cannot overflow.
   uint64_t getIntakeFullCount() const noexcept override {
-    return intakeFullCount_.load(std::memory_order_relaxed);
+    return 0;
   }
 
   uint64_t getStaleSignalDropCount() const noexcept override {
@@ -129,9 +121,10 @@ class QpArbiter : public QpArbiterIface {
   bool isQpnReady(uint32_t qpNum);
 
  private:
-  // Per-QP handle returned by addQp(); forwards to the QP-keyed signaling
-  // above.
-  class SingleReadySignal : public ReadySignal {
+  // Per-QP handle returned by addQp(); cache-line aligned to avoid false
+  // sharing.
+  class alignas(folly::hardware_destructive_interference_size) SingleReadySignal
+      : public ReadySignal {
    public:
     SingleReadySignal(QpArbiter* arbiter, uint32_t qpNum)
         : arbiter_(arbiter), qpNum_(qpNum) {}
@@ -139,29 +132,37 @@ class QpArbiter : public QpArbiterIface {
       co_await arbiter_->co_signalReady(qpNum_);
     }
     void postSignal() noexcept override {
-      arbiter_->postSignal(qpNum_);
+      arbiter_->postSignal(*this);
     }
     bool trySignalReady() noexcept override {
       return arbiter_->trySignalReady(qpNum_);
     }
 
+    uint32_t qpNum() const noexcept {
+      return qpNum_;
+    }
+
    private:
-    QpArbiter* arbiter_;
-    uint32_t qpNum_;
+    friend class QpArbiter;
+
+    QpArbiter* const arbiter_;
+    const uint32_t qpNum_;
+    // Owned by signalIntake_ while queued_ is true.
+    folly::AtomicIntrusiveLinkedListHook<SingleReadySignal> intakeHook_;
+    std::atomic<bool> queued_{false};
   };
 
-  // Fold any qpNums posted via postSignal() into readyQpNums_. Caller must hold
-  // arbiterMutex_.
+  void postSignal(SingleReadySignal& signal) noexcept;
+
+  // Moves signaled handles into readyQpNums_. Caller must hold arbiterMutex_.
   void drainSignalIntake();
 
-  static constexpr size_t kSignalIntakeCapacity = 8192;
-
   folly::coro::Baton arbiterBaton_;
-  // Lock-free intake of qpNums to mark ready, drained under arbiterMutex_ by
-  // the consumer. Producers (postSignal) never take arbiterMutex_ on the fast
-  // path.
-  folly::MPMCQueue<uint32_t> toSignal_{kSignalIntakeCapacity};
-  std::atomic<uint64_t> intakeFullCount_{0};
+  // Lock-free MPSC intake of ready QP handles; drained under arbiterMutex_.
+  folly::AtomicIntrusiveLinkedList<
+      SingleReadySignal,
+      &SingleReadySignal::intakeHook_>
+      signalIntake_;
   std::atomic<uint64_t> staleSignalDropCount_{0};
   // Cumulative time the single sender was parked on the baton with no ready QP;
   // logged process-wide at teardown.

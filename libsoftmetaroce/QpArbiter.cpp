@@ -33,6 +33,10 @@ QpArbiter::QpArbiter() {
 }
 
 QpArbiter::~QpArbiter() {
+  // AtomicIntrusiveLinkedList asserts that it is empty on destruction.
+  signalIntake_.reverseSweep([](SingleReadySignal* signal) {
+    signal->queued_.store(false, std::memory_order_relaxed);
+  });
   // The idle counter is a single process-wide value (one arbiter), so report it
   // once here rather than on each QP's send-stall line.
   const uint64_t idleNs = idleNs_.load(std::memory_order_relaxed);
@@ -72,6 +76,7 @@ QpArbiterIface::ReadySignal* QpArbiter::addQp(
 
 void QpArbiter::stopServicingQp(uint32_t qpNum) {
   withCoroMutexHeld(arbiterMutex_, [&] {
+    drainSignalIntake();
     qpNumToCallback_.erase(qpNum);
     qpNumToAckApplier_.erase(qpNum);
     readyQpNums_.erase(qpNum);
@@ -80,6 +85,9 @@ void QpArbiter::stopServicingQp(uint32_t qpNum) {
 
 void QpArbiter::removeQp(uint32_t qpNum) {
   withCoroMutexHeld(arbiterMutex_, [&] {
+    // Callers have stopped signaling; unlink any queued entry before erasing
+    // the handle.
+    drainSignalIntake();
     qpNumToCallback_.erase(qpNum);
     qpNumToAckApplier_.erase(qpNum);
     readyQpNums_.erase(qpNum);
@@ -113,24 +121,29 @@ void QpArbiter::signalReady(uint32_t qpNum) {
       [&]() -> folly::coro::Task<> { co_await co_signalReady(qpNum); }());
 }
 
-void QpArbiter::postSignal(uint32_t qpNum) noexcept {
-  if (!toSignal_.write(qpNum)) {
-    // Intake full (consumer backed up): drop this signal (counted) rather than
-    // block the producer; the retransmit timer re-marks the QP ready.
-    intakeFullCount_.fetch_add(1, std::memory_order_relaxed);
+void QpArbiter::postSignal(SingleReadySignal& signal) noexcept {
+  if (signal.queued_.exchange(true, std::memory_order_acq_rel)) {
     return;
   }
-  arbiterBaton_.post();
+  if (signalIntake_.insertHead(&signal)) {
+    arbiterBaton_.post();
+  }
 }
 
 void QpArbiter::drainSignalIntake() {
-  // Caller holds arbiterMutex_. removeQp does not purge toSignal_; a stale
-  // qpNum folded in here is harmless (the selection loop drops it, or a
-  // re-added qpNum costs one empty visit).
-  uint32_t qpNum = 0;
-  while (toSignal_.read(qpNum)) {
-    readyQpNums_.insert(qpNum);
+  // Read-only check avoids an atomic exchange on the list head when empty.
+  if (signalIntake_.empty()) {
+    return;
   }
+  // reverseSweep() unlinks each handle before invoking markReady, so clearing
+  // queued_ permits safe reinsertion.
+  const auto markReady = [this](SingleReadySignal* signal) {
+    // exchange(acq_rel) synchronizes with coalesced postSignal() calls that
+    // returned early on queued_ == true.
+    signal->queued_.exchange(false, std::memory_order_acq_rel);
+    readyQpNums_.insert(signal->qpNum());
+  };
+  signalIntake_.reverseSweep(markReady);
 }
 
 folly::coro::Task<void> QpArbiter::handleFaultOnEgress(
@@ -155,8 +168,10 @@ folly::coro::Task<void> QpArbiter::handleFaultOnEgress(
 }
 
 bool QpArbiter::isQpnReady(uint32_t qpNum) {
-  return withCoroMutexHeld(
-      arbiterMutex_, [&] { return readyQpNums_.contains(qpNum); });
+  return withCoroMutexHeld(arbiterMutex_, [&] {
+    drainSignalIntake();
+    return readyQpNums_.contains(qpNum);
+  });
 }
 
 folly::coro::Task<std::unique_ptr<struct EgressPacket>>
