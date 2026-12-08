@@ -12124,6 +12124,119 @@ TEST_F(QpTest, AResponseAfterBrnrDoesNotCrash) {
   }) << "a peer that responds to a refused request frame must not crash the process";
 }
 
+/*
+ * A tag blocked by a B-RNR withholds its own message at the first blocked msn.
+ * A read response and an atomic acknowledgment reply to the peer's request
+ * frames at msns in the peer's msn space, which the block does not cover, so
+ * the tag still sends both.
+ */
+TEST_F(QpTest, ATagBlockedByBrnrStillSendsReadResponsesAndAtomicAcks) {
+  createAlwaysSendingMockCongestionController(qp);
+  LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
+  qp.setupFlows(1, 1, mockSender);
+
+  std::array<char, 64> sendPayload{};
+  Wqe* const blockedSend = postWqeHelper(
+      &qp,
+      {.workType = Wqe::WorkType::kSend,
+       .msgSizeBytes = sendPayload.size(),
+       .address = sendPayload.data()});
+  ASSERT_NE(blockedSend, nullptr);
+  initialTag->brnr().blockAt(blockedSend->getMsn().value());
+
+  constexpr uint16_t kReadMsn = kFixtureCdmsn + 1;
+  constexpr uint16_t kAtomicMsn = kReadMsn + 1;
+  ASSERT_TRUE(
+      initialTag->isBlockedMsn(kReadMsn) &&
+      initialTag->isBlockedMsn(kAtomicMsn))
+      << "precondition: the block covers both msns in the tag's own msn "
+         "space, so only their belonging to the peer lets the responses out";
+
+  constexpr std::string_view kReadData = "bytes the peer reads";
+  std::ranges::copy(kReadData, receiveBuffer.begin());
+  constexpr uint64_t kAtomicTargetBefore = 100;
+  uint64_t atomicTarget = kAtomicTargetBefore;
+  const ibv_mr* const atomicMr = mrs.reg_mr(
+      &pd,
+      &atomicTarget,
+      sizeof(atomicTarget),
+      IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_ATOMIC);
+  ASSERT_NE(atomicMr, nullptr);
+
+  auto baseHeader = [this](BaseHeader::Opcode::OperationType opType) {
+    return BaseHeader::BaseHeaderBuilder()
+        .setSrcQp(qp.getRemoteQpNum())
+        .setDstQp(qp.getLocalQpNum())
+        .setFlowId(0)
+        .setOpcode(BaseHeader::Opcode(opType))
+        .setVersion(0)
+        .build();
+  };
+  auto dataHeader = [](uint16_t fsn, uint16_t msn) {
+    return DataHeader::DataHeaderBuilder()
+        .setFsn(fsn)
+        .setUna(fsn)
+        .setPosn(0)
+        .setMsn(msn)
+        .setAckRequest(true)
+        .build();
+  };
+  const ReadWritePacket readRequest(
+      baseHeader(BaseHeader::Opcode::OperationType::READ),
+      dataHeader(0, kReadMsn),
+      ReadWriteHeader(
+          reinterpret_cast<uint64_t>(receiveBuffer.data()),
+          mrKey,
+          kReadData.size()),
+      /*payloadAddress=*/nullptr,
+      /*payloadSizeBytes=*/0);
+  const AtomicPacket atomicRequest(
+      baseHeader(BaseHeader::Opcode::OperationType::ATOMIC_FETCH_ADD),
+      dataHeader(1, kAtomicMsn),
+      AtomicHeader(
+          reinterpret_cast<uint64_t>(&atomicTarget),
+          atomicMr->rkey,
+          /*swapOrAddData=*/1,
+          /*compareData=*/0));
+  for (const DataPacket* request :
+       std::initializer_list<const DataPacket*>{&readRequest, &atomicRequest}) {
+    const auto ack = qp.getRxFlowById(0)->processDataPacket(request, kEcnECT0);
+    ASSERT_TRUE(ack.has_value() && ack->getAckStatus() == AckStatus::ACK)
+        << "precondition: the responder serves the request frame";
+  }
+
+  std::optional<std::string> readResponse;
+  std::optional<uint64_t> atomicAckOriginal;
+  std::vector<uint16_t> ownMsnsSent;
+  while (auto egress = qp.getNextPacketToSend()) {
+    const auto& packet = dynamic_cast<const DataPacket&>(*egress->packet);
+    const auto opType = packet.getBaseHeader().getOpcode().operationType();
+    if (opType == BaseHeader::Opcode::OperationType::READ_RESP) {
+      readResponse.emplace(
+          packet.getPayload().begin(), packet.getPayload().end());
+    } else if (opType == BaseHeader::Opcode::OperationType::ATOMIC_ACK_RESP) {
+      atomicAckOriginal = dynamic_cast<const AtomicAckPacket&>(packet)
+                              .getAtomicAckHeader()
+                              .getOrigRemoteData();
+    } else {
+      ownMsnsSent.push_back(packet.getDataHeader().getMsn());
+    }
+  }
+
+  EXPECT_TRUE(ownMsnsSent.empty())
+      << "the tag's own send at its first blocked msn must stay unsent, or "
+         "this case shows no block for the responses to get past; frames "
+         "sent: "
+      << ownMsnsSent.size() << ", the first at msn " << ownMsnsSent.front();
+  EXPECT_EQ(readResponse, kReadData)
+      << "the block covers only the tag's own msns, so the responder must "
+         "still send the read response with the bytes the peer read";
+  EXPECT_EQ(atomicAckOriginal, kAtomicTargetBefore)
+      << "the block covers only the tag's own msns, so the responder must "
+         "still send the atomic acknowledgment with the target's value before "
+         "the add";
+}
+
 TEST_F(QpTest, ClosingAdmissionDoesNotRaceSubmission) {
   // The sanitizer is this test's oracle; the expectation below is secondary.
   std::atomic<int> ran{0};
