@@ -136,7 +136,7 @@ class QpTest : public QpTestBase {
     receiver.setMtu(mtu);
     receiver.addPortPair(
         folly::IPAddress("fc00::2"), folly::IPAddress("fc00::102"));
-    receiver.setupFlows(1, 1, &mockSender);
+    receiver.setupFlows(1, 1, mockSender);
     auto* const tag = receiver.getTag(kMetaRoceInitialTag);
     ASSERT_NE(tag, nullptr);
     ASSERT_TRUE(tag->setReceiveSequenceNumbers(
