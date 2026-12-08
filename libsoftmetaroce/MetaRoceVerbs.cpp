@@ -508,9 +508,10 @@ MetaRoceVerbs::MetaRoceVerbs(VerbsRuntime runtime)
       throw std::runtime_error("Failed to find any ip addresses");
     }
   }
-  // A caller-supplied executor or waiter runs one non-blocking send loop rather
+  // A caller-supplied executor or waiter runs non-blocking send loops rather
   // than spawning dedicated send threads.
-  const uint32_t sendingThreads = (executor_ || runtime.waitToSend)
+  const uint32_t sendingThreads =
+      (executor_ || runtime.waitToSend || runtime.waitToSendAck)
       ? 1u
       : FLAGS_libsoftmetaroce_sending_threads;
   if (sendingThreads >= 2) {
@@ -518,6 +519,7 @@ MetaRoceVerbs::MetaRoceVerbs(VerbsRuntime runtime)
   } else {
     arbiter_ = std::make_unique<QpArbiter>();
   }
+  ackArbiter_ = std::make_unique<QpArbiter>();
   sender_ = std::make_unique<Sender>(
       *arbiter_,
       socketMaker_,
@@ -525,7 +527,9 @@ MetaRoceVerbs::MetaRoceVerbs(VerbsRuntime runtime)
       sendingThreads,
       FLAGS_libsoftmetaroce_send_batch,
       executor_,
-      std::move(runtime.waitToSend));
+      std::move(runtime.waitToSend),
+      ackArbiter_.get(),
+      std::move(runtime.waitToSendAck));
   rcnRateHint_ =
       std::make_unique<RcnRateHint>(FLAGS_libsoftmetaroce_nic_rate_gbps);
   controlSender_ = std::make_unique<ControlSender>(socketMaker_);
@@ -2348,7 +2352,8 @@ struct ibv_qp* FOLLY_NULLABLE MetaRoceVerbs::ibv_create_qp(
           sendQueueDepth,
           receiveQueueDepth,
           sharedReceiveQueue,
-          watchdogClock_);
+          watchdogClock_,
+          ackArbiter_.get());
       const Tag& tag = qp->existingTag(kMetaRoceInitialTag);
       initialTagConfig = {
           .localQpNum = thisQpn,

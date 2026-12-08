@@ -16,7 +16,9 @@
 
 #include <folly/Executor.h>
 #include <folly/IPAddress.h>
+#include <folly/ScopeGuard.h>
 #include <folly/SocketAddress.h>
+#include <folly/coro/Baton.h>
 #include <folly/io/async/EventBase.h>
 #include <gflags/gflags.h>
 #include <gtest/gtest.h>
@@ -262,7 +264,8 @@ struct SimulatedHost {
 
   explicit SimulatedHost(
       const char* addrStr,
-      Sender::SendWaiter waitToSend = {})
+      Sender::SendWaiter waitToSend = {},
+      Sender::SendWaiter waitToSendAck = {})
       : address(addrStr), gidEntry(makeUdpGidEntry(address)), buffer(8192, 0) {
     verbs = std::make_unique<MetaRoceVerbs>(VerbsRuntime{
         .timer = &timer,
@@ -280,6 +283,7 @@ struct SimulatedHost {
         },
         .receiveLoops = ReceiveLoops::OMIT,
         .waitToSend = std::move(waitToSend),
+        .waitToSendAck = std::move(waitToSendAck),
     });
 
     rxChannel = makeWireChannel(
@@ -588,6 +592,129 @@ TEST(DirectDriveTest, SuppliedExecutorOverridesSendingThreadsFlag) {
   EXPECT_FALSE(senderHost.outbox.empty())
       << "draining the supplied executor must drive the single send loop even "
          "when --libsoftmetaroce_sending_threads >= 2";
+}
+
+TEST(DirectDriveTest, AckWaiterGatesAcksIndependentlyOfDataWaiter) {
+  int dataWaiterCalls = 0;
+  int ackWaiterCalls = 0;
+  bool allowAck = false;
+  folly::coro::Baton ackGate;
+
+  // Sender has its ACK waiter closed while data sends freely.
+  SimulatedHost senderHost(
+      "fc00::1", {}, []() -> folly::coro::Task<bool> { co_return false; });
+  // Receiver has its data waiter closed while ACKs wait on ackGate.
+  SimulatedHost receiverHost(
+      "fc00::2",
+      [&dataWaiterCalls]() -> folly::coro::Task<bool> {
+        ++dataWaiterCalls;
+        co_return false;
+      },
+      [&ackWaiterCalls, &allowAck, &ackGate]() -> folly::coro::Task<bool> {
+        ++ackWaiterCalls;
+        while (!allowAck) {
+          ackGate.reset();
+          co_await ackGate;
+        }
+        co_return true;
+      });
+  SCOPE_EXIT {
+    allowAck = true;
+    ackGate.post();
+  };
+
+  ASSERT_NO_FATAL_FAILURE(senderHost.createResources());
+  ASSERT_NO_FATAL_FAILURE(receiverHost.createResources());
+  ASSERT_NO_FATAL_FAILURE(
+      senderHost.connectTo(receiverHost.address, receiverHost.qp->qp_num));
+  ASSERT_NO_FATAL_FAILURE(
+      receiverHost.connectTo(senderHost.address, senderHost.qp->qp_num));
+
+  ASSERT_NO_FATAL_FAILURE(receiverHost.postReceive(/*wrId=*/201));
+  receiverHost.executor.drain();
+  ASSERT_NO_FATAL_FAILURE(senderHost.postSend(/*wrId=*/104));
+
+  senderHost.executor.drain();
+  ASSERT_FALSE(senderHost.outbox.empty())
+      << "closing waitToSendAck must not block data transmission";
+
+  CapturedFrame dataFrame = std::move(senderHost.outbox.front());
+  senderHost.outbox.pop_front();
+  receiverHost.rxChannel->deliver(
+      std::make_unique<IngressPacket>(
+          std::move(dataFrame.packet), dataFrame.source, kEcnECT0));
+  receiverHost.executor.drain();
+
+  EXPECT_EQ(dataWaiterCalls, 1)
+      << "data send loop exits after its initial waiter rejection and is not "
+         "consulted again for outbound ACKs";
+  EXPECT_EQ(ackWaiterCalls, 1) << "ACK send loop must wait on waitToSendAck";
+  EXPECT_TRUE(receiverHost.outbox.empty())
+      << "blocked waitToSendAck must hold the ACK";
+
+  allowAck = true;
+  ackGate.post();
+  receiverHost.executor.drain();
+  ASSERT_EQ(receiverHost.outbox.size(), 1u)
+      << "opening waitToSendAck must release the ACK while data waiter is "
+         "closed";
+  EXPECT_TRUE(
+      receiverHost.outbox.front().packet->getBaseHeader().getOpcode().isAnAck())
+      << "waitToSendAck must release only ACK-class frames";
+}
+
+TEST(DirectDriveTest, ReadResponseWakesDataArbiterWithAckWaiterClosed) {
+  SimulatedHost requesterHost("fc00::1");
+  SimulatedHost responderHost(
+      "fc00::2", {}, []() -> folly::coro::Task<bool> { co_return false; });
+
+  ASSERT_NO_FATAL_FAILURE(requesterHost.createResources());
+  ASSERT_NO_FATAL_FAILURE(responderHost.createResources());
+  ASSERT_NO_FATAL_FAILURE(
+      requesterHost.connectTo(responderHost.address, responderHost.qp->qp_num));
+  ASSERT_NO_FATAL_FAILURE(
+      responderHost.connectTo(requesterHost.address, requesterHost.qp->qp_num));
+
+  struct ibv_sge sge{
+      .addr = reinterpret_cast<uintptr_t>(requesterHost.buffer.data()),
+      .length = 4096,
+      .lkey = requesterHost.mr->lkey,
+  };
+  struct ibv_send_wr readWr{};
+  readWr.wr_id = 301;
+  readWr.sg_list = &sge;
+  readWr.num_sge = 1;
+  readWr.opcode = IBV_WR_RDMA_READ;
+  readWr.send_flags = IBV_SEND_SIGNALED;
+  readWr.wr.rdma.remote_addr =
+      reinterpret_cast<uintptr_t>(responderHost.buffer.data());
+  readWr.wr.rdma.rkey = responderHost.mr->rkey;
+  struct ibv_send_wr* bad = nullptr;
+  ASSERT_EQ(
+      requesterHost.verbs->ibv_post_send(requesterHost.qp, &readWr, &bad), 0)
+      << "precondition: RDMA READ posts cleanly";
+
+  requesterHost.executor.drain();
+  ASSERT_EQ(requesterHost.outbox.size(), 1u)
+      << "precondition: requester emits the READ request frame";
+
+  CapturedFrame readReq = std::move(requesterHost.outbox.front());
+  requesterHost.outbox.pop_front();
+  responderHost.rxChannel->deliver(
+      std::make_unique<IngressPacket>(
+          std::move(readReq.packet), readReq.source, kEcnECT0));
+  responderHost.executor.drain();
+
+  ASSERT_EQ(responderHost.outbox.size(), 1u)
+      << "receiving a READ request frame must wake the data arbiter to emit "
+         "READ_RESP even when waitToSendAck is closed";
+  EXPECT_EQ(
+      responderHost.outbox.front()
+          .packet->getBaseHeader()
+          .getOpcode()
+          .operationType(),
+      BaseHeader::Opcode::OperationType::READ_RESP)
+      << "the responder frame emitted by the data arbiter must be READ_RESP";
 }
 
 } // namespace libsoftmetaroce

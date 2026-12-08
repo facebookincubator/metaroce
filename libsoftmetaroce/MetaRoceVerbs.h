@@ -95,10 +95,14 @@ struct VerbsRuntime {
   DatagramSocketMaker socketMaker;
   ReceiveLoops receiveLoops{ReceiveLoops::RUN};
   // Awaited before each arbiter claim; returning false ends the send loop.
-  // Supplying executor or waitToSend runs one send loop (ignoring
-  // --libsoftmetaroce_sending_threads); waitToSend also forces one frame per
-  // claim. Before destroying the instance, make a pending wait return false.
+  // Supplying executor, waitToSend, or waitToSendAck runs one data send loop
+  // and one ACK send loop (ignoring --libsoftmetaroce_sending_threads); a
+  // waiter forces one frame per claim on its loop. Before destroying the
+  // instance, make any pending wait return false.
   Sender::SendWaiter waitToSend;
+  // Awaited before each ACK arbiter claim; returning false ends the ACK send
+  // loop.
+  Sender::SendWaiter waitToSendAck;
 };
 
 class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
@@ -491,10 +495,9 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
   Timer& timer_;
   // QPs borrow this binding, so it must outlive qpNumToQp_.
   const folly::Executor::KeepAlive<> executor_;
-  // QpArbiter or ConcurrentQpArbiter, chosen by
-  // FLAGS_libsoftmetaroce_sending_threads. ~Qp calls arbiter_->removeQp(), so
-  // the arbiter must outlive the QPs.
+  // Both arbiters must outlive the QPs registered with them.
   std::unique_ptr<QpArbiterIface> arbiter_;
+  std::unique_ptr<QpArbiter> ackArbiter_;
   // Events waiting for ibv_get_async_event. Only a context ibv_open_device
   // returned has an entry here, so a miss is one this object did not open.
   folly::Synchronized<folly::F14FastMap<struct ibv_context*, AsyncEventQueue>>
