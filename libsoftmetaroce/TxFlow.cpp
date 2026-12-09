@@ -36,7 +36,7 @@
 
 DEFINE_uint32(
     libsoftmetaroce_rtos_before_repath,
-    2,
+    1,
     "Try to repath (change entropy) if this many RTOs have occurred on a socket");
 
 DEFINE_uint32(
