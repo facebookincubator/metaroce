@@ -525,6 +525,11 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
   folly::Synchronized<SrqsByHandle> handleToSrq_;
   // ~Qp deactivates through this hint.
   std::unique_ptr<RcnRateHint> rcnRateHint_;
+  // Atomic because Receiver and PingController threads read it concurrently
+  // via pointer while the main thread may update it when local port state
+  // changes.
+  static_assert(kMaxPorts <= 16, "activePortSet_ is uint16_t");
+  std::atomic<uint16_t> activePortSet_{0};
   // Synchronized is required because this is accessed by the main thread and
   // sender thread.
   folly::Synchronized<folly::F14FastMap<uint32_t, std::unique_ptr<Qp>>>
@@ -552,13 +557,8 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
 
   // Multiport state. When macvlan children are detected on the interface
   // owning the --libsoftmetaroce_gid address, portInterfaces_ stores the
-  // child interface names (sorted) and activePortSet_ tracks which ports
-  // are operationally up. Atomic because Receiver and PingController threads
-  // read it concurrently via pointer while the main thread may update it
-  // when local port state changes.
+  // child interface names (sorted).
   std::vector<std::string> portInterfaces_;
-  static_assert(kMaxPorts <= 16, "activePortSet_ is uint16_t");
-  std::atomic<uint16_t> activePortSet_{0};
 };
 
 } // namespace libsoftmetaroce
