@@ -610,7 +610,7 @@ TEST_F(SenderTest, SendRetxPacketsDueToLoss) {
               // smoothedQpRttNs is the estRttNs before updateRtt()
               Field(
                   &CongestionController::AckEvent::smoothedQpRttNs,
-                  Eq(TxFlow::kInitialEstRttNs)),
+                  Eq(RttEstimate::kInitialEstRttNs)),
               // rcnDesiredRateGbps defaults to kDefaultRateHintGbps (>=
               // kMinRateHintGbps)
               Field(
@@ -752,7 +752,7 @@ TEST_F(SenderTest, SendNFrames) {
       lastAckFsn = fsn;
 
       auto rttNs = flow->computeRttNs(timestamp, nowNs);
-      if (rttNs < 64 * (txState.estRttNs + txState.mdevRttNs)) {
+      if (rttNs < 64 * (txState.rtt.estRttNs + txState.rtt.mdevRttNs)) {
         EXPECT_TRUE(after(txState.sndUna, fsn))
             << "tx state should accept ack " << fsn << " and advance Una "
             << txState.sndUna;
@@ -2132,17 +2132,17 @@ class StaleAckTest : public SenderTest {
 
   uint64_t rttLimitNs() {
     const auto& txState = flow_->getTxState();
-    return (uint64_t{txState.estRttNs} + txState.mdevRttNs) *
+    return (uint64_t{txState.rtt.estRttNs} + txState.rtt.mdevRttNs) *
         kStaleAckRttMultiplier;
   }
 
   std::string estimatorState() {
     const auto& txState = flow_->getTxState();
     return fmt::format(
-        "srtt {}ns, mdev {}ns, haveRttSample {}, sndUna {}",
-        txState.estRttNs,
-        txState.mdevRttNs,
-        txState.haveRttSample,
+        "srtt {}ns, mdev {}ns, sampled {}, sndUna {}",
+        txState.rtt.estRttNs,
+        txState.rtt.mdevRttNs,
+        txState.rtt.sampled,
         txState.sndUna);
   }
 
@@ -2170,12 +2170,12 @@ TEST_F(StaleAckTest, FirstAckOlderThanInitialRttLimitSeedsTheEstimator) {
          "limit; a discard leaves the initial srtt and mdev in place, and "
          "every later ack as old is discarded the same way; "
       << estimatorState();
-  EXPECT_EQ(txState.estRttNs, kRttNs)
+  EXPECT_EQ(txState.rtt.estRttNs, kRttNs)
       << "the accepted ack's RTT has to reach the estimator, which on a first "
          "sample sets srtt to it (RFC 6298 2.2) so later acks are judged "
          "against the measured path; "
       << estimatorState();
-  EXPECT_EQ(txState.mdevRttNs, kRttNs / 2)
+  EXPECT_EQ(txState.rtt.mdevRttNs, kRttNs / 2)
       << "a first sample sets mdev to half the RTT (RFC 6298 2.2); an initial "
          "mdev left in place keeps the RTT limit partly configured; "
       << estimatorState();
@@ -2192,7 +2192,7 @@ TEST_F(StaleAckTest, FirstAckOlderThanMaxRtoLimitIsDiscarded) {
          "so the max-RTO limit discards it whether or not the flow has an RTT "
          "sample; "
       << estimatorState();
-  EXPECT_FALSE(txState.haveRttSample)
+  EXPECT_FALSE(txState.rtt.sampled)
       << "a discarded ack is dropped whole, including its RTT, which must not "
          "become the flow's first sample; "
       << estimatorState();
@@ -2201,7 +2201,7 @@ TEST_F(StaleAckTest, FirstAckOlderThanMaxRtoLimitIsDiscarded) {
 TEST_F(StaleAckTest, AckOlderThanMeasuredRttLimitIsDiscarded) {
   ackThrough(1, 100'000 /* rttNs */);
   const auto& txState = flow_->getTxState();
-  ASSERT_TRUE(txState.haveRttSample)
+  ASSERT_TRUE(txState.rtt.sampled)
       << "precondition: the first ack gives the flow an RTT sample; "
       << estimatorState();
   const uint16_t sndUnaAfterSample = txState.sndUna;
@@ -2276,20 +2276,20 @@ TEST_F(StaleAckTest, ARepeatedSelectiveAckTakesNoRttSample) {
   uint32_t nowNs = getNowNs();
   flow_->processAckPacket(selectiveAck(nowNs - kRttNs), nowNs);
   const auto& txState = flow_->getTxState();
-  ASSERT_TRUE(txState.haveRttSample)
+  ASSERT_TRUE(txState.rtt.sampled)
       << "precondition: the first copy returns fsn 1 and times it; "
       << estimatorState();
-  const uint32_t srttNs = txState.estRttNs;
-  const uint32_t latestSampleNs = txState.latestRttSampleNs;
+  const uint32_t srttNs = txState.rtt.estRttNs;
+  const uint32_t latestSampleNs = txState.rtt.latestRttSampleNs;
 
   nowNs = getNowNs();
   flow_->processAckPacket(selectiveAck(nowNs - 5 * kRttNs), nowNs);
 
-  EXPECT_EQ(txState.estRttNs, srttNs)
+  EXPECT_EQ(txState.rtt.estRttNs, srttNs)
       << "a repeat that returns no frames does not time the arrival of any "
          "frame, so it must not move the smoothed RTT; "
       << estimatorState();
-  EXPECT_EQ(txState.latestRttSampleNs, latestSampleNs)
+  EXPECT_EQ(txState.rtt.latestRttSampleNs, latestSampleNs)
       << "nor may it set the latest sample that bounds the RTO from below";
 }
 
@@ -2313,7 +2313,7 @@ TEST_F(StaleAckLongMaxRtoTest, RttLimitHoldsWhenSrttPlusMdevPassesUint32) {
       << "ns, accepts the first ack";
   ackThrough(1, kFirstRttNs);
   const auto& txState = flow_->getTxState();
-  ASSERT_GT(uint64_t{txState.estRttNs} + txState.mdevRttNs, UINT32_MAX)
+  ASSERT_GT(uint64_t{txState.rtt.estRttNs} + txState.rtt.mdevRttNs, UINT32_MAX)
       << "precondition: the first sample puts srtt + mdev past 32 bits; "
       << estimatorState();
 

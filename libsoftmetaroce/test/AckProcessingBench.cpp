@@ -211,7 +211,7 @@ void ackGappedRescan(unsigned n, int window) {
   for (unsigned i = 0; i < n; ++i) {
     fx.flow->processAckPacket(ack, nowNs);
     // Consume a value the scan actually wrote, so the call cannot be elided.
-    folly::doNotOptimizeAway(fx.flow->getTxState().estRttNs);
+    folly::doNotOptimizeAway(fx.flow->getTxState().rtt.estRttNs);
   }
   // Re-suspend timing before fx is destroyed so teardown is not counted.
   suspender.rehire();

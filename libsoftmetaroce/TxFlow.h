@@ -23,6 +23,7 @@
 #include <libsoftmetaroce/Constants.h>
 #include <libsoftmetaroce/Flow.h>
 #include <libsoftmetaroce/PacketId.h>
+#include <libsoftmetaroce/RttEstimate.h>
 #include <libsoftmetaroce/Sender.h>
 #include <libsoftmetaroce/Timer.h>
 #include <libsoftmetaroce/Wqe.h>
@@ -69,12 +70,6 @@ class TxFlow : public Flow {
  public:
   using SndCurWriteLock = folly::Synchronized<uint16_t>::WLockedPtr;
 
-  // Smoothing parameter for per-flow RTT measurement
-  static constexpr uint16_t kDefaultInverseLog2FlowAlpha = 4;
-  // Smoothing parameter for per-flow RTT mean deviation
-  static constexpr uint16_t kDefaultInverseLog2FlowRttBeta = 4;
-  // Initial estimated RTT value (200us)
-  static constexpr uint32_t kInitialEstRttNs = 200'000;
   // It is not permitted for any device to be farther away than 200ms.
   // Our RTO cannot be larger than this value, even after exponential
   // backoff.
@@ -105,10 +100,7 @@ class TxFlow : public Flow {
         return state == FsnState::ABANDONED;
       }
     };
-    uint32_t estRttNs{kInitialEstRttNs};
-    uint32_t mdevRttNs{kInitialMdevRttNs};
-    uint32_t latestRttSampleNs{0};
-    bool haveRttSample{false};
+    RttEstimate rtt;
     uint16_t sndNxt{0}; // Next FSN to be sent
     uint16_t sndUna{0}; // Next FSN to be (in-order) ACKed
     uint16_t maxAckdFsn{UINT16_MAX};

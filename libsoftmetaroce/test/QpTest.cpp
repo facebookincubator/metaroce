@@ -4471,7 +4471,7 @@ TEST_F(QpTest, ProcessAnAckPacket) {
               // smoothedQpRttNs is the estRttNs before updateRtt()
               Field(
                   &CongestionController::AckEvent::smoothedQpRttNs,
-                  Eq(TxFlow::kInitialEstRttNs)),
+                  Eq(RttEstimate::kInitialEstRttNs)),
               // rcnDesiredRateGbps defaults to kDefaultRateHintGbps (>=
               // kMinRateHintGbps)
               Field(
@@ -8507,7 +8507,7 @@ TEST_F(QpTest, BrnrSingleInSequence) {
               // smoothedQpRttNs is the estRttNs before updateRtt()
               Field(
                   &CongestionController::AckEvent::smoothedQpRttNs,
-                  Eq(TxFlow::kInitialEstRttNs)),
+                  Eq(RttEstimate::kInitialEstRttNs)),
               // measuredRttNs is actual elapsed time, should be < 1 second in
               // tests
               Field(

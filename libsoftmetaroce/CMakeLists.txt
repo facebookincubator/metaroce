@@ -306,6 +306,7 @@ set(LSMR_LIB_SRCS
     RejectedPosnSet.h
     RenamedFlag.h
     RnrState.h
+    RttEstimate.h
     RxFlow.h
     SendChannelPool.h
     Sender.h

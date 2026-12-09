@@ -149,13 +149,13 @@ TxFlow::TxFlow(
       rhoNs_{FLAGS_libsoftmetaroce_rto_rho_us * kNsPerUs} {
   retxTimerCallback_ =
       std::make_unique<Timer::Callback>([this]() { onRtoWake(); });
-  txState_.estRttNs = FLAGS_libsoftmetaroce_initial_est_rtt_us * kNsPerUs;
-  txState_.mdevRttNs = FLAGS_libsoftmetaroce_initial_mdev_rtt_us * kNsPerUs;
+  txState_.rtt.estRttNs = FLAGS_libsoftmetaroce_initial_est_rtt_us * kNsPerUs;
+  txState_.rtt.mdevRttNs = FLAGS_libsoftmetaroce_initial_mdev_rtt_us * kNsPerUs;
   // Slow-receiver mode supplies a prior, so an operator who set a mdev wins.
   if (FLAGS_libsoftmetaroce_slow_receiver &&
       gflags::GetCommandLineFlagInfoOrDie("libsoftmetaroce_initial_mdev_rtt_us")
           .is_default) {
-    txState_.mdevRttNs = kSlowReceiverMdevRttNs;
+    txState_.rtt.mdevRttNs = kSlowReceiverMdevRttNs;
   }
 
   VLOG(2) << "TxFlow Initialized, flowId: " << flowId
@@ -204,10 +204,7 @@ uint32_t TxFlow::computeRtoIntervalUs() const {
   const unsigned int exponent = rtos > linearRetries
       ? std::min(kMaxRtoBackoffExponent, rtos - linearRetries)
       : 0;
-  const uint64_t baseRtoNs = std::max(
-      uint64_t{txState_.estRttNs} + (uint64_t{txState_.mdevRttNs} << 2) +
-          rhoNs_,
-      uint64_t{txState_.latestRttSampleNs});
+  const uint64_t baseRtoNs = txState_.rtt.baseRtoNs(rhoNs_);
   const auto rtoNs =
       std::max(minRtoNs_, std::min(baseRtoNs << exponent, maxRtoNs_));
   // RTO timeout precision is in microseconds
@@ -964,11 +961,11 @@ void TxFlow::processAckPacket(const AckHeader& ack, uint32_t nowNs) {
   if (ack.getTimestamp()) {
     const uint64_t maxRtoLimitNs = uint64_t{kDefaultMaxRtoNs} << 2;
     const uint64_t rttLimitNs =
-        (uint64_t{txState_.estRttNs} + txState_.mdevRttNs) *
+        (uint64_t{txState_.rtt.estRttNs} + txState_.rtt.mdevRttNs) *
         kStaleAckRttMultiplier;
     // srtt and mdev hold configured initial values until the first RTT sample.
     const bool rttLimitApplies =
-        txState_.haveRttSample && rttLimitNs < maxRtoLimitNs;
+        txState_.rtt.sampled && rttLimitNs < maxRtoLimitNs;
     const uint64_t ageLimitNs = rttLimitApplies ? rttLimitNs : maxRtoLimitNs;
     if (rttNs > ageLimitNs) {
       if (!FLAGS_libsoftmetaroce_slow_receiver) {
@@ -976,13 +973,13 @@ void TxFlow::processAckPacket(const AckHeader& ack, uint32_t nowNs) {
             ? fmt::format(
                   "{} * (srtt {}us + mdev {}us)",
                   kStaleAckRttMultiplier,
-                  txState_.estRttNs / 1000,
-                  txState_.mdevRttNs / 1000)
+                  txState_.rtt.estRttNs / 1000,
+                  txState_.rtt.mdevRttNs / 1000)
             : "4 * max rto";
         LOG(WARNING) << "Discarding " << rttNs / 1000 << "us old ack of cfsn "
                      << ack.getCumulativeFsn() << ", over the " << limit
                      << " limit of " << ageLimitNs / 1000 << "us"
-                     << (txState_.haveRttSample ? "" : " before any rtt sample")
+                     << (txState_.rtt.sampled ? "" : " before any rtt sample")
                      << ", to protect against wrapped sequence.";
         return;
       } else {
@@ -1639,21 +1636,7 @@ void TxFlow::updateRtt(uint32_t timestampNs, uint32_t nowNs) {
     LOG(ERROR) << "Timestamp is not set in the received ack";
     return;
   }
-  const auto rttNs = computeRttNs(timestampNs, nowNs);
-  txState_.latestRttSampleNs = rttNs;
-  // RFC 6298 section 2.2: seed srtt and mdev from the first RTT sample.
-  if (!txState_.haveRttSample) {
-    txState_.haveRttSample = true;
-    txState_.estRttNs = rttNs;
-    txState_.mdevRttNs = rttNs / 2;
-    return;
-  }
-  const auto absoluteError = std::abs((int)(rttNs - txState_.estRttNs));
-  txState_.estRttNs -= txState_.estRttNs >> kDefaultInverseLog2FlowAlpha;
-  txState_.estRttNs += rttNs >> kDefaultInverseLog2FlowAlpha;
-
-  txState_.mdevRttNs -= txState_.mdevRttNs >> kDefaultInverseLog2FlowRttBeta;
-  txState_.mdevRttNs += absoluteError >> kDefaultInverseLog2FlowRttBeta;
+  txState_.rtt.update(computeRttNs(timestampNs, nowNs));
 }
 
 [[nodiscard]] bool TxFlow::isBlockedMsn(const Tag& tag, uint16_t msn) const {

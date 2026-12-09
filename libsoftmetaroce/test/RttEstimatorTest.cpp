@@ -175,11 +175,11 @@ TEST_F(RttEstimatorTest, FirstSampleReplacesTheAssumedEstimate) {
   flow->updateRtt(kSentAtNs, kSentAtNs + kRttNs);
 
   const auto& txState = flow->getTxState();
-  EXPECT_EQ(txState.estRttNs, kRttNs)
+  EXPECT_EQ(txState.rtt.estRttNs, kRttNs)
       << "the values a flow starts with are an assumption, so the first "
          "measurement must replace srtt outright; filtering it in leaves the "
          "estimate chasing a flow this slow for ~16 acks";
-  EXPECT_EQ(txState.mdevRttNs, kRttNs / 2)
+  EXPECT_EQ(txState.rtt.mdevRttNs, kRttNs / 2)
       << "RFC 6298 seeds mdev at half the first sample, which is what places "
          "the cold-start rto at 3x the measured rtt";
 }
@@ -223,7 +223,8 @@ TEST_F(RttEstimatorTest, RtoIsNoShorterThanTheLatestSample) {
 
   const auto& txState = flow->getTxState();
   ASSERT_LT(
-      uint64_t{txState.estRttNs} + 4 * uint64_t{txState.mdevRttNs}, kJumpRttNs)
+      uint64_t{txState.rtt.estRttNs} + 4 * uint64_t{txState.rtt.mdevRttNs},
+      kJumpRttNs)
       << "precondition: the filtered estimate must trail the jump, or the "
          "estimate alone already covers the sample";
   EXPECT_EQ(flow->computeRtoIntervalUs(), kJumpRttNs / kNsPerUs)
@@ -241,7 +242,7 @@ TEST_F(RttEstimatorTest, LaterSamplesAreFilteredRatherThanAdopted) {
 
   flow->updateRtt(kSentAtNs, kSentAtNs + 2 * kRttNs);
 
-  const auto estRttNs = flow->getTxState().estRttNs;
+  const auto estRttNs = flow->getTxState().rtt.estRttNs;
   EXPECT_GT(estRttNs, kRttNs)
       << "a second, larger sample must still move the estimate upward";
   EXPECT_LT(estRttNs, 2 * kRttNs)
@@ -321,7 +322,8 @@ TEST_F(RttEstimatorTest, ExplicitMaxRtoFlagBeatsTheSlowReceiverCap) {
   auto* flow = makeFlow();
   ASSERT_NE(flow, nullptr);
   const auto& txState = flow->getTxState();
-  ASSERT_GT((txState.estRttNs + 4 * txState.mdevRttNs) / kNsPerUs, kMaxRtoUs)
+  ASSERT_GT(
+      (txState.rtt.estRttNs + 4 * txState.rtt.mdevRttNs) / kNsPerUs, kMaxRtoUs)
       << "precondition: the initial estimate must exceed the explicit cap so "
          "the test exercises RTO limiting without backoff";
 
