@@ -16,9 +16,30 @@
 
 #include <libsoftmetaroce/RcnRateHint.h>
 
+#include <gflags/gflags.h>
 #include <gtest/gtest.h>
 
 namespace libsoftmetaroce {
+
+TEST(RcnRateHintTest, NicRateFlagEnforcesSupportedMaximum) {
+  const gflags::FlagSaver saver;
+  constexpr char kFlag[] = "libsoftmetaroce_nic_rate_gbps";
+  EXPECT_NE(gflags::SetCommandLineOption(kFlag, "32000"), "")
+      << "operators must be able to configure the full supported range";
+  EXPECT_EQ(gflags::SetCommandLineOption(kFlag, "32001"), "")
+      << "configuration must reject unsupported rates before they can be used "
+         "in a rate hint";
+}
+
+TEST(RcnRateHintTest, NicRateFlagAcceptsZero) {
+  const gflags::FlagSaver saver;
+  ASSERT_NE(
+      gflags::SetCommandLineOption("libsoftmetaroce_nic_rate_gbps", "0"), "")
+      << "operators can configure zero to advertise no rate hint";
+  const RcnRateHint rateHint(FLAGS_libsoftmetaroce_nic_rate_gbps);
+  EXPECT_EQ(rateHint.getPerQpRateGbps(), 0u)
+      << "a zero NIC rate must leave the rate hint unset";
+}
 
 TEST(RcnRateHintTest, RateDividedAmongActiveQps) {
   RcnRateHint rateHint(100);

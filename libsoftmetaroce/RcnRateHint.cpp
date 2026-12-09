@@ -16,10 +16,17 @@
 
 #include <libsoftmetaroce/RcnRateHint.h>
 
+#include <cstdint>
+
 DEFINE_uint32(
     libsoftmetaroce_nic_rate_gbps,
     100,
-    "NIC rate in Gbps for RCN rate hint computation.");
+    "NIC rate for RCN rate hints, from 0 through 32,000 Gbps.");
+static bool validateNicRateGbps(const char*, uint32_t nicRateGbps) {
+  return nicRateGbps <= 32'000;
+}
+DEFINE_validator(libsoftmetaroce_nic_rate_gbps, &validateNicRateGbps);
+
 DEFINE_uint32(
     libsoftmetaroce_rcn_pacing_multiplier,
     2,
