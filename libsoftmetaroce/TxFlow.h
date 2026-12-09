@@ -108,7 +108,6 @@ class TxFlow : public Flow {
     uint16_t sndUna{0}; // Next FSN to be (in-order) ACKed
     uint16_t maxAckdFsn{UINT16_MAX};
     folly::Synchronized<uint16_t> sndCur{0}; // Next packet to be retransmitted
-    bool inRecycleQ{false};
     std::optional<uint16_t> rtoRecoveryEnd;
     std::deque<TrackerState> tracker;
 
