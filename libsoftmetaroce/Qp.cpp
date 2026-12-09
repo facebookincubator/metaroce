@@ -258,6 +258,11 @@ Qp::Qp(
       localQpNum_{qpNum},
       remoteQpNum_{0},
       gsoEnabled_{FLAGS_libsoftmetaroce_send == "gso"},
+      qpRtt_(
+          RttEstimate{
+              .estRttNs = FLAGS_libsoftmetaroce_initial_est_rtt_us * kNsPerUs,
+              .mdevRttNs = resolveInitialMdevRttNs(),
+          }),
       // Capturing this is safe: a receive post is the only caller, and none
       // can reach a Qp still being constructed.
       tagSet_{

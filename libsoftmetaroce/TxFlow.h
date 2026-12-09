@@ -60,6 +60,9 @@ struct SackRetransmissionConfig {
 std::optional<SackRetransmissionMode> parseSackRetransmissionMode(
     std::string_view mode);
 std::string_view toStringView(SackRetransmissionMode mode);
+// Resolves the initial RTT mean deviation prior in nanoseconds (honoring
+// slow-receiver mode when --libsoftmetaroce_initial_mdev_rtt_us is unset).
+uint32_t resolveInitialMdevRttNs();
 
 class Qp;
 class Tag;

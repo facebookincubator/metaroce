@@ -43,6 +43,7 @@
 #include <libsoftmetaroce/QpPacer.h>
 #include <libsoftmetaroce/RcnRateHint.h>
 #include <libsoftmetaroce/RnrState.h>
+#include <libsoftmetaroce/RttEstimate.h>
 #include <libsoftmetaroce/Tag.h>
 #include <libsoftmetaroce/TagSet.h>
 #include <libsoftmetaroce/Timer.h>
@@ -810,19 +811,15 @@ class Qp {
       const std::vector<PacketId>& newlyAckedPackets);
 
   void updateQpRtt(uint32_t rttNs) {
-    // RFC 6298 section 2.2: seed srtt from the first RTT sample.
-    if (!haveQpRttSample_) {
-      haveQpRttSample_ = true;
-      estQpRttNs_ = rttNs;
-      return;
-    }
-    // EWMA: estQpRttNs_ += (rttNs - estQpRttNs_) >> alpha
-    auto diff = static_cast<int64_t>(rttNs) - estQpRttNs_;
-    estQpRttNs_ += diff >> kDefaultInverseLog2QpRttAlpha;
+    qpRtt_.lock()->update(rttNs);
   }
 
   [[nodiscard]] uint32_t getEstQpRttNs() const {
-    return estQpRttNs_;
+    return qpRtt_.lock()->estRttNs;
+  }
+
+  [[nodiscard]] RttEstimate getQpRttEstimate() const {
+    return *qpRtt_.lock();
   }
 
   // Serializes a QP's receive processing across concurrent packet sources.
@@ -982,10 +979,9 @@ class Qp {
   // ack repeating it takes no lock.
   std::atomic<uint32_t> rcnHintGbps_{0};
 
-  // QP-level smoothed RTT
-  static constexpr uint16_t kDefaultInverseLog2QpRttAlpha = 4;
-  uint32_t estQpRttNs_{FLAGS_libsoftmetaroce_initial_est_rtt_us * kNsPerUs};
-  bool haveQpRttSample_{false};
+  // QP-level RTT and mean deviation estimates, read by unsampled flows' RTO
+  // computation on the timer and sender threads.
+  folly::Synchronized<RttEstimate, std::mutex> qpRtt_;
 
   static constexpr uint64_t kPortReadyDebounceNs = 5'000'000;
   // Receiver writes, Sender reads

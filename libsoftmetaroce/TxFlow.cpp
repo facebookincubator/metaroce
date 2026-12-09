@@ -134,6 +134,16 @@ uint64_t resolveMaxRtoNs(uint64_t defaultMaxRtoNs) {
 
 } // namespace
 
+uint32_t resolveInitialMdevRttNs() {
+  // Slow-receiver mode supplies a prior, so an operator who set a mdev wins.
+  if (FLAGS_libsoftmetaroce_slow_receiver &&
+      gflags::GetCommandLineFlagInfoOrDie("libsoftmetaroce_initial_mdev_rtt_us")
+          .is_default) {
+    return kSlowReceiverMdevRttNs;
+  }
+  return FLAGS_libsoftmetaroce_initial_mdev_rtt_us * kNsPerUs;
+}
+
 TxFlow::TxFlow(
     Qp& qp,
     uint16_t flowId,
@@ -150,13 +160,7 @@ TxFlow::TxFlow(
   retxTimerCallback_ =
       std::make_unique<Timer::Callback>([this]() { onRtoWake(); });
   txState_.rtt.estRttNs = FLAGS_libsoftmetaroce_initial_est_rtt_us * kNsPerUs;
-  txState_.rtt.mdevRttNs = FLAGS_libsoftmetaroce_initial_mdev_rtt_us * kNsPerUs;
-  // Slow-receiver mode supplies a prior, so an operator who set a mdev wins.
-  if (FLAGS_libsoftmetaroce_slow_receiver &&
-      gflags::GetCommandLineFlagInfoOrDie("libsoftmetaroce_initial_mdev_rtt_us")
-          .is_default) {
-    txState_.rtt.mdevRttNs = kSlowReceiverMdevRttNs;
-  }
+  txState_.rtt.mdevRttNs = resolveInitialMdevRttNs();
 
   VLOG(2) << "TxFlow Initialized, flowId: " << flowId
           << " socketId: " << socketId_
@@ -204,7 +208,9 @@ uint32_t TxFlow::computeRtoIntervalUs() const {
   const unsigned int exponent = rtos > linearRetries
       ? std::min(kMaxRtoBackoffExponent, rtos - linearRetries)
       : 0;
-  const uint64_t baseRtoNs = txState_.rtt.baseRtoNs(rhoNs_);
+  const uint64_t baseRtoNs = txState_.rtt.sampled
+      ? txState_.rtt.baseRtoNs(rhoNs_)
+      : qp_.getQpRttEstimate().baseRtoNs(rhoNs_);
   const auto rtoNs =
       std::max(minRtoNs_, std::min(baseRtoNs << exponent, maxRtoNs_));
   // RTO timeout precision is in microseconds

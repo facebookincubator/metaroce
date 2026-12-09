@@ -456,4 +456,73 @@ TEST_F(RttEstimatorTest, ZeroLinearRtoRetriesBacksOffFromFirstTimeout) {
          "doubling on subsequent timeouts";
 }
 
+TEST_F(RttEstimatorTest, QpEstimatorTracksMeanDeviationAndLatestSample) {
+  auto& qp = makeQp();
+
+  qp.updateQpRtt(kRttNs);
+  const auto afterFirst = qp.getQpRttEstimate();
+  EXPECT_EQ(afterFirst.mdevRttNs, kRttNs / 2)
+      << "seeding QP mean deviation at half the first sample places an "
+         "unsampled flow's initial RTO at 3x the measured RTT instead of "
+         "leaving the cold-start prior in place";
+  EXPECT_EQ(afterFirst.latestRttSampleNs, kRttNs)
+      << "baseRtoNs floors RTO at the latest sample, so an unsampled flow "
+         "needs the QP's latest RTT recorded from the first ACK";
+
+  qp.updateQpRtt(2 * kRttNs);
+  const auto afterSecond = qp.getQpRttEstimate();
+  EXPECT_GT(afterSecond.mdevRttNs, afterFirst.mdevRttNs)
+      << "filtering variation into QP mean deviation widens the fallback RTO "
+         "when round-trip latency varies across flows";
+  EXPECT_EQ(afterSecond.latestRttSampleNs, 2 * kRttNs)
+      << "updating the latest sample on each ACK lets an unsampled flow floor "
+         "its RTO at a latency spike before the smoothed average catches up";
+}
+
+TEST_F(RttEstimatorTest, UnsampledFlowInheritsQpRttEstimateForRto) {
+  FLAGS_libsoftmetaroce_min_rto_us = 1;
+  auto* flow = makeFlow();
+  ASSERT_NE(flow, nullptr);
+
+  qp_->updateQpRtt(kRttNs);
+
+  EXPECT_EQ(flow->computeRtoIntervalUs(), 3 * kRttNs / kNsPerUs)
+      << "an unsampled flow must inherit the QP's converged RTT and mdev "
+         "rather than retaining the cold-start prior";
+}
+
+TEST_F(RttEstimatorTest, UnsampledFlowRtoRespectsLatestQpRttSpike) {
+  FLAGS_libsoftmetaroce_min_rto_us = 1;
+  constexpr uint32_t kBaselineRttNs = 10'000'000;
+  constexpr uint32_t kJumpRttNs = 80'000'000;
+  auto* flow = makeFlow();
+  ASSERT_NE(flow, nullptr);
+
+  qp_->updateQpRtt(kBaselineRttNs);
+  qp_->updateQpRtt(kJumpRttNs);
+
+  const auto qpRtt = qp_->getQpRttEstimate();
+  ASSERT_LT(
+      uint64_t{qpRtt.estRttNs} + 4 * uint64_t{qpRtt.mdevRttNs}, kJumpRttNs)
+      << "precondition: the filtered QP estimate trails the jump so the "
+         "latest-sample floor decides the RTO";
+  EXPECT_EQ(flow->computeRtoIntervalUs(), kJumpRttNs / kNsPerUs)
+      << "an unsampled flow must inherit the QP's latest-sample floor so a "
+         "sudden fabric latency spike widens its RTO immediately";
+}
+
+TEST_F(RttEstimatorTest, FlowUsesOwnRttEstimateOnceSampled) {
+  FLAGS_libsoftmetaroce_min_rto_us = 1;
+  constexpr uint32_t kFlowRttNs = 20'000'000;
+  auto* flow = makeFlow();
+  ASSERT_NE(flow, nullptr);
+
+  qp_->updateQpRtt(kRttNs);
+  flow->updateRtt(kSentAtNs, kSentAtNs + kFlowRttNs);
+
+  EXPECT_EQ(flow->computeRtoIntervalUs(), 3 * kFlowRttNs / kNsPerUs)
+      << "once a flow measures its own RTT, its RTO must reflect its own path "
+         "rather than the QP-wide estimate";
+}
+
 } // namespace libsoftmetaroce
