@@ -64,11 +64,11 @@ class ClockSource : public folly::NonCopyableNonMovable {
 // PTPClockSource for ptp clock
 class PTPClockSource : public ClockSource {
  public:
-  explicit PTPClockSource(const std::string& dev) : dev_(dev) {
-    fd_ = folly::fileops::open(dev_.c_str(), O_RDWR);
+  explicit PTPClockSource(const std::string& dev) {
+    fd_ = folly::fileops::open(dev.c_str(), O_RDWR);
     if (fd_ < 0) {
       throw std::runtime_error(
-          "failed to open ptp dev " + dev_ + " error " + folly::errnoStr(fd_));
+          "failed to open ptp dev " + dev + " error " + folly::errnoStr(fd_));
     }
     // fd to clockid magic from
     // https://github.com/torvalds/linux/blob/43e9ad0c55a369ecc84a4788d06a8a6bfa634f1c/tools/testing/selftests/ptp/testptp.c#L89-L93
@@ -107,7 +107,6 @@ class PTPClockSource : public ClockSource {
 
  private:
   int fd_{-1};
-  std::string dev_;
   clockid_t clockid_{-1};
 };
 
