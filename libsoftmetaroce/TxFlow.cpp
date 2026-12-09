@@ -44,6 +44,12 @@ DEFINE_uint32(
     0,
     "Maximum oldest unacknowledged packets retransmitted per RTO; 0 sends all");
 
+DEFINE_uint32(
+    libsoftmetaroce_linear_rto_retries,
+    1,
+    "Number of consecutive RTO timeouts that keep the base RTO before "
+    "exponential back-off begins (0 backs off from the first timeout).");
+
 DECLARE_uint32(libsoftmetaroce_min_rto_us);
 DEFINE_bool(
     libsoftmetaroce_slow_receiver,
@@ -193,8 +199,11 @@ TxFlow::~TxFlow() {
 }
 
 uint32_t TxFlow::computeRtoIntervalUs() const {
-  unsigned int exponent = std::min(
-      kMaxRtoBackoffExponent, (unsigned int)consecutiveRtosWithoutAck_);
+  const auto rtos = static_cast<uint32_t>(consecutiveRtosWithoutAck_);
+  const auto linearRetries = FLAGS_libsoftmetaroce_linear_rto_retries;
+  const unsigned int exponent = rtos > linearRetries
+      ? std::min(kMaxRtoBackoffExponent, rtos - linearRetries)
+      : 0;
   const uint64_t baseRtoNs = std::max(
       uint64_t{txState_.estRttNs} + (uint64_t{txState_.mdevRttNs} << 2) +
           rhoNs_,

@@ -14,7 +14,11 @@
  * limitations under the License.
  */
 
+#include <folly/CancellationToken.h>
 #include <folly/Executor.h>
+#include <folly/coro/AsyncScope.h>
+#include <folly/coro/BlockingWait.h>
+#include <folly/executors/ManualExecutor.h>
 #include <gtest/gtest.h>
 #include <libsoftmetaroce/CompletionQueue.h>
 #include <libsoftmetaroce/Constants.h>
@@ -26,6 +30,8 @@
 #include <libsoftmetaroce/test/LimitedTestSender.h>
 #include <libsoftmetaroce/test/MockCongestionController.h>
 #include <libsoftmetaroce/test/MockUDPSocket.h>
+#include <libsoftmetaroce/test/OneSge.h>
+#include <array>
 #include <limits>
 #include <string>
 
@@ -39,6 +45,8 @@ DECLARE_uint32(libsoftmetaroce_initial_mdev_rtt_us);
 DECLARE_uint32(libsoftmetaroce_rto_rho_us);
 // NOLINTNEXTLINE(facebook-hte-PreventUseOfDeclareGflag)
 DECLARE_uint32(libsoftmetaroce_min_rto_us);
+// NOLINTNEXTLINE(facebook-hte-PreventUseOfDeclareGflag)
+DECLARE_uint32(libsoftmetaroce_linear_rto_retries);
 
 using namespace testing;
 namespace libsoftmetaroce {
@@ -70,6 +78,11 @@ class RttEstimatorTest : public Test {
   }
 
   void TearDown() override {
+    if (qp_) {
+      if (auto* flow = qp_->getTxFlowById(0)) {
+        retxTimer_.cancelCallback(flow->getRetxTimerCallback());
+      }
+    }
     qp_ = nullptr;
     sender_ = nullptr;
   }
@@ -78,12 +91,13 @@ class RttEstimatorTest : public Test {
   // constructed, so tests set those before building either.
   Qp& makeQp() {
     qp_ = std::make_unique<Qp>(
-        10, retxTimer_, arbiter_, executor_, mrs_, &cq_, &ibvQp_);
+        10, retxTimer_, arbiter_, executorKeepAlive_, mrs_, &cq_, &ibvQp_);
     qp_->addPortPair(localAddr_, remoteAddr_);
     qp_->setRemoteQpNum(100);
     qp_->setMtu(1000);
-    qp_->setCongestionController(
-        std::make_unique<NiceMock<MockCongestionController>>());
+    auto cc = std::make_unique<NiceMock<MockCongestionController>>();
+    ON_CALL(*cc, getAvailableWindowSize(_)).WillByDefault(Return(10));
+    qp_->setCongestionController(std::move(cc));
     return *qp_;
   }
 
@@ -100,16 +114,54 @@ class RttEstimatorTest : public Test {
     return qp_->getTxFlowById(0);
   }
 
+  void sendOneUnackedFrame(TxFlow& flow) {
+    auto wqe = std::make_unique<SendWqe>(
+        /*workReqId=*/1,
+        oneSge(payload_),
+        qp_->getMtu(),
+        /*send_flags=*/IBV_SEND_INLINE);
+    ASSERT_TRUE(qp_->postWqe(kMetaRoceInitialTag, std::move(wqe)))
+        << "precondition: posting a one-frame send succeeds";
+    folly::CancellationSource cancel;
+    folly::coro::AsyncScope scope;
+    scope.add(
+        folly::coro::co_withExecutor(
+            executorKeepAlive_,
+            folly::coro::co_withCancellation(
+                cancel.getToken(), qp_->processWqes())));
+    executor_.drain();
+    cancel.requestCancellation();
+    executor_.drain();
+    folly::coro::blockingWait(scope.joinAsync());
+    ASSERT_TRUE(flow.getNextPacketToSend())
+        << "precondition: the flow transmits the frame so it becomes unacked";
+    retxTimer_.cancelCallback(flow.getRetxTimerCallback());
+  }
+
+  void fireTimeoutAndDrainRetx(TxFlow& flow) {
+    auto* const callback = flow.getRetxTimerCallback();
+    retxTimer_.cancelCallback(callback);
+    flow.setRtoExpiryNsForTest(getNowNs64());
+    (*callback)();
+    retxTimer_.cancelCallback(callback);
+    ASSERT_TRUE(flow.getNextPacketToSend())
+        << "precondition: draining the queued retransmission leaves the flow "
+           "ready to record the next timeout";
+  }
+
   // Declared first so it outlives the QP and restores every flag a test set.
   gflags::FlagSaver flagSaver_;
   HighResTimer retxTimer_;
   QpArbiter arbiter_;
-  const folly::Executor::KeepAlive<> executor_;
+  folly::ManualExecutor executor_;
+  const folly::Executor::KeepAlive<> executorKeepAlive_{
+      folly::getKeepAliveToken<folly::Executor>(&executor_)};
   MemoryRegions mrs_;
   folly::IPAddress localAddr_{"fc00::1"};
   folly::IPAddress remoteAddr_{"fc00::101"};
   CompletionQueue cq_;
   struct ibv_qp ibvQp_{};
+  std::array<char, 1000> payload_{};
   std::unique_ptr<Qp> qp_;
   std::unique_ptr<LimitedTestSender> sender_;
 };
@@ -346,6 +398,60 @@ TEST_F(RttEstimatorTest, QpEstimatorFiltersLaterSamples) {
   EXPECT_LT(qp.getEstQpRttNs(), 2 * kRttNs)
       << "only the first qp sample is adopted outright; letting every sample "
          "replace the estimate would make flow balancing track the last ack";
+}
+
+TEST_F(RttEstimatorTest, LinearRtoRetriesHoldBaseRtoBeforeExponentialBackoff) {
+  FLAGS_libsoftmetaroce_linear_rto_retries = 2;
+  auto* flow = makeFlow();
+  ASSERT_NE(flow, nullptr);
+
+  constexpr uint32_t kShortRttNs = 10'000'000;
+  flow->updateRtt(kSentAtNs, kSentAtNs + kShortRttNs);
+  const uint32_t baseRtoUs = 3 * kShortRttNs / kNsPerUs;
+  ASSERT_EQ(flow->computeRtoIntervalUs(), baseRtoUs)
+      << "precondition: base RTO starts at 3x the sampled RTT";
+
+  sendOneUnackedFrame(*flow);
+
+  fireTimeoutAndDrainRetx(*flow);
+  EXPECT_EQ(flow->computeRtoIntervalUs(), baseRtoUs)
+      << "the first timeout must stay at the linear base RTO while within "
+         "libsoftmetaroce_linear_rto_retries";
+
+  fireTimeoutAndDrainRetx(*flow);
+  EXPECT_EQ(flow->computeRtoIntervalUs(), baseRtoUs)
+      << "the second timeout must still stay at the linear base RTO";
+
+  fireTimeoutAndDrainRetx(*flow);
+  EXPECT_EQ(flow->computeRtoIntervalUs(), 2 * baseRtoUs)
+      << "the first timeout past the linear retry count must double the base "
+         "RTO";
+
+  fireTimeoutAndDrainRetx(*flow);
+  EXPECT_EQ(flow->computeRtoIntervalUs(), 4 * baseRtoUs)
+      << "each subsequent timeout past the linear retry count must keep "
+         "doubling the RTO";
+}
+
+TEST_F(RttEstimatorTest, ZeroLinearRtoRetriesBacksOffFromFirstTimeout) {
+  FLAGS_libsoftmetaroce_linear_rto_retries = 0;
+  auto* flow = makeFlow();
+  ASSERT_NE(flow, nullptr);
+
+  constexpr uint32_t kShortRttNs = 10'000'000;
+  flow->updateRtt(kSentAtNs, kSentAtNs + kShortRttNs);
+  const uint32_t baseRtoUs = 3 * kShortRttNs / kNsPerUs;
+  sendOneUnackedFrame(*flow);
+
+  fireTimeoutAndDrainRetx(*flow);
+  EXPECT_EQ(flow->computeRtoIntervalUs(), 2 * baseRtoUs)
+      << "setting libsoftmetaroce_linear_rto_retries to zero must back off on "
+         "the first timeout";
+
+  fireTimeoutAndDrainRetx(*flow);
+  EXPECT_EQ(flow->computeRtoIntervalUs(), 4 * baseRtoUs)
+      << "setting libsoftmetaroce_linear_rto_retries to zero must continue "
+         "doubling on subsequent timeouts";
 }
 
 } // namespace libsoftmetaroce
