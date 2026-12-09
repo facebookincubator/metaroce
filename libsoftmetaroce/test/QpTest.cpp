@@ -11816,6 +11816,24 @@ TEST_F(QpTest, ZeroActivePortSetDoesNotTriggerFailover) {
   }
 }
 
+TEST_F(QpTest, AnActivePortSetWithOnlyUnknownPortsClearsTheKnownSet) {
+  Qp multiQp{30, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
+  const auto entry = makeUdpEntry();
+  multiQp.addPortPair(
+      0, folly::IPAddress("fc00::1"), entry, 0, folly::IPAddress("fc00::101"));
+  constexpr uint16_t kKnownPort = 0x1;
+  constexpr uint16_t kUnknownPort = 0x8000;
+
+  multiQp.updateRemoteActivePortSet(kKnownPort);
+  ASSERT_EQ(multiQp.getRemoteActivePortSet(), kKnownPort)
+      << "precondition: the peer has advertised the configured port as up";
+
+  multiQp.updateRemoteActivePortSet(kUnknownPort);
+  EXPECT_EQ(multiQp.getRemoteActivePortSet(), 0)
+      << "the QP must stop treating the configured port as up when the peer "
+         "omits it from a nonzero report";
+}
+
 TEST_F(QpTest, FailoverRestoresOriginalPairWhenRemoteRecovers) {
   // When the original remote port recovers, the flow returns to its complete
   // original pair: local, remote, and bound socket.
