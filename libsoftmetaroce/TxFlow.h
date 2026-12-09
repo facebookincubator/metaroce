@@ -249,6 +249,7 @@ class TxFlow : public Flow {
   void onRtoWake();
   [[nodiscard]] uint64_t rtoExpiryFrom(uint64_t nowNs) const;
   void resetRtoExpiry(const SndCurWriteLock& sndCurHeld);
+  void resetRtoExpiryAndArmIfSooner(const SndCurWriteLock& sndCurHeld);
   [[nodiscard]] bool rtoExpired(const SndCurWriteLock& sndCurHeld) const;
   void scheduleRtoWake(const SndCurWriteLock& sndCurHeld);
 

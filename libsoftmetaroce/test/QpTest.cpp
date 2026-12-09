@@ -44,6 +44,8 @@
 
 DECLARE_bool(libsoftmetaroce_slow_receiver);
 DECLARE_uint32(libsoftmetaroce_min_rto_us);
+// NOLINTNEXTLINE(facebook-hte-PreventUseOfDeclareGflag)
+DECLARE_uint32(libsoftmetaroce_initial_mdev_rtt_us);
 DECLARE_string(libsoftmetaroce_send);
 
 using namespace testing;
@@ -9958,6 +9960,173 @@ TEST_F(RetxTimerExpiryTest, ASendArmsAStoppedTimerWhateverTheExpiryReads) {
   EXPECT_TRUE(retxTimerScheduled())
       << "the timer stopped, so the send must arm it however the expiry reads, "
          "or the new frame has no timer to retransmit it if it is lost";
+}
+
+class RecordingTimer : public Timer {
+ public:
+  void scheduleTimeout(
+      const std::chrono::microseconds& newTimeoutUs,
+      Callback* callback) override {
+    scheduled.emplace_back(callback, newTimeoutUs);
+  }
+  void cancelCallback(Callback*) override {}
+  void fenceCallbacks() override {}
+
+  std::vector<std::pair<Callback*, std::chrono::microseconds>> scheduled;
+};
+
+TEST_F(RetxTimerExpiryTest, FirstAckShorteningRtoReArmsTimerSooner) {
+  gflags::FlagSaver saver;
+  FLAGS_libsoftmetaroce_slow_receiver = false;
+  FLAGS_libsoftmetaroce_min_rto_us = 50'000;
+  FLAGS_libsoftmetaroce_initial_est_rtt_us = 200'000;
+  FLAGS_libsoftmetaroce_initial_mdev_rtt_us = 200'000;
+  RecordingTimer timer;
+  Qp shortRtoQp{/*qpNum=*/41, timer, arbiter, executor, mrs, &cq, ibvQp};
+  shortRtoQp.setRemoteQpNum(42);
+  shortRtoQp.setMtu(mtu);
+  shortRtoQp.addPortPair(
+      folly::IPAddress("fc00::1"), makeUdpEntry(), folly::IPAddress("fc00::2"));
+  createAlwaysSendingMockCongestionController(shortRtoQp);
+  shortRtoQp.setupFlows(1, 1, mockSender_);
+  auto* const flow = shortRtoQp.getTxFlowById(0);
+  ASSERT_NE(flow, nullptr);
+
+  ASSERT_NE(postWqeHelper(&shortRtoQp, oneFrameSend_), nullptr);
+  ASSERT_NE(postWqeHelper(&shortRtoQp, oneFrameSend_), nullptr);
+  auto first = flow->getNextPacketToSend();
+  ASSERT_TRUE(first && first->packet) << "precondition: first frame goes out";
+  ASSERT_TRUE(flow->getNextPacketToSend())
+      << "precondition: second frame stays unacked behind the first";
+  ASSERT_EQ(timer.scheduled.size(), 1u)
+      << "precondition: sending under a steady cold-start RTO arms the timer "
+         "once";
+  const auto coldTimeoutUs = timer.scheduled.back().second;
+
+  auto* const firstData = dynamic_cast<DataPacket*>(first->packet.get());
+  ASSERT_NE(firstData, nullptr);
+  const uint32_t sentTs = firstData->getDataHeader().getTimestamp();
+  const AckHeader ack =
+      AckHeader::AckHeaderBuilder()
+          .setCumulativeFsn(firstData->getDataHeader().getFsn())
+          .setMaxRcvdFsn(firstData->getDataHeader().getFsn())
+          .setAckStatus(AckStatus::ACK)
+          .setTimestamp(sentTs)
+          .build();
+  flow->processAckPacket(ack, sentTs + 10 * kNsPerUs);
+
+  ASSERT_EQ(timer.scheduled.size(), 2u)
+      << "an ACK that moves the logical RTO expiry earlier must rearm the "
+         "pending timer";
+  EXPECT_LT(timer.scheduled.back().second, coldTimeoutUs)
+      << "the rearmed timeout must reflect the shortened RTO so remaining "
+         "unacked frames do not wait out the cold-start wake";
+}
+
+TEST_F(RetxTimerExpiryTest, SendUnderShorterRtoReArmsPendingColdStartWake) {
+  gflags::FlagSaver saver;
+  FLAGS_libsoftmetaroce_slow_receiver = false;
+  FLAGS_libsoftmetaroce_min_rto_us = 50'000;
+  FLAGS_libsoftmetaroce_initial_est_rtt_us = 200'000;
+  FLAGS_libsoftmetaroce_initial_mdev_rtt_us = 200'000;
+  RecordingTimer timer;
+  Qp shortRtoQp{/*qpNum=*/43, timer, arbiter, executor, mrs, &cq, ibvQp};
+  shortRtoQp.setRemoteQpNum(44);
+  shortRtoQp.setMtu(mtu);
+  shortRtoQp.addPortPair(
+      folly::IPAddress("fc00::1"), makeUdpEntry(), folly::IPAddress("fc00::2"));
+  createAlwaysSendingMockCongestionController(shortRtoQp);
+  shortRtoQp.setupFlows(1, 1, mockSender_);
+  auto* const flow = shortRtoQp.getTxFlowById(0);
+  ASSERT_NE(flow, nullptr);
+
+  ASSERT_NE(postWqeHelper(&shortRtoQp, oneFrameSend_), nullptr);
+  auto first = flow->getNextPacketToSend();
+  ASSERT_TRUE(first && first->packet) << "precondition: first frame goes out";
+  ASSERT_EQ(timer.scheduled.size(), 1u)
+      << "precondition: first send arms the cold-start wake";
+  const auto coldTimeoutUs = timer.scheduled.back().second;
+
+  auto* const firstData = dynamic_cast<DataPacket*>(first->packet.get());
+  ASSERT_NE(firstData, nullptr);
+  const uint32_t sentTs = firstData->getDataHeader().getTimestamp();
+  const AckHeader ack =
+      AckHeader::AckHeaderBuilder()
+          .setCumulativeFsn(firstData->getDataHeader().getFsn())
+          .setMaxRcvdFsn(firstData->getDataHeader().getFsn())
+          .setAckStatus(AckStatus::ACK)
+          .setTimestamp(sentTs)
+          .build();
+  flow->processAckPacket(ack, sentTs + 10 * kNsPerUs);
+  ASSERT_FALSE(flow->hasUnackedData())
+      << "precondition: the flow is idle while the cold-start wake stays armed";
+  EXPECT_EQ(timer.scheduled.size(), 1u)
+      << "an ACK leaving the flow idle must not reschedule the pending timer";
+
+  ASSERT_NE(postWqeHelper(&shortRtoQp, oneFrameSend_), nullptr);
+  ASSERT_TRUE(flow->getNextPacketToSend())
+      << "precondition: second frame goes out under the shortened RTO";
+  ASSERT_EQ(timer.scheduled.size(), 2u)
+      << "a send whose new expiry is earlier than the previous logical expiry "
+         "must rearm the timer so a dropped frame does not wait out the stale "
+         "wake";
+  EXPECT_LT(timer.scheduled.back().second, coldTimeoutUs)
+      << "the rearmed timeout must track the shortened RTO rather than the "
+         "prior cold-start wake";
+}
+
+TEST_F(RetxTimerExpiryTest, AckWithModestRtoShrinkDoesNotRescheduleTimer) {
+  gflags::FlagSaver saver;
+  FLAGS_libsoftmetaroce_slow_receiver = false;
+  FLAGS_libsoftmetaroce_min_rto_us = 1;
+  // Cold-start RTO is 20 ms + 4 * 20 ms = 100 ms; first ACK at 25 ms yields
+  // 3 * 25 ms = 75 ms (a 25% shrink, below the 50% rearm threshold), and a
+  // second ACK at 25 ms decays mdev further without halving the remaining wait.
+  FLAGS_libsoftmetaroce_initial_est_rtt_us = 20'000;
+  FLAGS_libsoftmetaroce_initial_mdev_rtt_us = 20'000;
+  RecordingTimer timer;
+  Qp steadyQp{/*qpNum=*/45, timer, arbiter, executor, mrs, &cq, ibvQp};
+  steadyQp.setRemoteQpNum(46);
+  steadyQp.setMtu(mtu);
+  steadyQp.addPortPair(
+      folly::IPAddress("fc00::1"), makeUdpEntry(), folly::IPAddress("fc00::2"));
+  createAlwaysSendingMockCongestionController(steadyQp);
+  steadyQp.setupFlows(1, 1, mockSender_);
+  auto* const flow = steadyQp.getTxFlowById(0);
+  ASSERT_NE(flow, nullptr);
+
+  ASSERT_NE(postWqeHelper(&steadyQp, oneFrameSend_), nullptr);
+  ASSERT_NE(postWqeHelper(&steadyQp, oneFrameSend_), nullptr);
+  ASSERT_NE(postWqeHelper(&steadyQp, oneFrameSend_), nullptr);
+  auto first = flow->getNextPacketToSend();
+  auto second = flow->getNextPacketToSend();
+  ASSERT_TRUE(first && first->packet && second && second->packet)
+      << "precondition: first two frames go out";
+  ASSERT_TRUE(flow->getNextPacketToSend())
+      << "precondition: third frame remains unacked across both ACKs";
+  ASSERT_EQ(timer.scheduled.size(), 1u)
+      << "precondition: sending under a steady RTO arms the timer once";
+
+  auto ackFrame = [&](const std::unique_ptr<struct EgressPacket>& pkt,
+                      uint32_t rttNs) {
+    auto* const data = dynamic_cast<DataPacket*>(pkt->packet.get());
+    ASSERT_NE(data, nullptr);
+    const uint32_t sentTs = data->getDataHeader().getTimestamp();
+    const AckHeader ack = AckHeader::AckHeaderBuilder()
+                              .setCumulativeFsn(data->getDataHeader().getFsn())
+                              .setMaxRcvdFsn(data->getDataHeader().getFsn())
+                              .setAckStatus(AckStatus::ACK)
+                              .setTimestamp(sentTs)
+                              .build();
+    flow->processAckPacket(ack, sentTs + rttNs);
+  };
+
+  ackFrame(first, 25'000 * kNsPerUs);
+  ackFrame(second, 25'000 * kNsPerUs);
+
+  EXPECT_EQ(timer.scheduled.size(), 1u)
+      << "ACKs that shorten the RTO by less than half the remaining wait must "
+         "not cancel and re-insert the pending timer";
 }
 
 /*

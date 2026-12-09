@@ -323,6 +323,14 @@ void TxFlow::resetRtoExpiry(const SndCurWriteLock& /*sndCurHeld*/) {
   rtoExpiryNs_ = rtoExpiryFrom(getNowNs64());
 }
 
+void TxFlow::resetRtoExpiryAndArmIfSooner(const SndCurWriteLock& sndCurHeld) {
+  const uint64_t previousExpiryNs = rtoExpiryNs_;
+  resetRtoExpiry(sndCurHeld);
+  if (!retxTimerRunning_ || rtoExpiryNs_ < previousExpiryNs) {
+    scheduleRtoWake(sndCurHeld);
+  }
+}
+
 bool TxFlow::rtoExpired(const SndCurWriteLock& /*sndCurHeld*/) const {
   return getNowNs64() >= rtoExpiryNs_;
 }
@@ -412,11 +420,11 @@ std::unique_ptr<DataPacket> TxFlow::tryGetRetransmissionPacket(
               << " whose work request has no posn left to send";
       // The frame stays outstanding, and the scan that abandons it runs when
       // the RTO expires.
-      resetRtoExpiry(sndCurHeld);
+      resetRtoExpiryAndArmIfSooner(sndCurHeld);
       continue;
     }
 
-    resetRtoExpiry(sndCurHeld);
+    resetRtoExpiryAndArmIfSooner(sndCurHeld);
     retxPacket->getDataHeader().setTimestamp(nonZeroWireTimestamp(getNowNs()));
     VLOG(1) << "Sending retx packet for qp: " << qp_.getLocalQpNum()
             << " fsn: " << retxPacket->getDataHeader().getFsn()
@@ -585,10 +593,7 @@ std::unique_ptr<DataPacket> TxFlow::getNextPacketToSendFromWqe(
   txState_.tracker.push_back(
       {PacketId(&wqe, tagNum, posn, sendPayloadSize), FsnState::UNACKED});
 
-  resetRtoExpiry(sndCurHeld);
-  if (!retxTimerRunning_) {
-    scheduleRtoWake(sndCurHeld);
-  }
+  resetRtoExpiryAndArmIfSooner(sndCurHeld);
 
   uint32_t qwndAfterSend = 0;
   if (qp_.congestionController_) {
@@ -1258,6 +1263,17 @@ void TxFlow::processAckPacket(const AckHeader& ack, uint32_t nowNs) {
     // An ack that returns no frames does not time the arrival of any frame.
     if (numFramesReturnedToCc > 0) {
       updateRtt(ack.getTimestamp(), nowNs);
+      if (retxTimerRunning_ && txState_.sndUna != txState_.sndNxt) {
+        const uint64_t nowNs64 = getNowNs64();
+        const auto remainingWaitNs =
+            static_cast<int64_t>(rtoExpiryNs_) - static_cast<int64_t>(nowNs64);
+        const auto newWaitNs = int64_t{computeRtoIntervalUs()} * kNsPerUs;
+        const bool wouldHalveRemainingWait = newWaitNs * 2 <= remainingWaitNs;
+        if (wouldHalveRemainingWait) {
+          rtoExpiryNs_ = nowNs64 + static_cast<uint64_t>(newWaitNs);
+          scheduleRtoWake(lockedSndCur);
+        }
+      }
     }
   } // end scope holding sndCur lock
 
