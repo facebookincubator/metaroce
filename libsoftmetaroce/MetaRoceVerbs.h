@@ -475,6 +475,10 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
   // Throws std::invalid_argument for a table without entries.
   void useGidTable(std::vector<ibv_gid_entry> gidTable);
 
+  bool tryDiscoverMultiport(
+      const std::vector<std::string>& requestedGidOrder,
+      DiscoveryTables& tables);
+
   // Injected dependencies.
   const DatagramSocketMaker socketMaker_;
   std::vector<ConnectionObserver*> connectionObservers_;
@@ -554,10 +558,6 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
   std::unique_ptr<SocketReceiveLoop> alternateReceiveLoop_;
   std::mutex receiveLoopsMutex_;
   CongestionControllerFactory ccFactory_;
-
-  bool tryDiscoverMultiport(
-      const std::vector<std::string>& requestedGidOrder,
-      DiscoveryTables& tables);
 
   // Multiport state. When macvlan children are detected on the interface
   // owning the --libsoftmetaroce_gid address, portInterfaces_ stores the
