@@ -277,7 +277,7 @@ class VerbsDevice : public ITransportDevice {
       const ContextCreationParams& settings) override;
   bool isFabricDevice() const override;
 
-  ibv_device* getIbDevicePtr() const override;
+  ibv_device* getIbDevicePtr() const;
   IRdmaVerbs* getVerbs() const override;
   const std::shared_ptr<VerbsPeerPolicy>& getPeerPolicy() const;
 };

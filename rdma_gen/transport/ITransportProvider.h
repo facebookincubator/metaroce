@@ -348,7 +348,6 @@ class ITransportDevice {
   virtual bool isFabricDevice() const = 0;
 
   // This is a temporary hack while we migrate the code
-  virtual ibv_device* getIbDevicePtr() const = 0;
   virtual IRdmaVerbs* getVerbs() const = 0;
   virtual std::unique_ptr<ITransportContext> createContext(
       const ContextCreationParams& settings) = 0;
