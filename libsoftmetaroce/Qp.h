@@ -165,7 +165,8 @@ class Qp {
       uint32_t receiveQueueDepth = kMaxQpWorkRequests,
       SharedReceiveQueue* FOLLY_NULLABLE sharedReceiveQueue = nullptr,
       WatchdogClock watchdogClock = {},
-      QpArbiterIface* FOLLY_NULLABLE ackArbiter = nullptr);
+      QpArbiterIface* FOLLY_NULLABLE ackArbiter = nullptr,
+      const std::atomic<uint16_t>* FOLLY_NULLABLE localActivePortSet = nullptr);
 
   explicit Qp(
       uint32_t qpNum,
@@ -182,7 +183,8 @@ class Qp {
       uint32_t receiveQueueDepth = kMaxQpWorkRequests,
       SharedReceiveQueue* FOLLY_NULLABLE sharedReceiveQueue = nullptr,
       WatchdogClock watchdogClock = {},
-      QpArbiterIface* FOLLY_NULLABLE ackArbiter = nullptr)
+      QpArbiterIface* FOLLY_NULLABLE ackArbiter = nullptr,
+      const std::atomic<uint16_t>* FOLLY_NULLABLE localActivePortSet = nullptr)
       : Qp(qpNum,
            timer,
            arbiter,
@@ -198,7 +200,8 @@ class Qp {
            receiveQueueDepth,
            sharedReceiveQueue,
            std::move(watchdogClock),
-           ackArbiter) {}
+           ackArbiter,
+           localActivePortSet) {}
 
   // The queue pair keeps a reference to its executor binding. This overload
   // refuses a temporary binding, which is destroyed at the end of the
@@ -435,6 +438,13 @@ class Qp {
 
   [[nodiscard]] uint16_t getRemoteActivePortSet() const {
     return remoteActivePortSet_;
+  }
+
+  // Zero means no liveness information (every local port is treated as active).
+  [[nodiscard]] uint16_t getLocalActivePortSet() const {
+    return localActivePortSet_
+        ? localActivePortSet_->load(std::memory_order_relaxed)
+        : 0;
   }
 
   // Canonical topology API. The ids are the externally meaningful logical
@@ -872,6 +882,9 @@ class Qp {
   [[nodiscard]] std::pair<uint16_t, bool> addOrGetRemotePort(
       uint16_t remotePortId,
       const folly::IPAddress& remoteAddr);
+  [[nodiscard]] bool isLocalPortActive(
+      uint16_t localPortIdx,
+      uint16_t activePortSet) const;
   [[nodiscard]] bool isRemotePortActive(
       uint16_t remotePortIdx,
       uint16_t activePortSet) const;
@@ -918,6 +931,7 @@ class Qp {
   Sender* sender_;
   RcnRateHint* rcnRateHint_{nullptr};
   const folly::Executor::KeepAlive<>& executor_;
+  const std::atomic<uint16_t>* const localActivePortSet_{nullptr};
 
   // Configuration. remoteQpNum_/mtu_ are set later (create-then-modify), so
   // unlike localQpNum_ they cannot be const.

@@ -503,7 +503,7 @@ std::unique_ptr<struct EgressPacket> TxFlow::tryGetNewPacketFromWqe() {
     return nullptr;
   }
   applyRtoRepath();
-  maybeFailoverRemotePort();
+  maybeFailoverPort();
   if (noOldFrames) {
     applyPendingSourcePortChange();
   }
@@ -522,7 +522,7 @@ std::unique_ptr<struct EgressPacket> TxFlow::getNextPacketToSend() {
     return nullptr;
   }
 
-  maybeFailoverRemotePort();
+  maybeFailoverPort();
 
   // sndCur is held across the attempt so the tracker can be consulted, in the
   // sndCur->retx order the queueing code uses.
@@ -533,7 +533,7 @@ std::unique_ptr<struct EgressPacket> TxFlow::getNextPacketToSend() {
   }
   if (retxPacket) {
     applyRtoRepath();
-    maybeFailoverRemotePort();
+    maybeFailoverPort();
     return std::make_unique<struct EgressPacket>(
         std::move(retxPacket),
         qp_.getSender().getSendSocket(socketId_, EgressPacket::Kind::Data),
@@ -1808,47 +1808,71 @@ uint16_t TxFlow::selectFailoverPair(
 }
 
 uint16_t TxFlow::findAlternatePortPair(
-    uint16_t activePortSet,
+    uint16_t localActivePortSet,
+    uint16_t remoteActivePortSet,
     bool sameLocalOnly) const {
   const auto pairIdx = portPairIdx_;
   const auto& pair = qp_.portPairs_.at(pairIdx);
   const auto numPairs = qp_.portPairs_.size();
-  // Stagger the scan start by QP and flow so failover traffic spreads across
-  // active alternatives instead of all flows picking the same first pair.
-  const auto start =
-      (pairIdx + qp_.getPortPairRotation() + flowId_ + 1) % numPairs;
-  for (size_t offset = 0; offset < numPairs; offset++) {
-    const auto candidateIdx =
-        static_cast<uint16_t>((start + offset) % numPairs);
-    if (candidateIdx == pairIdx) {
-      continue;
-    }
-    const auto& candidate = qp_.portPairs_.at(candidateIdx);
+  auto isEligible = [this,
+                     &pair,
+                     localActivePortSet,
+                     remoteActivePortSet,
+                     sameLocalOnly](size_t idx) {
+    const auto& candidate = qp_.portPairs_.at(idx);
     if (sameLocalOnly && candidate.localPortIdx != pair.localPortIdx) {
-      continue;
+      return false;
     }
-    if (qp_.isRemotePortActive(candidate.remotePortIdx, activePortSet)) {
+    const bool localUp = localActivePortSet == 0 ||
+        qp_.isLocalPortActive(candidate.localPortIdx, localActivePortSet);
+    const bool remoteUp = remoteActivePortSet == 0 ||
+        qp_.isRemotePortActive(candidate.remotePortIdx, remoteActivePortSet);
+    return localUp && remoteUp;
+  };
+  size_t eligibleCount = 0;
+  for (size_t offset = 1; offset < numPairs; ++offset) {
+    if (isEligible((pairIdx + offset) % numPairs)) {
+      ++eligibleCount;
+    }
+  }
+  if (eligibleCount == 0) {
+    return std::numeric_limits<uint16_t>::max();
+  }
+  // Quotient separates flows sharing a pair when eligibleCount divides
+  // numPairs.
+  size_t survivorIndex =
+      (qp_.getPortPairRotation() + flowId_ / numPairs + flowId_ % numPairs) %
+      eligibleCount;
+  for (size_t offset = 1; offset < numPairs; ++offset) {
+    const auto candidateIdx =
+        static_cast<uint16_t>((pairIdx + offset) % numPairs);
+    if (isEligible(candidateIdx) && survivorIndex-- == 0) {
       return candidateIdx;
     }
   }
   return std::numeric_limits<uint16_t>::max();
 }
 
-void TxFlow::maybeFailoverRemotePort() {
-  const auto aps = qp_.getRemoteActivePortSet();
-  if (aps == 0) {
+void TxFlow::maybeFailoverPort() {
+  const auto localAps = qp_.getLocalActivePortSet();
+  const auto remoteAps = qp_.getRemoteActivePortSet();
+  if (localAps == 0 && remoteAps == 0) {
     return;
   }
+  auto isPairActive = [this, localAps, remoteAps](const Qp::PortPair& cand) {
+    const bool localUp =
+        localAps == 0 || qp_.isLocalPortActive(cand.localPortIdx, localAps);
+    const bool remoteUp =
+        remoteAps == 0 || qp_.isRemotePortActive(cand.remotePortIdx, remoteAps);
+    return localUp && remoteUp;
+  };
   const auto pairIdx = portPairIdx_;
   const auto& pair = qp_.portPairs_.at(pairIdx);
-  const auto remotePortIdx = pair.remotePortIdx;
-  const bool portIsUp = qp_.isRemotePortActive(remotePortIdx, aps);
-
   const auto& originalPair = qp_.portPairs_.at(originalPortPairIdx_);
   // RTO-selected pairs take precedence over automatic restoration until an
   // accepted ACK.
   if (consecutiveRtosWithoutAck_ == 0 && pairIdx != originalPortPairIdx_ &&
-      qp_.isRemotePortActive(originalPair.remotePortIdx, aps)) {
+      isPairActive(originalPair)) {
     portPairIdx_ = originalPortPairIdx_;
     socketId_ = originalSocketId_;
     LOG(INFO) << "QP " << qp_.getLocalQpNum() << " flow " << flowId_
@@ -1858,16 +1882,22 @@ void TxFlow::maybeFailoverRemotePort() {
     return;
   }
 
-  if (portIsUp) {
+  if (isPairActive(pair)) {
     return;
   }
 
-  // Choose another configured pair only. Prefer preserving the current local
-  // port; if that has no active remote, allow failover to another configured
-  // local/remote pair and update the bound socket.
-  auto newPairIdx = findAlternatePortPair(aps, /*sameLocalOnly=*/true);
+  // Choose another configured pair whose local and remote ports are active.
+  // Prefer preserving the current local port when it is still up.
+  const bool currentLocalUp =
+      localAps == 0 || qp_.isLocalPortActive(pair.localPortIdx, localAps);
+  auto newPairIdx = std::numeric_limits<uint16_t>::max();
+  if (currentLocalUp) {
+    newPairIdx =
+        findAlternatePortPair(localAps, remoteAps, /*sameLocalOnly=*/true);
+  }
   if (newPairIdx == std::numeric_limits<uint16_t>::max()) {
-    newPairIdx = findAlternatePortPair(aps, /*sameLocalOnly=*/false);
+    newPairIdx =
+        findAlternatePortPair(localAps, remoteAps, /*sameLocalOnly=*/false);
   }
   if (newPairIdx == std::numeric_limits<uint16_t>::max()) {
     return;
@@ -1889,7 +1919,7 @@ void TxFlow::maybeFailoverRemotePort() {
   portPairIdx_ = newPairIdx;
   LOG(INFO) << "QP " << qp_.getLocalQpNum() << " flow " << flowId_
             << ": failover from pair " << pairIdx << " (local "
-            << pair.localPortIdx << ", remote " << remotePortIdx << ") to "
+            << pair.localPortIdx << ", remote " << pair.remotePortIdx << ") to "
             << newPairIdx << " (local " << newPair.localPortIdx << ", remote "
             << newPair.remotePortIdx << ")";
 }

@@ -2353,7 +2353,8 @@ struct ibv_qp* FOLLY_NULLABLE MetaRoceVerbs::ibv_create_qp(
           receiveQueueDepth,
           sharedReceiveQueue,
           watchdogClock_,
-          ackArbiter_.get());
+          ackArbiter_.get(),
+          &activePortSet_);
       const Tag& tag = qp->existingTag(kMetaRoceInitialTag);
       initialTagConfig = {
           .localQpNum = thisQpn,

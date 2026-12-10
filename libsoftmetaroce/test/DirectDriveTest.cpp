@@ -717,4 +717,36 @@ TEST(DirectDriveTest, ReadResponseWakesDataArbiterWithAckWaiterClosed) {
       << "the responder frame emitted by the data arbiter must be READ_RESP";
 }
 
+TEST(DirectDriveTest, SetActivePortSetPropagatesToQpAndOutgoingAcks) {
+  SimulatedHost senderHost("fc00::1");
+  SimulatedHost receiverHost("fc00::2");
+
+  ASSERT_NO_FATAL_FAILURE(senderHost.createResources());
+  ASSERT_NO_FATAL_FAILURE(receiverHost.createResources());
+  ASSERT_NO_FATAL_FAILURE(
+      senderHost.connectTo(receiverHost.address, receiverHost.qp->qp_num));
+  ASSERT_NO_FATAL_FAILURE(
+      receiverHost.connectTo(senderHost.address, senderHost.qp->qp_num));
+
+  constexpr uint16_t kSenderMask = 0x5;
+  constexpr uint16_t kReceiverMask = 0x3;
+  senderHost.verbs->setActivePortSet(kSenderMask);
+  receiverHost.verbs->setActivePortSet(kReceiverMask);
+
+  const uint32_t senderQpn = senderHost.qp->qp_num & kQpIdMask;
+  const auto* senderQp = senderHost.verbs->getQpByNum(senderQpn);
+  ASSERT_NE(senderQp, nullptr);
+  EXPECT_EQ(senderQp->getLocalActivePortSet(), kSenderMask)
+      << "QPs created by MetaRoceVerbs must observe updates to its active port "
+         "set";
+
+  ASSERT_NO_FATAL_FAILURE(receiverHost.postReceive(/*wrId=*/201));
+  ASSERT_NO_FATAL_FAILURE(senderHost.postSend(/*wrId=*/202));
+  pumpLink(senderHost, receiverHost);
+
+  EXPECT_EQ(senderQp->getRemoteActivePortSet(), kReceiverMask & 0x1)
+      << "receiver ACKs must carry the active port set configured via "
+         "setActivePortSet() so the sender updates remoteActivePortSet_";
+}
+
 } // namespace libsoftmetaroce

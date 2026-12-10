@@ -11980,6 +11980,262 @@ TEST_F(QpTest, MultiplaneSharedRemoteAddressSpreadsAndFailsOver) {
   }
 }
 
+TEST_F(QpTest, LocalActivePortSetFailsOverAndRestores) {
+  const std::vector<folly::IPAddress> locals = {
+      folly::IPAddress("fc00::1"),
+      folly::IPAddress("fc00::2"),
+      folly::IPAddress("fc00::3"),
+  };
+  const std::vector<folly::IPAddress> remotes = {
+      folly::IPAddress("fc00::101"),
+      folly::IPAddress("fc00::102"),
+      folly::IPAddress("fc00::103"),
+  };
+  const auto entry = makeUdpEntry();
+
+  std::atomic<uint16_t> localAps{0x7};
+  Qp multiQp{
+      30,
+      retxTimer,
+      arbiter,
+      executor,
+      mrs,
+      &cq,
+      ibvQp,
+      nullptr,
+      false,
+      0,
+      kMaxQpWorkRequests,
+      kMaxQpWorkRequests,
+      nullptr,
+      {},
+      nullptr,
+      &localAps};
+  multiQp.setMtu(mtu);
+  for (uint16_t i = 0; i < locals.size(); ++i) {
+    multiQp.addPortPair(i, locals[i], entry, i, remotes[i]);
+  }
+
+  LimitedTestSender sender(arbiter, mockUDPSocketMaker);
+  sender.setLimitNumSockets(LimitedTestSender::kMaxSocketsNoLimit);
+  multiQp.setupFlows(3, 0, sender);
+
+  TxFlow* flowOnLocal0 = nullptr;
+  for (uint32_t i = 0; i < multiQp.getNumTxFlows(); ++i) {
+    auto* flow = multiQp.getTxFlowById(i);
+    if (multiQp.getLocalPortId(flow->getLocalPortIdx()) == 0) {
+      flowOnLocal0 = flow;
+      break;
+    }
+  }
+  ASSERT_NE(flowOnLocal0, nullptr)
+      << "precondition: one flow starts assigned to local port 0";
+  const uint16_t originalSocketId = flowOnLocal0->getSocketId();
+
+  // Take local port 0 down; the flow must move to a live local port and socket.
+  localAps.store(0x6, std::memory_order_relaxed);
+  (void)flowOnLocal0->getNextPacketToSend();
+  const uint16_t failoverLocalPortId =
+      multiQp.getLocalPortId(flowOnLocal0->getLocalPortIdx());
+  EXPECT_NE(failoverLocalPortId, 0)
+      << "a flow assigned to a down local port must fail over to a live port";
+  EXPECT_EQ(
+      sender.getAddressFromSocketId(flowOnLocal0->getSocketId()),
+      locals[failoverLocalPortId])
+      << "local failover must bind the flow's socket to the surviving local "
+         "port's address";
+
+  // Bring local port 0 back up; the flow must restore to its original pair.
+  localAps.store(0x7, std::memory_order_relaxed);
+  (void)flowOnLocal0->getNextPacketToSend();
+  EXPECT_EQ(multiQp.getLocalPortId(flowOnLocal0->getLocalPortIdx()), 0)
+      << "once local port 0 recovers, the flow must restore to its original pair";
+  EXPECT_EQ(flowOnLocal0->getSocketId(), originalSocketId)
+      << "restoring the original pair must restore its original socket";
+  EXPECT_EQ(
+      sender.getAddressFromSocketId(flowOnLocal0->getSocketId()), locals[0])
+      << "restoring the original pair must bind the flow back to local port "
+         "0's address";
+}
+
+TEST_F(QpTest, FailoverRespectsBothLocalAndRemoteActivePortSets) {
+  const std::vector<folly::IPAddress> locals = {
+      folly::IPAddress("fc00::1"),
+      folly::IPAddress("fc00::2"),
+      folly::IPAddress("fc00::3"),
+  };
+  const std::vector<folly::IPAddress> remotes = {
+      folly::IPAddress("fc00::101"),
+      folly::IPAddress("fc00::102"),
+      folly::IPAddress("fc00::103"),
+  };
+  const auto entry = makeUdpEntry();
+
+  std::atomic<uint16_t> localAps{0x7};
+  Qp multiQp{
+      30,
+      retxTimer,
+      arbiter,
+      executor,
+      mrs,
+      &cq,
+      ibvQp,
+      nullptr,
+      false,
+      0,
+      kMaxQpWorkRequests,
+      kMaxQpWorkRequests,
+      nullptr,
+      {},
+      nullptr,
+      &localAps};
+  multiQp.setMtu(mtu);
+  for (uint16_t i = 0; i < locals.size(); ++i) {
+    multiQp.addPortPair(i, locals[i], entry, i, remotes[i]);
+  }
+
+  LimitedTestSender sender(arbiter, mockUDPSocketMaker);
+  sender.setLimitNumSockets(LimitedTestSender::kMaxSocketsNoLimit);
+  multiQp.setupFlows(3, 0, sender);
+
+  // Local port 0 is down (mask 0x6) and remote port 1 is down (mask 0x5).
+  // Only pair 2 has both its local and remote ports active.
+  localAps.store(0x6, std::memory_order_relaxed);
+  multiQp.updateRemoteActivePortSet(0x7);
+  multiQp.updateRemoteActivePortSet(0x5);
+
+  for (uint32_t i = 0; i < multiQp.getNumTxFlows(); ++i) {
+    auto* flow = multiQp.getTxFlowById(i);
+    (void)flow->getNextPacketToSend();
+    EXPECT_EQ(multiQp.getLocalPortId(flow->getLocalPortIdx()), 2)
+        << "flow " << i
+        << " must choose the only pair with both local and remote ports live";
+    EXPECT_EQ(multiQp.getRemotePortId(flow->getRemotePortIdx()), 2)
+        << "flow " << i
+        << " must avoid both the down local port 0 and down remote port 1";
+  }
+}
+
+TEST_F(QpTest, LocalActivePortSetFailoverSpreadsAcrossSurvivingPairs) {
+  const std::vector<folly::IPAddress> locals = {
+      folly::IPAddress("fc00::1"),
+      folly::IPAddress("fc00::2"),
+      folly::IPAddress("fc00::3"),
+      folly::IPAddress("fc00::4"),
+  };
+  const std::vector<folly::IPAddress> remotes = {
+      folly::IPAddress("fc00::101"),
+      folly::IPAddress("fc00::102"),
+      folly::IPAddress("fc00::103"),
+      folly::IPAddress("fc00::104"),
+  };
+  const auto entry = makeUdpEntry();
+
+  LimitedTestSender sender(arbiter, mockUDPSocketMaker);
+  sender.setLimitNumSockets(LimitedTestSender::kMaxSocketsNoLimit);
+
+  auto makeLocalApsQp = [&](uint32_t qpNum,
+                            const std::atomic<uint16_t>& localAps) {
+    return Qp{
+        qpNum,
+        retxTimer,
+        arbiter,
+        executor,
+        mrs,
+        &cq,
+        ibvQp,
+        nullptr,
+        false,
+        0,
+        kMaxQpWorkRequests,
+        kMaxQpWorkRequests,
+        nullptr,
+        {},
+        nullptr,
+        &localAps};
+  };
+
+  // One port down: 3 displaced flows on one QP split 1 each across ports 1..3.
+  {
+    std::atomic<uint16_t> localAps{0xE};
+    auto singleDownQp = makeLocalApsQp(30, localAps);
+    singleDownQp.setMtu(mtu);
+    for (uint16_t i = 0; i < locals.size(); ++i) {
+      singleDownQp.addPortPair(i, locals[i], entry, i, remotes[i]);
+    }
+    singleDownQp.setupFlows(12, 0, sender);
+
+    std::map<uint16_t, int> replacementCounts;
+    for (uint32_t f = 0; f < singleDownQp.getNumTxFlows(); ++f) {
+      auto* flow = singleDownQp.getTxFlowById(f);
+      if (singleDownQp.getLocalPortId(flow->getLocalPortIdx()) == 0) {
+        (void)flow->getNextPacketToSend();
+        ++replacementCounts[singleDownQp.getLocalPortId(
+            flow->getLocalPortIdx())];
+      }
+    }
+    const std::map<uint16_t, int> expected{{1, 1}, {2, 1}, {3, 1}};
+    EXPECT_EQ(replacementCounts, expected)
+        << "displaced flows within one QP must distribute evenly across all "
+           "three surviving ports";
+  }
+
+  // Two consecutive ports down (0 and 1): 8 displaced flows on one QP split
+  // evenly (4 and 4) across surviving ports 2 and 3.
+  {
+    std::atomic<uint16_t> localAps{0xC};
+    auto twoDownQp = makeLocalApsQp(32, localAps);
+    twoDownQp.setMtu(mtu);
+    for (uint16_t i = 0; i < locals.size(); ++i) {
+      twoDownQp.addPortPair(i, locals[i], entry, i, remotes[i]);
+    }
+    twoDownQp.setupFlows(16, 0, sender);
+
+    std::map<uint16_t, int> replacementCounts;
+    for (uint32_t f = 0; f < twoDownQp.getNumTxFlows(); ++f) {
+      auto* flow = twoDownQp.getTxFlowById(f);
+      const uint16_t initialPort =
+          twoDownQp.getLocalPortId(flow->getLocalPortIdx());
+      if (initialPort == 0 || initialPort == 1) {
+        (void)flow->getNextPacketToSend();
+        ++replacementCounts[twoDownQp.getLocalPortId(flow->getLocalPortIdx())];
+      }
+    }
+    const std::map<uint16_t, int> expected{{2, 4}, {3, 4}};
+    EXPECT_EQ(replacementCounts, expected)
+        << "when multiple consecutive ports fail, displaced flows within one "
+           "QP must split evenly across surviving ports rather than piling "
+           "onto the first survivor";
+  }
+
+  // Two consecutive ports down with one flow per pair (flowId_ < numPairs):
+  // the two displaced flows must still split across both surviving ports.
+  {
+    std::atomic<uint16_t> localAps{0xC};
+    auto fourFlowQp = makeLocalApsQp(32, localAps);
+    fourFlowQp.setMtu(mtu);
+    for (uint16_t i = 0; i < locals.size(); ++i) {
+      fourFlowQp.addPortPair(i, locals[i], entry, i, remotes[i]);
+    }
+    fourFlowQp.setupFlows(4, 0, sender);
+
+    std::map<uint16_t, int> replacementCounts;
+    for (uint32_t f = 0; f < fourFlowQp.getNumTxFlows(); ++f) {
+      auto* flow = fourFlowQp.getTxFlowById(f);
+      const uint16_t initialPort =
+          fourFlowQp.getLocalPortId(flow->getLocalPortIdx());
+      if (initialPort == 0 || initialPort == 1) {
+        (void)flow->getNextPacketToSend();
+        ++replacementCounts[fourFlowQp.getLocalPortId(flow->getLocalPortIdx())];
+      }
+    }
+    const std::map<uint16_t, int> expected{{2, 1}, {3, 1}};
+    EXPECT_EQ(replacementCounts, expected)
+        << "displaced flows from adjacent failed pairs must spread across both "
+           "survivors even when each pair has only one flow";
+  }
+}
+
 /*
  * An ack covers frames from every tag sharing the flow, so it is not filtered
  * by the tag it happens to carry. A failing tag's frames need it: acknowledged

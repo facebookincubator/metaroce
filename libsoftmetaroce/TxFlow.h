@@ -258,9 +258,10 @@ class TxFlow : public Flow {
   void changeSourcePort(const char* reason);
   void tryMoveToFailoverPortPair(uint32_t priorMoves);
   [[nodiscard]] uint16_t findAlternatePortPair(
-      uint16_t activePortSet,
+      uint16_t localActivePortSet,
+      uint16_t remoteActivePortSet,
       bool sameLocalOnly) const;
-  void maybeFailoverRemotePort();
+  void maybeFailoverPort();
 
   void disableAndNotifyCongestionControl();
 

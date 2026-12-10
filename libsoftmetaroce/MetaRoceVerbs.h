@@ -265,6 +265,11 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
   [[nodiscard]] uint16_t getActivePortSet() const {
     return activePortSet_.load(std::memory_order_relaxed);
   }
+  // Updates the local active-port bitmask; zero means no liveness information
+  // (every local port is treated as active).
+  void setActivePortSet(uint16_t portSet) {
+    activePortSet_.store(portSet, std::memory_order_relaxed);
+  }
   [[nodiscard]] size_t getPortCount() const {
     return portInterfaces_.size();
   }
@@ -525,9 +530,8 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
   folly::Synchronized<SrqsByHandle> handleToSrq_;
   // ~Qp deactivates through this hint.
   std::unique_ptr<RcnRateHint> rcnRateHint_;
-  // Atomic because Receiver and PingController threads read it concurrently
-  // via pointer while the main thread may update it when local port state
-  // changes.
+  // Atomic because Receiver, PingController, and QP sender threads read it
+  // concurrently while local port state updates write it.
   static_assert(kMaxPorts <= 16, "activePortSet_ is uint16_t");
   std::atomic<uint16_t> activePortSet_{0};
   // Synchronized is required because this is accessed by the main thread and

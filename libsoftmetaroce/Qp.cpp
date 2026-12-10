@@ -247,7 +247,8 @@ Qp::Qp(
     uint32_t receiveQueueDepth,
     SharedReceiveQueue* FOLLY_NULLABLE sharedReceiveQueue,
     WatchdogClock watchdogClock,
-    QpArbiterIface* FOLLY_NULLABLE ackArbiter)
+    QpArbiterIface* FOLLY_NULLABLE ackArbiter,
+    const std::atomic<uint16_t>* FOLLY_NULLABLE localActivePortSet)
     : retxTimer_(timer),
       arbiter_(arbiter),
       ackArbiter_(ackArbiter),
@@ -255,6 +256,7 @@ Qp::Qp(
       sender_{nullptr},
       rcnRateHint_{rcnRateHint},
       executor_{executor},
+      localActivePortSet_{localActivePortSet},
       localQpNum_{qpNum},
       remoteQpNum_{0},
       gsoEnabled_{FLAGS_libsoftmetaroce_send == "gso"},
@@ -655,6 +657,12 @@ void Qp::addPortPair(
   }
   const auto portId = static_cast<uint16_t>(portPairs_.size());
   addPortPair(portId, localAddr, entry, portId, remoteAddr);
+}
+
+bool Qp::isLocalPortActive(uint16_t localPortIdx, uint16_t activePortSet)
+    const {
+  const auto localPortId = getLocalPortId(localPortIdx);
+  return ((activePortSet >> localPortId) & 1) != 0;
 }
 
 bool Qp::isRemotePortActive(uint16_t remotePortIdx, uint16_t activePortSet)
