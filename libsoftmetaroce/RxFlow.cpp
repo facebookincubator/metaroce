@@ -357,8 +357,6 @@ std::optional<AckHeader> RxFlow::processNewDataPacket(
 
   // Non-terminal payloads must match the receive WQE's capacity-derived span.
   // SEND_IMM_P and SEND_LAST each establish a possibly shorter final span.
-  // A capacity-derived last POSN with a zero Padding field may carry up to 3
-  // bytes of undisclosed alignment padding (spec 5.2.5).
   // Skipped for atomics (data is in headers). Applies to matched responses too,
   // so a bad response posn cannot CHECK-abort delivery.
   uint32_t expectedPayloadSize = 0;
@@ -389,10 +387,10 @@ std::optional<AckHeader> RxFlow::processNewDataPacket(
       const uint32_t paddedExpectedSize =
           (expectedPayloadSize + kPayloadAlignmentBytes - 1) &
           ~static_cast<uint32_t>(kPayloadAlignmentBytes - 1);
-      payloadSizeValid =
-          (actualPayloadSize > expectedPayloadSize &&
-           actualPayloadSize <= paddedExpectedSize &&
-           (actualPayloadSize % kPayloadAlignmentBytes) == 0);
+      payloadSizeValid = actualPayloadSize > expectedPayloadSize &&
+          (FLAGS_libsoftmetaroce_accept_undeclared_final_padding ||
+           (actualPayloadSize <= paddedExpectedSize &&
+            (actualPayloadSize % kPayloadAlignmentBytes) == 0));
     }
     if (!payloadSizeValid) {
       failTag = true;
@@ -468,8 +466,7 @@ std::optional<AckHeader> RxFlow::processNewDataPacket(
     // Read-with-immediate carries no payload, so delivery is skipped.
     const folly::ByteRange payload = packet.getPayload();
     CHECK_GE(payload.size(), expectedPayloadSize)
-        << "the size check above admits only the expected size, or that plus "
-           "the last posn's alignment padding";
+        << "validated payload must cover the expected application span";
     const folly::ByteRange unpaddedPayload =
         payload.subpiece(0, expectedPayloadSize);
     if (!placeUnlessRegionDeregistered(
@@ -660,8 +657,12 @@ RequestValidationError RxFlow::ensureAndValidateWqe(
       packet.getPayloadSizeBytes() != 0) {
     return RequestValidationError::kInvalidRequest;
   }
-  if (opcode.requiresPayload() && packet.getPayloadSizeBytes() == 0) {
-    return RequestValidationError::kInvalidRequest;
+  if (opcode.requiresPayload()) {
+    const ReadWritePacket& writePacket = *CHECK_NOTNULL(readWritePacket);
+    if (packet.getPayloadSizeBytes() == 0 ||
+        writePacket.getReadWriteHeader().getMessageLength() == 0) {
+      return RequestValidationError::kInvalidRequest;
+    }
   }
   if (opcode.operationType() == OperationType::WRITE) {
     const ReadWritePacket& rwPacket = *CHECK_NOTNULL(readWritePacket);

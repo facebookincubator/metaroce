@@ -21,6 +21,7 @@
 
 #include <gflags/gflags.h>
 
+DECLARE_bool(libsoftmetaroce_accept_undeclared_final_padding);
 DECLARE_bool(libsoftmetaroce_dont_send_brnr);
 DECLARE_bool(libsoftmetaroce_emit_send_last);
 DECLARE_bool(libsoftmetaroce_omit_padding);

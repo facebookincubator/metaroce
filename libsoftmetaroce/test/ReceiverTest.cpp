@@ -48,6 +48,7 @@
 #include <libsoftmetaroce/HighResTimer.h>
 #include <libsoftmetaroce/IngressPacket.h>
 #include <libsoftmetaroce/PingController.h>
+#include <libsoftmetaroce/ProtocolCompatibility.h>
 #include <libsoftmetaroce/Qp.h>
 #include <libsoftmetaroce/Receiver.h>
 #include <libsoftmetaroce/SharedReceiveQueue.h>
@@ -5537,6 +5538,306 @@ TEST_F(AckSourcePortTest, ConcurrentPublishAndDrainShareChangeFlag) {
       << "every drained ACK must carry the retransmitted FSN on a socket";
   EXPECT_EQ(rxFlowById(flowId)->getNextAckToSend(), nullptr)
       << "the slot must be empty once the race is over";
+}
+
+struct ReceiverFinalPaddingCase {
+  bool enabled;
+  uint32_t expected;
+  uint32_t actual;
+  uint8_t padding;
+  bool accepted;
+};
+
+class ReceiverFinalPaddingTest : public ReceiverTest {
+ protected:
+  void checkDelivery(const ReceiverFinalPaddingCase& testCase);
+};
+
+void ReceiverFinalPaddingTest::checkDelivery(
+    const ReceiverFinalPaddingCase& testCase) {
+  const gflags::FlagSaver flagSaver;
+  FLAGS_libsoftmetaroce_accept_undeclared_final_padding = testCase.enabled;
+  std::vector<char> buffer(testCase.expected + 3, 'R');
+  std::vector<char> payload(testCase.actual, 'P');
+  std::fill_n(
+      payload.begin(), std::min(testCase.expected, testCase.actual), 'D');
+  postReceiveWqe(buffer.data(), testCase.expected);
+  auto packet = buildTestDataPacket(
+      srcQp,
+      dstQp,
+      flowId,
+      fsn,
+      msn,
+      0,
+      0,
+      payload.data(),
+      testCase.actual,
+      BaseHeader::Opcode::OperationType::SEND,
+      std::nullopt,
+      testCase.padding);
+  if (!testCase.accepted) {
+    expectReplyStatus(
+        AckStatus::NAK_INVALID_REQUEST,
+        "a final payload outside the accepted span must be refused");
+  }
+  mockReceiver_->simulateReceivePacket(std::move(packet), kEcnECT0);
+  if (testCase.accepted) {
+    ASSERT_NE(ibvQpStorage.state, IBV_QPS_ERR)
+        << "an accepted final span must keep the queue pair healthy";
+    ASSERT_EQ(cq->getNumCompletedWqes(), 1)
+        << "a final packet must complete the matched receive";
+    const auto completion = folly::coro::blockingWait(cq->pollCq());
+    EXPECT_EQ(completion.status, kSuccess)
+        << "accepted final padding must preserve receive success";
+    EXPECT_EQ(completion.sizeBytes, testCase.expected)
+        << "completion must count business bytes, excluding excess";
+    EXPECT_EQ(
+        std::string(buffer.data(), testCase.expected),
+        std::string(testCase.expected, 'D'))
+        << "only the expected payload prefix may reach application memory";
+  } else {
+    EXPECT_EQ(ibvQpStorage.state, IBV_QPS_ERR)
+        << "invalid payload sizes must still fail the receive";
+    EXPECT_EQ(buffer, std::vector<char>(buffer.size(), 'R'))
+        << "rejected excess must not change application memory";
+  }
+  EXPECT_EQ(std::string(buffer.data() + testCase.expected, 3), "RRR")
+      << "payload excess must not write beyond the expected span";
+}
+
+TEST_F(ReceiverFinalPaddingTest, ExcessRejectedByDefault) {
+  checkDelivery(
+      {.enabled = false,
+       .expected = 4,
+       .actual = 13,
+       .padding = 0,
+       .accepted = false});
+}
+
+TEST_F(ReceiverFinalPaddingTest, ExcessDeliversOnlyExpectedBytesWhenEnabled) {
+  checkDelivery(
+      {.enabled = true,
+       .expected = 4,
+       .actual = 13,
+       .padding = 0,
+       .accepted = true});
+}
+
+TEST_F(ReceiverFinalPaddingTest, UndersizedPayloadRejectedWhenEnabled) {
+  checkDelivery(
+      {.enabled = true,
+       .expected = 4,
+       .actual = 3,
+       .padding = 0,
+       .accepted = false});
+}
+
+TEST_F(
+    ReceiverFinalPaddingTest,
+    ExcessWithNonzeroPaddingFieldRejectedWhenEnabled) {
+  checkDelivery(
+      {.enabled = true,
+       .expected = 4,
+       .actual = 13,
+       .padding = 1,
+       .accepted = false});
+}
+
+TEST_F(ReceiverTest, FinalPaddingFlagRejectsNonFinalExcess) {
+  const gflags::FlagSaver flagSaver;
+  FLAGS_libsoftmetaroce_accept_undeclared_final_padding = true;
+  constexpr uint32_t kReceiveSize = 4096 + 4;
+  constexpr uint32_t kPayloadSize = 4096 + 3;
+  std::vector<char> buffer(kReceiveSize, 'R');
+  std::vector<char> payload(kPayloadSize, 'P');
+  postReceiveWqe(buffer.data(), kReceiveSize);
+  auto packet = buildTestDataPacket(
+      srcQp, dstQp, flowId, fsn, msn, 0, 0, payload.data(), kPayloadSize);
+  expectReplyStatus(
+      AckStatus::NAK_INVALID_REQUEST,
+      "the final-only flag must not admit excess on a non-final packet");
+  mockReceiver_->simulateReceivePacket(std::move(packet), kEcnECT0);
+  EXPECT_EQ(ibvQpStorage.state, IBV_QPS_ERR)
+      << "the final-only flag must not relax non-final MTU spans";
+  EXPECT_EQ(buffer, std::vector<char>(buffer.size(), 'R'))
+      << "a rejected non-final packet must leave every destination span untouched";
+}
+
+TEST_F(ReceiverTest, FinalPaddingDeliversFinalPosnBeforeEarlierPosn) {
+  const gflags::FlagSaver flagSaver;
+  FLAGS_libsoftmetaroce_accept_undeclared_final_padding = true;
+  std::vector<char> buffer(4096 + 4 + 3, 'R');
+  postReceiveWqe(buffer.data(), 4096 + 4);
+  const std::string last = "DDDDPPPPPPPPP";
+  auto lastPacket = buildTestDataPacket(
+      srcQp,
+      dstQp,
+      flowId,
+      fsn + 1,
+      msn,
+      0,
+      1,
+      last.data(),
+      static_cast<uint32_t>(last.size()),
+      BaseHeader::Opcode::OperationType::SEND,
+      std::nullopt,
+      0,
+      kFixtureRxCsn,
+      fsn);
+  mockReceiver_->simulateReceivePacket(std::move(lastPacket), kEcnECT0);
+  EXPECT_EQ(cq->getNumCompletedWqes(), 0)
+      << "a padded final POSN must wait for its missing predecessor";
+  constexpr uint32_t kMtu = 4096;
+  const std::vector<char> first(kMtu, 'A');
+  mockReceiver_->simulateReceivePacket(
+      buildTestDataPacket(
+          srcQp, dstQp, flowId, fsn, msn, 0, 0, first.data(), kMtu),
+      kEcnECT0);
+  ASSERT_EQ(cq->getNumCompletedWqes(), 1)
+      << "all unique POSNs must complete exactly one receive";
+  const auto completion = folly::coro::blockingWait(cq->pollCq());
+  EXPECT_EQ(completion.status, kSuccess)
+      << "padded out-of-order delivery must preserve receive success";
+  EXPECT_EQ(completion.sizeBytes, 4096 + 4)
+      << "the completion must exclude the final packet's excess bytes";
+  EXPECT_EQ(std::string(buffer.data(), 4096), std::string(4096, 'A'))
+      << "the first packet must land at POSN zero";
+  EXPECT_EQ(std::string(buffer.data() + 4096, 7), "DDDDRRR")
+      << "the final prefix must land at its POSN without copying the suffix";
+}
+struct ReceiverZeroLengthWriteFramingTestCase {
+  BaseHeader::Opcode::OperationType opType;
+  uint32_t actualPayloadSizeBytes;
+  bool accepted;
+};
+
+class ReceiverZeroLengthWriteFramingTest : public ReceiverTest {
+ protected:
+  void checkDelivery(const ReceiverZeroLengthWriteFramingTestCase& testCase);
+};
+
+void ReceiverZeroLengthWriteFramingTest::checkDelivery(
+    const ReceiverZeroLengthWriteFramingTestCase& testCase) {
+  const gflags::FlagSaver flagSaver;
+  FLAGS_libsoftmetaroce_accept_undeclared_final_padding = true;
+  using OperationType = BaseHeader::Opcode::OperationType;
+  char regionBuffer[3] = {'R', 'R', 'R'};
+  auto* mr = mrs.reg_mr(
+      nullptr,
+      regionBuffer,
+      sizeof(regionBuffer),
+      IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE);
+  ASSERT_NE(mr, nullptr);
+  if (testCase.opType != OperationType::WRITE) {
+    postReceiveWqe(/*buffer=*/nullptr, /*bufferSize=*/0);
+  }
+
+  constexpr uint32_t kImmediateData = 0xABCD;
+  const std::optional<uint32_t> immediateData =
+      testCase.opType == OperationType::WRITE_IMM_P
+      ? std::make_optional(kImmediateData)
+      : std::nullopt;
+  std::vector<char> payload(testCase.actualPayloadSizeBytes, 'P');
+  auto dataPacket = buildTestWritePacket(
+      srcQp,
+      dstQp,
+      flowId,
+      fsn,
+      msn,
+      reinterpret_cast<uint64_t>(regionBuffer),
+      mr->rkey,
+      payload.data(),
+      testCase.actualPayloadSizeBytes,
+      testCase.opType,
+      /*posn=*/0,
+      immediateData,
+      /*messageLength=*/0);
+  dataPacket->getDataHeader().setCsn(kFixtureRxCsn);
+
+  if (!testCase.accepted) {
+    expectReplyStatus(
+        AckStatus::NAK_INVALID_REQUEST,
+        "trailing bytes cannot stand in for a required write payload");
+  }
+  mockReceiver_->simulateReceivePacket(std::move(dataPacket), kEcnECT0);
+
+  if (testCase.accepted) {
+    ASSERT_NE(ibvQpStorage.state, IBV_QPS_ERR)
+        << "a permitted zero-length write accepts framing padding";
+    ASSERT_EQ(cq->getNumCompletedWqes(), 1)
+        << "a zero-length write with immediate must complete its receive";
+    const auto completion = folly::coro::blockingWait(cq->pollCq());
+    EXPECT_EQ(completion.status, WorkCompletionStatus::kSuccess)
+        << "valid framing must preserve the zero-length completion";
+    EXPECT_EQ(completion.sizeBytes, 0)
+        << "framing padding contributes no application bytes";
+    EXPECT_EQ(completion.maybeImmData, immediateData)
+        << "discarding framing padding must preserve the immediate data";
+  } else {
+    EXPECT_EQ(ibvQpStorage.state, IBV_QPS_ERR)
+        << "padding cannot satisfy an opcode's required application payload";
+  }
+  EXPECT_EQ(std::string(regionBuffer, sizeof(regionBuffer)), "RRR")
+      << "a zero-length message must leave its remote region unchanged";
+}
+
+TEST_F(ReceiverZeroLengthWriteFramingTest, WriteWithExcessRejected) {
+  checkDelivery(
+      {.opType = BaseHeader::Opcode::OperationType::WRITE,
+       .actualPayloadSizeBytes = 13,
+       .accepted = false});
+}
+
+TEST_F(ReceiverZeroLengthWriteFramingTest, WriteImmWithExcessRejected) {
+  checkDelivery(
+      {.opType = BaseHeader::Opcode::OperationType::WRITE_IMM,
+       .actualPayloadSizeBytes = 13,
+       .accepted = false});
+}
+
+TEST_F(ReceiverZeroLengthWriteFramingTest, WriteImmPresentWithExcessAccepted) {
+  checkDelivery(
+      {.opType = BaseHeader::Opcode::OperationType::WRITE_IMM_P,
+       .actualPayloadSizeBytes = 5,
+       .accepted = true});
+}
+
+TEST_F(ReceiverTest, FinalPaddingFlagRejectsReadImmRequestFramePayload) {
+  const gflags::FlagSaver flagSaver;
+  FLAGS_libsoftmetaroce_accept_undeclared_final_padding = true;
+  std::string source(16, 'R');
+  auto* mr = mrs.reg_mr(
+      nullptr,
+      source.data(),
+      source.size(),
+      IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_READ);
+  ASSERT_NE(mr, nullptr);
+  postReceiveWqe(/*buffer=*/nullptr, /*bufferSize=*/0);
+  constexpr uint32_t kImmediateData = 0xABCD;
+  constexpr uint32_t kPayloadSizeBytes = 5;
+  std::vector<char> payload(kPayloadSizeBytes, 'P');
+  auto packet = buildTestWritePacket(
+      srcQp,
+      dstQp,
+      flowId,
+      fsn,
+      msn,
+      reinterpret_cast<uint64_t>(source.data()),
+      mr->rkey,
+      payload.data(),
+      kPayloadSizeBytes,
+      BaseHeader::Opcode::OperationType::READ_IMM_P,
+      0,
+      kImmediateData,
+      /*messageLength=*/source.size());
+  packet->getDataHeader().setCsn(kFixtureRxCsn);
+
+  expectReplyStatus(
+      AckStatus::NAK_INVALID_REQUEST,
+      "a read request frame carrying a payload must be refused");
+  mockReceiver_->simulateReceivePacket(std::move(packet), kEcnECT0);
+  EXPECT_EQ(ibvQpStorage.state, IBV_QPS_ERR)
+      << "the final-data flag must reject payload on a read request frame";
 }
 
 } // namespace libsoftmetaroce

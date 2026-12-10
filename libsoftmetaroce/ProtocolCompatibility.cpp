@@ -17,6 +17,12 @@
 #include <libsoftmetaroce/ProtocolCompatibility.h>
 
 DEFINE_bool(
+    libsoftmetaroce_accept_undeclared_final_padding,
+    false,
+    "Accept excess bytes on a final packet with the Padding field zero "
+    "and deliver only the expected payload");
+
+DEFINE_bool(
     libsoftmetaroce_dont_send_brnr,
     false,
     "Discard received frame that would generate BRNR");
