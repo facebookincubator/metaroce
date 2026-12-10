@@ -198,7 +198,6 @@ class ITransportPeer {
   ITransportPeer& operator=(ITransportPeer&&) = delete;
 
   virtual uint32_t getId() const = 0;
-  virtual ibv_qp* getIbQpPtr() const = 0;
 
   virtual bool isConnected() const = 0;
   virtual PeerConnectData getConnectionData() const = 0;
@@ -233,7 +232,6 @@ class ITransportMr {
   virtual uint64_t rkey() const = 0;
   virtual uint64_t lkey() const = 0;
 
-  virtual ibv_mr* getIbMrPtr() const = 0;
   virtual IRdmaVerbs* getVerbs() const = 0;
 };
 

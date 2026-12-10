@@ -100,7 +100,7 @@ class VerbsPeer : public ITransportPeer {
   int postSend(const SendWorkRequestAdapter& wr) override;
 
   uint32_t getId() const override;
-  ibv_qp* getIbQpPtr() const override;
+  ibv_qp* getIbQpPtr() const;
   void setChildSqp() {
     is_child_sqp_ = true;
   }
@@ -142,7 +142,6 @@ class VerbsMr : public ITransportMr {
   uint64_t lkey() const override;
   uint64_t rkey() const override;
 
-  ibv_mr* getIbMrPtr() const override;
   IRdmaVerbs* getVerbs() const override;
 };
 

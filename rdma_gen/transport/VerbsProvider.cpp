@@ -557,10 +557,6 @@ uint64_t VerbsMr::lkey() const {
   return mr_->lkey;
 }
 
-ibv_mr* VerbsMr::getIbMrPtr() const {
-  return mr_;
-}
-
 IRdmaVerbs* VerbsMr::getVerbs() const {
   return domain_->getVerbs();
 }
