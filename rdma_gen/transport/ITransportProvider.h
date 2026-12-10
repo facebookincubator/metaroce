@@ -16,19 +16,14 @@
 
 #pragma once
 
+#include <infiniband/verbs.h>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
-#ifdef RDMA_GEN_OSS
-#include "rdma_gen/transport/IRdmaVerbs.h"
 #include "rdma_gen/transport/RdmaGenVerbsMode.h"
-#else
-#include "neteng/ai/common/IRdmaVerbs.h"
-#include "rdma_gen/transport/RdmaGenVerbsMode.h"
-#endif
 
 #include <folly/CppAttributes.h>
 
@@ -231,8 +226,6 @@ class ITransportMr {
   virtual size_t length() const = 0;
   virtual uint64_t rkey() const = 0;
   virtual uint64_t lkey() const = 0;
-
-  virtual IRdmaVerbs* getVerbs() const = 0;
 };
 
 class ITransportCq {
@@ -253,8 +246,6 @@ class ITransportCq {
   virtual int waitForEvent(int /*timeoutMs*/) {
     return 1;
   }
-
-  virtual IRdmaVerbs* getVerbs() const = 0;
 };
 
 class ITransportDomain {
@@ -292,9 +283,6 @@ class ITransportDomain {
       uint32_t parent_qpn,
       uint8_t sqp_id) = 0;
 
-  // This is a temporary hack while we migrate the code
-  virtual ibv_pd* getIbPdPtr() const = 0;
-  virtual IRdmaVerbs* getVerbs() const = 0;
   virtual PortInfoAdapter getPortInfo() const = 0;
 };
 
@@ -333,10 +321,6 @@ class ITransportContext {
   virtual std::optional<AsyncEventInfo> pollAsyncEvent(int /*timeoutMs*/) {
     return std::nullopt;
   }
-
-  // This is a temporary hack while we migrate the code
-  virtual ibv_context* getIbContextPtr() const = 0;
-  virtual IRdmaVerbs* getVerbs() const = 0;
 };
 
 class ITransportDevice {
@@ -351,8 +335,6 @@ class ITransportDevice {
   virtual std::string_view getName() const = 0;
   virtual bool isFabricDevice() const = 0;
 
-  // This is a temporary hack while we migrate the code
-  virtual IRdmaVerbs* getVerbs() const = 0;
   virtual std::unique_ptr<ITransportContext> createContext(
       const ContextCreationParams& settings) = 0;
 };
@@ -369,7 +351,6 @@ class ITransportProvider {
 
   virtual std::vector<std::unique_ptr<ITransportDevice>> getDevices() = 0;
   virtual std::size_t getDeviceCount() = 0;
-  virtual IRdmaVerbs* getVerbs() const = 0;
 };
 
 } // namespace facebook::neteng::ai::rdma_gen

@@ -64,10 +64,6 @@ class RdmaGenMemory {
   RcQpContext* ctx() {
     return ctx_;
   }
-  IRdmaVerbs* verbs() {
-    CHECK_NOTNULL(ctx());
-    return ctx()->transport_provider.getVerbs();
-  }
 
   Params params_;
   RcQpContext* ctx_;

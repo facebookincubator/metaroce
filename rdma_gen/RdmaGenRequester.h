@@ -162,10 +162,6 @@ class RdmaGenRequester {
     return endpoint_->ctx();
   }
 
-  IRdmaVerbs* verbs() {
-    return endpoint_->verbs();
-  }
-
   const Params& params() const {
     return endpoint_->params();
   }

@@ -160,12 +160,6 @@ class RdmaGenEndpoint {
   // Get an return the state for the QP with index qp_idx
   ibv_qp_state getQpState(const int qp_idx);
 
-  // Get pointer to RdmaVerbs
-  IRdmaVerbs* verbs() {
-    CHECK_NOTNULL(ctx());
-    return ctx()->transport_provider.getVerbs();
-  }
-
   void* getBuffer(int bufIdx) {
     return memory_->getBuffer(bufIdx);
   }

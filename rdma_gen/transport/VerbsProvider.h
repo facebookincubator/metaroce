@@ -19,6 +19,12 @@
 #include <memory>
 #include <optional>
 #include <vector>
+
+#ifdef RDMA_GEN_OSS
+#include "rdma_gen/transport/IRdmaVerbs.h"
+#else
+#include "neteng/ai/common/IRdmaVerbs.h"
+#endif
 #include "rdma_gen/transport/ITransportProvider.h"
 
 namespace facebook::neteng::ai::rdma_gen {
@@ -141,8 +147,6 @@ class VerbsMr : public ITransportMr {
   size_t length() const override;
   uint64_t lkey() const override;
   uint64_t rkey() const override;
-
-  IRdmaVerbs* getVerbs() const override;
 };
 
 class VerbsCq : public ITransportCq {
@@ -165,7 +169,6 @@ class VerbsCq : public ITransportCq {
   int poll(WorkCompletionAdapter* wcs, int max_entries) override;
   int waitForEvent(int timeoutMs) override;
   ibv_cq* getIbCqPtr() const;
-  IRdmaVerbs* getVerbs() const override;
 };
 
 class VerbsDomain : public ITransportDomain {
@@ -215,8 +218,8 @@ class VerbsDomain : public ITransportDomain {
       uint32_t parent_qpn,
       uint8_t sqp_id) override;
 
-  ibv_pd* getIbPdPtr() const override;
-  IRdmaVerbs* getVerbs() const override;
+  ibv_pd* getIbPdPtr() const;
+  IRdmaVerbs* getVerbs() const;
   PortInfoAdapter getPortInfo() const override;
 };
 
@@ -252,8 +255,8 @@ class VerbsContext : public ITransportContext {
   bool hasAsyncEvents() const override;
   std::optional<AsyncEventInfo> pollAsyncEvent(int timeoutMs) override;
 
-  ibv_context* getIbContextPtr() const override;
-  IRdmaVerbs* getVerbs() const override;
+  ibv_context* getIbContextPtr() const;
+  IRdmaVerbs* getVerbs() const;
   std::unique_ptr<ITransportDomain> createDomain() override;
 
   const ContextCreationParams& getCreationParams() const;
@@ -282,7 +285,7 @@ class VerbsDevice : public ITransportDevice {
   bool isFabricDevice() const override;
 
   ibv_device* getIbDevicePtr() const;
-  IRdmaVerbs* getVerbs() const override;
+  IRdmaVerbs* getVerbs() const;
   const std::shared_ptr<VerbsPeerPolicy>& getPeerPolicy() const;
 };
 
@@ -306,7 +309,7 @@ class VerbsProvider : public ITransportProvider {
   std::vector<std::unique_ptr<ITransportDevice>> getDevices() override;
   std::size_t getDeviceCount() override;
 
-  IRdmaVerbs* getVerbs() const override;
+  IRdmaVerbs* getVerbs() const;
   const std::shared_ptr<VerbsPeerPolicy>& getPeerPolicy() const;
 };
 

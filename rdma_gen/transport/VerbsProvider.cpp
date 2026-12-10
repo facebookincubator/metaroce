@@ -557,10 +557,6 @@ uint64_t VerbsMr::lkey() const {
   return mr_->lkey;
 }
 
-IRdmaVerbs* VerbsMr::getVerbs() const {
-  return domain_->getVerbs();
-}
-
 VerbsCq::VerbsCq(ibv_cq* cq, IRdmaVerbs* verbs, ibv_comp_channel* channel)
     : cq_(cq), verbs_(verbs), channel_(channel) {}
 
@@ -615,10 +611,6 @@ int VerbsCq::waitForEvent(int timeoutMs) {
 
 ibv_cq* VerbsCq::getIbCqPtr() const {
   return cq_;
-}
-
-IRdmaVerbs* VerbsCq::getVerbs() const {
-  return verbs_;
 }
 
 VerbsDomain::VerbsDomain(ibv_pd* pd, VerbsContext* context)
