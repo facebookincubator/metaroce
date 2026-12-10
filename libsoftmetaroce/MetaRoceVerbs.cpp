@@ -53,6 +53,7 @@
 #include <libsoftmetaroce/modifier/TruncateModifier.h>
 #include <libsoftmetaroce/modifier/WriteHeaderEditModifier.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <unistd.h>
 #include <algorithm>
 #include <bit>
@@ -454,6 +455,48 @@ DatagramSocketMaker MetaRoceVerbs::makeSocketMakerFromConfigFile(
   };
 }
 
+namespace {
+
+// Each growth of a multithreaded process's descriptor table waits for an RCU
+// grace period.
+void growDescriptorTableForSockets(size_t localAddressCount) {
+  // The sender's data and ACK sockets, each reader thread's socket per local
+  // address for the main and alternate receivers, and a margin.
+  const uint64_t sockets = 2 * uint64_t{Sender::kMaxNumSockets} +
+      2 * uint64_t{FLAGS_libsoftmetaroce_recv_threads} * localAddressCount + 64;
+  std::error_code error;
+  uint64_t openCount = 0;
+  for (std::filesystem::directory_iterator entry("/proc/self/fd", error), end;
+       !error && entry != end;
+       entry.increment(error)) {
+    ++openCount;
+  }
+  struct rlimit limit{};
+  if (error || ::getrlimit(RLIMIT_NOFILE, &limit) != 0) {
+    return;
+  }
+  // New descriptors take the lowest free slots, so they stay below this
+  // however the open ones are scattered.
+  const uint64_t top = std::min<uint64_t>(
+      {openCount + sockets,
+       limit.rlim_cur - 1,
+       static_cast<uint64_t>(std::numeric_limits<int>::max())});
+  const int temporary = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
+  if (temporary < 0) {
+    return;
+  }
+  SCOPE_EXIT {
+    ::close(temporary);
+  };
+  const int reserved =
+      ::fcntl(temporary, F_DUPFD_CLOEXEC, static_cast<int>(top));
+  if (reserved >= 0) {
+    ::close(reserved);
+  }
+}
+
+} // namespace
+
 MetaRoceVerbs::MetaRoceVerbs(
     const std::function<SocketWithModifier(folly::EventBase*)>& socketMaker)
     : MetaRoceVerbs(wrapUdpSocketMaker(socketMaker)) {}
@@ -508,6 +551,7 @@ MetaRoceVerbs::MetaRoceVerbs(VerbsRuntime runtime)
       throw std::runtime_error("Failed to find any ip addresses");
     }
   }
+  growDescriptorTableForSockets(gid_table_.size());
   // A caller-supplied executor or waiter runs non-blocking send loops rather
   // than spawning dedicated send threads.
   const uint32_t sendingThreads =

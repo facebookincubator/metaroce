@@ -36,6 +36,7 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <unistd.h>
 #include <algorithm>
 #include <array>
@@ -322,6 +323,57 @@ TEST(MetaRoceVerbsTest, ConstructionRegistersTheProcessForHeavyFences) {
       << "construction registers a fresh process for private expedited "
          "membarrier, so no executor task pays for that registration once "
          "traffic flows";
+}
+
+TEST(MetaRoceVerbsTest, ConstructionGrowsTheDescriptorTableForTheSendSockets) {
+  constexpr uint64_t kSendSockets = 2 * libsoftmetaroce::Sender::kMaxNumSockets;
+  struct rlimit limit{};
+  ASSERT_EQ(::getrlimit(RLIMIT_NOFILE, &limit), 0)
+      << "precondition: the descriptor limit reads back, or this case cannot "
+         "tell whether a reservation fits under it";
+  if (limit.rlim_cur < 4 * kSendSockets) {
+    GTEST_SKIP() << "the descriptor limit is too low to reserve the send "
+                    "sockets";
+  }
+  auto tableSize = [] {
+    std::ifstream status("/proc/self/status");
+    std::string line;
+    while (std::getline(status, line)) {
+      if (line.rfind("FDSize:", 0) == 0) {
+        return std::stoull(line.substr(std::strlen("FDSize:")));
+      }
+    }
+    return 0ULL;
+  };
+
+  // A re-executed child starts with the kernel's initial table.
+  const std::string previousStyle = GTEST_FLAG_GET(death_test_style);
+  SCOPE_EXIT {
+    GTEST_FLAG_SET(death_test_style, previousStyle);
+  };
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  EXPECT_EXIT(
+      {
+        std::vector<int> held(400);
+        for (int& fd : held) {
+          fd = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
+          if (fd < 0) {
+            std::_Exit(2);
+          }
+        }
+        for (size_t i = 0; i < 32; ++i) {
+          ::close(held[i]);
+        }
+        const auto openBefore = static_cast<uint64_t>(std::distance(
+            std::filesystem::directory_iterator("/proc/self/fd"),
+            std::filesystem::directory_iterator{}));
+        libsoftmetaroce::MetaRoceVerbs verbs(mockUDPSocketMaker);
+        std::_Exit(tableSize() >= openBefore + kSendSockets ? 0 : 1);
+      },
+      ExitedWithCode(0),
+      "")
+      << "Construction leaves capacity for the sender sockets despite gaps in "
+         "the open descriptors.";
 }
 
 TEST(MetaRoceVerbsTest, ANullCountStillReturnsTheDeviceList) {
