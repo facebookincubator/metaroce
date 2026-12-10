@@ -385,18 +385,10 @@ RdmaGenThriftControlServer::RdmaGenThriftControlServer(
       server_(std::make_unique<apache::thrift::ThriftServer>()) {
   LOG(INFO) << "Creating RdmaGenThriftControlServer on port " << bindPort_;
 
-  // Configure the thrift server.
-  // rdma_gen uses ThriftServer as a simple control channel on localhost —
-  // it does not need TLS, service discovery, or other production
-  // infrastructure. Disabling these prevents lazy creation of infrastructure
-  // singletons during serve() whose background threads would block process
-  // exit in a minimal virtual machine.
   server_->setInterface(handler_);
   server_->setPort(bindPort_);
   server_->setNumIOWorkerThreads(1);
   server_->setNumCPUWorkerThreads(1);
-  server_->setAllowPlaintextOnLoopback(true);
-  server_->setSSLPolicy(apache::thrift::SSLPolicy::DISABLED);
   // Disable queue timeout — this is a local test control channel, not a
   // production service. The default 100ms timeout causes load shedding
   // when QP setup takes longer than expected.
