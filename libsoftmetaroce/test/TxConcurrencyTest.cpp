@@ -41,11 +41,11 @@ mockUDPSocketMaker(folly::EventBase* evb) {
 
 } // namespace
 
-class CongestionControllerConcurrencyTest : public QpTestBase {};
+class TxConcurrencyTest : public QpTestBase {};
 
 // ThreadSanitizer is the oracle here: unlocked this reports, locked it does
 // not.
-TEST_F(CongestionControllerConcurrencyTest, RetransmitTimerAndSenderDoNotRace) {
+TEST_F(TxConcurrencyTest, RetransmitTimerAndSenderDoNotRace) {
   // FastStart-derived: the colliding fields, inFastStart_ and qwnd_, are
   // QP-wide, and these threads work on different flows.
   qp.setCongestionController(std::make_unique<Baseline>(2 /*epsilon*/, 1));
@@ -140,7 +140,7 @@ TEST_F(CongestionControllerConcurrencyTest, RetransmitTimerAndSenderDoNotRace) {
 
 // ThreadSanitizer is the oracle here too: the controller's methods write a
 // plain counter, which races unless the wrapper serializes them.
-TEST_F(CongestionControllerConcurrencyTest, ControllerMethodsExcludeEachOther) {
+TEST_F(TxConcurrencyTest, ControllerMethodsExcludeEachOther) {
   class CountingController : public CongestionController {
    public:
     mutable int calls{0};
