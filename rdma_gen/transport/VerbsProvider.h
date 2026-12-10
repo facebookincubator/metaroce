@@ -148,9 +148,13 @@ class VerbsMr : public ITransportMr {
 class VerbsCq : public ITransportCq {
   ibv_cq* cq_;
   IRdmaVerbs* verbs_;
+  ibv_comp_channel* channel_{nullptr};
 
  public:
-  explicit VerbsCq(ibv_cq* cq, IRdmaVerbs* verbs);
+  explicit VerbsCq(
+      ibv_cq* cq,
+      IRdmaVerbs* verbs,
+      ibv_comp_channel* channel = nullptr);
   ~VerbsCq() override;
 
   VerbsCq(const VerbsCq&) = delete;
@@ -159,7 +163,8 @@ class VerbsCq : public ITransportCq {
   VerbsCq& operator=(VerbsCq&&) = delete;
 
   int poll(WorkCompletionAdapter* wcs, int max_entries) override;
-  ibv_cq* getIbCqPtr() const override;
+  int waitForEvent(int timeoutMs) override;
+  ibv_cq* getIbCqPtr() const;
   IRdmaVerbs* getVerbs() const override;
 };
 
@@ -186,7 +191,7 @@ class VerbsDomain : public ITransportDomain {
   VerbsDomain(VerbsDomain&&) = delete;
   VerbsDomain& operator=(VerbsDomain&&) = delete;
 
-  std::unique_ptr<ITransportCq> createCq(int depth, ibv_comp_channel* channel)
+  std::unique_ptr<ITransportCq> createCq(int depth, bool enableEvents = false)
       override;
 
   std::unique_ptr<ITransportMr>

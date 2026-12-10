@@ -55,9 +55,6 @@ RcQpContext::~RcQpContext() {
   mr_list.clear();
 
   pd_adapter = nullptr;
-  if (channel) {
-    transport_provider.getVerbs()->ibv_destroy_comp_channel(channel);
-  }
   ctx_adapter = nullptr;
   dev_adapter = nullptr;
 

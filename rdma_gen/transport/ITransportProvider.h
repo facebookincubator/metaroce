@@ -247,7 +247,13 @@ class ITransportCq {
 
   virtual int poll(WorkCompletionAdapter* wcs, int max_entries) = 0;
 
-  virtual ibv_cq* getIbCqPtr() const = 0;
+  // Wait up to timeoutMs for a completion event, acknowledge it, and re-arm
+  // notifications. Returns > 0 if an event arrived (or if event mode is not
+  // enabled), 0 on timeout, or < 0 on error.
+  virtual int waitForEvent(int /*timeoutMs*/) {
+    return 1;
+  }
+
   virtual IRdmaVerbs* getVerbs() const = 0;
 };
 
@@ -273,7 +279,7 @@ class ITransportDomain {
       int access_flags) = 0;
   virtual std::unique_ptr<ITransportCq> createCq(
       int depth,
-      ibv_comp_channel* channel) = 0;
+      bool enableEvents = false) = 0;
 
   virtual std::unique_ptr<ITransportPeer> createPeer(
       const PeerCreationParams& attrs,

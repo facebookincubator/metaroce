@@ -183,26 +183,11 @@ void RdmaGenEndpoint::initRcQpContext(
 
   limitParamsToDevice();
 
-  if (params_.use_event) {
-    ctx()->channel =
-        verbs()->ibv_create_comp_channel(ctx()->ctx_adapter->getIbContextPtr());
-    CHECK(ctx()->channel) << "ibv_create_comp_channel failed";
-    pollfd_.fd = ctx()->channel->fd;
-    pollfd_.events = POLLIN;
-    pollfd_.revents = 0;
-  }
-
   const uint32_t effective_qp_cap = params_.effectiveQpCap();
   uint32_t cq_depth = effective_qp_cap * (params_.rx_depth + params_.tx_depth);
   limitInt(
       cq_depth, ctx()->ctx_adapter->queryAttributes().max_cqe, "cq entries");
-  ctx()->cq_adapter = ctx()->pd_adapter->createCq(cq_depth, ctx()->channel);
-
-  if (params_.use_event) {
-    LOG(INFO) << "Registering for completion event notification";
-    CHECK_EQ(verbs()->ibv_req_notify_cq(ctx()->cq_adapter->getIbCqPtr(), 0), 0)
-        << "Unable to register completion event notification";
-  }
+  ctx()->cq_adapter = ctx()->pd_adapter->createCq(cq_depth, params_.use_event);
 
   PeerCreationParams base_attrs{
       .scatter_gather_max = 1,
@@ -323,27 +308,7 @@ std::string RdmaGenEndpoint::printRcQpInfo(const RcQpInfo& info) {
 
 int RdmaGenEndpoint::notifyCqChannelEvents() {
   if (params_.use_event) {
-    auto ret = poll(&pollfd_, 1, 1000); // 1000ms timeout
-    if (ret <= 0) {
-      return ret;
-    }
-
-    struct ibv_cq* cq;
-    void* cq_ctx;
-    // Wait for the completion event
-    if (verbs()->ibv_get_cq_event(ctx()->channel, &cq, &cq_ctx)) {
-      LOG(ERROR) << "Unable to get completion event notification";
-      return -1;
-    }
-
-    // Ack the event. Add batching which could be cheaper.
-    verbs()->ibv_ack_cq_events(cq, 1);
-
-    // Request notification for next completion event.
-    if (verbs()->ibv_req_notify_cq(cq, 0)) {
-      LOG(ERROR) << "Unable to re-register completion event notification";
-      return -1;
-    }
+    return ctx()->cq_adapter->waitForEvent(1000 /* timeout in ms */);
   }
 
   return 1;

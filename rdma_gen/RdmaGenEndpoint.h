@@ -16,8 +16,6 @@
 
 #pragma once
 
-#include <poll.h>
-
 #include <ctime>
 #include <memory>
 
@@ -204,7 +202,6 @@ class RdmaGenEndpoint {
   std::vector<RcQpInfo> localRcQpInfo_;
   // common interface to either cpu or gpu memory
   std::unique_ptr<RdmaGenMemory> memory_;
-  struct pollfd pollfd_;
   std::thread ibAsyncEventHandlingThread_;
   std::atomic<bool> continueIbAsyncEventHandling_;
 

@@ -561,11 +561,15 @@ IRdmaVerbs* VerbsMr::getVerbs() const {
   return domain_->getVerbs();
 }
 
-VerbsCq::VerbsCq(ibv_cq* cq, IRdmaVerbs* verbs) : cq_(cq), verbs_(verbs) {}
+VerbsCq::VerbsCq(ibv_cq* cq, IRdmaVerbs* verbs, ibv_comp_channel* channel)
+    : cq_(cq), verbs_(verbs), channel_(channel) {}
 
 VerbsCq::~VerbsCq() {
   if (cq_) {
     verbs_->ibv_destroy_cq(cq_);
+  }
+  if (channel_) {
+    verbs_->ibv_destroy_comp_channel(channel_);
   }
 }
 
@@ -578,6 +582,35 @@ int VerbsCq::poll(WorkCompletionAdapter* wcs, int max_entries) {
     wcs[i] = fromVerbsWc(raw[i]);
   }
   return count;
+}
+
+int VerbsCq::waitForEvent(int timeoutMs) {
+  if (!channel_) {
+    return 1;
+  }
+
+  struct pollfd pollFd = {channel_->fd, POLLIN, 0 /* revents */};
+  const int ret = ::poll(&pollFd, 1, timeoutMs);
+  if (ret <= 0) {
+    return ret;
+  }
+
+  struct ibv_cq* evCq = nullptr;
+  void* cqCtx = nullptr;
+  if (verbs_->ibv_get_cq_event(channel_, &evCq, &cqCtx) || evCq == nullptr) {
+    LOG(ERROR) << "Unable to get completion event notification";
+    return -1;
+  }
+
+  // Ack the event. Add batching which could be cheaper.
+  verbs_->ibv_ack_cq_events(evCq, 1);
+
+  if (verbs_->ibv_req_notify_cq(evCq, 0)) {
+    LOG(ERROR) << "Unable to re-register completion event notification";
+    return -1;
+  }
+
+  return 1;
 }
 
 ibv_cq* VerbsCq::getIbCqPtr() const {
@@ -604,15 +637,29 @@ VerbsDomain::~VerbsDomain() {
 
 std::unique_ptr<ITransportCq> VerbsDomain::createCq(
     int depth,
-    ibv_comp_channel* channel) {
+    bool enableEvents) {
+  if (!enableEvents) {
+    auto cq = verbs_->ibv_create_cq(context_, depth, nullptr, nullptr, 0);
+    if (cq == nullptr) {
+      LOG(FATAL) << fmt::format(
+          "Failed to create completion queue with {} entries", depth);
+    }
+    return std::make_unique<VerbsCq>(cq, verbs_);
+  }
+
+  ibv_comp_channel* channel = verbs_->ibv_create_comp_channel(context_);
+  CHECK(channel != nullptr) << "ibv_create_comp_channel failed";
   auto cq = verbs_->ibv_create_cq(context_, depth, nullptr, channel, 0);
   if (cq == nullptr) {
     LOG(FATAL) << fmt::format(
         "Failed to create completion queue with {} entries and channel {}",
         depth,
-        (void*)channel);
+        static_cast<void*>(channel));
   }
-  return std::make_unique<VerbsCq>(cq, verbs_);
+  LOG(INFO) << "Registering for completion event notification";
+  CHECK_EQ(verbs_->ibv_req_notify_cq(cq, 0), 0)
+      << "Unable to register completion event notification";
+  return std::make_unique<VerbsCq>(cq, verbs_, channel);
 }
 
 std::unique_ptr<ITransportMr>
@@ -660,10 +707,13 @@ ibv_qp* VerbsDomain::createTaggedQp(
     const PeerCreationParams& peerAttributes,
     ITransportCq* cq,
     uint32_t source_qpn) {
+  auto* verbsCq = dynamic_cast<VerbsCq*>(cq);
+  CHECK(verbsCq != nullptr) << "createTaggedQp expects a VerbsCq";
+
   ibv_qp_init_attr_ex init_attr_ex{};
   init_attr_ex.cap.max_send_sge = init_attr_ex.cap.max_recv_sge = 1;
-  init_attr_ex.send_cq = cq->getIbCqPtr();
-  init_attr_ex.recv_cq = cq->getIbCqPtr();
+  init_attr_ex.send_cq = verbsCq->getIbCqPtr();
+  init_attr_ex.recv_cq = verbsCq->getIbCqPtr();
   init_attr_ex.qp_type =
       peerAttributes.use_qpt_driver ? IBV_QPT_DRIVER : IBV_QPT_RC;
   init_attr_ex.cap.max_send_wr = peerAttributes.max_send_wr;
@@ -681,10 +731,13 @@ std::unique_ptr<ITransportPeer> VerbsDomain::createPeer(
     const PeerCreationParams& peerAttributes,
     ITransportCq* cq,
     ibv_qp_state targetQpState) {
+  auto* verbsCq = dynamic_cast<VerbsCq*>(cq);
+  CHECK(verbsCq != nullptr) << "createPeer expects a VerbsCq";
+
   ibv_qp_init_attr init_attr{};
   init_attr.cap.max_send_sge = init_attr.cap.max_recv_sge = 1;
-  init_attr.send_cq = cq->getIbCqPtr();
-  init_attr.recv_cq = cq->getIbCqPtr();
+  init_attr.send_cq = verbsCq->getIbCqPtr();
+  init_attr.recv_cq = verbsCq->getIbCqPtr();
   init_attr.qp_type =
       peerAttributes.use_qpt_driver ? IBV_QPT_DRIVER : IBV_QPT_RC;
   init_attr.cap.max_send_wr = peerAttributes.max_send_wr;

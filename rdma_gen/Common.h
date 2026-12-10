@@ -77,8 +77,6 @@ struct RcQpContext {
   // permit specific logic to free buffers.
   std::function<void(RcQpContext*)> freeBuffers;
 
-  struct ibv_comp_channel* channel = nullptr;
-
   // Non-owning handle to the transport provider. Lifetime is bounded by the
   // RdmaGenResources instance that owns the underlying unique_ptr.
   ITransportProvider& transport_provider;
