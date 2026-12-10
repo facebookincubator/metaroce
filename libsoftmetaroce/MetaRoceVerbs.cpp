@@ -520,6 +520,11 @@ MetaRoceVerbs::MetaRoceVerbs(VerbsRuntime runtime)
                                    : nullptr),
       timer_(runtime.timer == nullptr ? *ownedTimer_ : *runtime.timer),
       executor_(std::move(runtime.executor)) {
+  auto freeDevicesOnFailure = folly::makeGuard([this] {
+    for (ibv_device* device : devices_) {
+      delete device;
+    }
+  });
   // Pays the slow first heavy fence eagerly, before any traffic.
   folly::asymmetric_thread_fence_heavy(std::memory_order_seq_cst);
   installWireProfiles();
@@ -534,13 +539,6 @@ MetaRoceVerbs::MetaRoceVerbs(VerbsRuntime runtime)
   }
 
   if (gid_table_.empty()) {
-    // Clean up devices_ allocated by getLocalAddrAndDevicesList() before
-    // throwing -- the destructor only runs on fully-constructed objects, so
-    // any new ibv_device the helper allocated would otherwise leak.
-    for (ibv_device* device : devices_) {
-      delete device;
-    }
-    devices_.clear();
     if (!FLAGS_libsoftmetaroce_gid.empty()) {
       throw std::runtime_error(
           fmt::format(
@@ -585,6 +583,7 @@ MetaRoceVerbs::MetaRoceVerbs(VerbsRuntime runtime)
       metaRoceSendToPort_,
       makeReplySender(),
       &activePortSet_);
+  freeDevicesOnFailure.dismiss();
 }
 
 MetaRoceVerbs::MetaRoceVerbs() : MetaRoceVerbs(modifierConfigFilePath()) {}
