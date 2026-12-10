@@ -1306,9 +1306,7 @@ std::unique_ptr<struct EgressPacket> Qp::buildNextDataPacket() {
     if (probing && txFlow.getNumPendingRetxPackets() == 0) {
       // Reclassify unacked data as a retransmission so the send below can
       // claim it as the probe.
-      if (txFlow.hasUnackedData()) {
-        txFlow.prepareRetxPacketsIfAny(true /*isRTOEvent*/);
-      }
+      txFlow.prepareRetxPacketsIfAny(true /*isRTOEvent*/);
     }
     if (pacerWaitNs && txFlow.getNumPendingRetxPackets() == 0) {
       // The hold is the QP's, so the visit still rotates: loss recovery on

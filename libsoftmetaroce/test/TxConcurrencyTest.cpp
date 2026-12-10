@@ -17,14 +17,17 @@
 #include <folly/synchronization/Baton.h>
 #include <gtest/gtest.h>
 
+#include <libsoftmetaroce/ClockSource.h>
 #include <libsoftmetaroce/congestion_control/Baseline.h>
 #include <libsoftmetaroce/congestion_control/SynchronizedCongestionController.h>
 #include <libsoftmetaroce/test/LimitedTestSender.h>
 #include <libsoftmetaroce/test/MockUDPSocket.h>
 #include <libsoftmetaroce/test/QpTestBase.h>
+#include <libsoftmetaroce/test/TxTimerSuppressor.h>
 
 #include <atomic>
 #include <thread>
+#include <vector>
 
 using ::testing::NiceMock;
 
@@ -136,6 +139,58 @@ TEST_F(TxConcurrencyTest, RetransmitTimerAndSenderDoNotRace) {
       << "the retransmit scan must have abandoned and retired the stranded "
          "frame, which is what reports a retirement to the controller; "
          "without that this test exercises only the sending side";
+}
+
+// ThreadSanitizer is the oracle here: the retransmit path's empty-window check
+// races the ACK's window update unless both hold sndCur.
+TEST_F(TxConcurrencyTest, RetransmitWindowCheckDoesNotRaceAck) {
+  // The test calls the retransmit path itself, so the timer must not.
+  ScopedSuppressedTxTimers suppressedTimers;
+  createAlwaysSendingMockCongestionController(qp);
+  LimitedTestSender sender(
+      arbiter, mockUDPSocketMaker, 0xace, LimitedTestSender::kDisableSendLoop);
+  qp.setupFlows(1 /*txFlowCount*/, 1 /*rxFlowCount*/, sender);
+  auto* flow = qp.getTxFlowById(0);
+  ASSERT_NE(flow, nullptr);
+
+  constexpr uint16_t kFrames = 32;
+  std::vector<char> payload(size_t{kFrames} * mtu);
+  ASSERT_NE(
+      postWqeHelper(
+          &qp,
+          {.workType = Wqe::WorkType::kSend,
+           .msgSizeBytes = static_cast<uint32_t>(payload.size()),
+           .address = payload.data()}),
+      nullptr)
+      << "precondition: the flow needs work to put frames in flight";
+  for (uint16_t i = 0; i < kFrames; ++i) {
+    ASSERT_NE(flow->getNextPacketToSend(), nullptr)
+        << "precondition: frame " << i
+        << " goes out, so an ACK below has it to retire";
+  }
+
+  folly::Baton<> start;
+  std::thread acker([&] {
+    start.wait();
+    for (uint16_t fsn = 0; fsn < kFrames; ++fsn) {
+      flow->processAckPacket(
+          AckHeader::AckHeaderBuilder()
+              .setCumulativeFsn(fsn)
+              .setMaxRcvdFsn(fsn)
+              .setAckStatus(AckStatus::ACK)
+              .setTimestamp(getNowNs() - kNsPerUs)
+              .build());
+    }
+  });
+
+  start.post();
+  for (uint16_t i = 0; i < kFrames; ++i) {
+    flow->prepareRetxPacketsIfAny(true /*isRtoEvent*/);
+  }
+  acker.join();
+
+  EXPECT_FALSE(flow->hasUnackedData())
+      << "all transmitted frames must be acknowledged";
 }
 
 // ThreadSanitizer is the oracle here too: the controller's methods write a

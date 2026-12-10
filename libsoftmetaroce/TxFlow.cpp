@@ -1410,7 +1410,7 @@ uint16_t TxFlow::retireResolvedFramesAtWindowHead(uint16_t& sndCur) {
 uint16_t TxFlow::prepareRetxPacketsIfAny(
     bool isRtoEvent,
     uint32_t newlyAckedDuringRto) {
-  if (txState_.sndNxt == txState_.sndUna) {
+  if (!hasUnackedData()) {
     return 0;
   }
   if (isRtoEvent && !retxPktsToSend_.rlock()->empty()) {
