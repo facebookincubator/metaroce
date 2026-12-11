@@ -486,7 +486,7 @@ Qp::~Qp() {
   // quiesced the timers, coroutines, and receives that would dereference them.
   for (Tag& tag : tagSet_.tags()) {
     auto retirementGuard = tag.lockForWqeRetirement();
-    tag.flushAllPendingWqesInError();
+    tag.flushAllPendingWqesInError(retirementGuard);
   }
 
   // stopServicingQp above quiesced the sender loop, so these sender-thread-only
@@ -983,7 +983,7 @@ void Qp::checkForTxMessageCompletion(
         }
         if (!tag.handleTxWqesCompletion(wqesToComplete, retirementGuard)) {
           tagErrorWake |= enterTagErrorWithTagHeld(tag);
-          tag.flushPendingReceiveWqesInError();
+          tag.flushPendingReceiveWqesInError(retirementGuard);
         }
       }
     }
@@ -1601,7 +1601,7 @@ void Qp::processWatchdogExpiry() {
   for (Tag& tag : tagSet_.tags()) {
     auto tagGuard = tag.scopedLock();
     auto retirementGuard = tag.lockForWqeRetirement();
-    tag.flushAllPendingWqesInError();
+    tag.flushAllPendingWqesInError(retirementGuard);
   }
   // Every Tag guard above has closed by here. The flows are left in service:
   // no tag survives, so the sender takes them out at its next visit.
@@ -1632,7 +1632,7 @@ SenderWake Qp::processRnrRetryExceeded() {
     // one the error belongs to; it need not be the earliest still pending.
     const auto blockedMsn = tag.getBrnrFirstBlockedMsn();
     Wqe* blockedWqe = blockedMsn.has_value()
-        ? tag.getPendingWqe(blockedMsn.value())
+        ? tag.getPendingWqe(blockedMsn.value(), retirementGuard)
         : nullptr;
     uint32_t abandonedCount = 0;
     if (blockedWqe != nullptr) {
@@ -1643,7 +1643,7 @@ SenderWake Qp::processRnrRetryExceeded() {
       abandonedCount += tag.markPendingWqesFailing(kWcRnrRetryExcErr);
     }
     tagSet_.subtractUnsentPosns(abandonedCount);
-    tag.flushPendingReceiveWqesInError();
+    tag.flushPendingReceiveWqesInError(retirementGuard);
     tag.completeSettledFailedWqes(retirementGuard);
   }
   // Handed back rather than signalled here: every Tag guard above has closed,

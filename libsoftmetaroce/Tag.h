@@ -468,17 +468,16 @@ class Tag {
   // QP state, but does advance msnSpan_.inOrderCompletedMsn past everything
   // flushed,
   // so a later completion does not wait behind msns that will never come.
-  // Caller must hold the WQE-retirement guard exclusively: the receive WQEs
-  // freed here are the ones the receive path scatters into. It frees the send
-  // WQEs without resolving their frames, so no tx tracker may still hold one:
-  // the caller clears the trackers first, or has quiesced everything that
-  // would follow an entry.
-  void flushAllPendingWqesInError();
+  // The retirement guard excludes the receive path, which scatters into the
+  // receive WQEs freed here. The flush frees the send WQEs without resolving
+  // their frames, so no tx tracker may still hold one: the caller clears the
+  // trackers first, or has quiesced everything that would follow an entry.
+  void flushAllPendingWqesInError(const WqeRetirementGuard& retirementGuard);
 
   // Complete the pending receive WQEs only. A receive has no packet on the
-  // wire to wait for, unlike a send. Caller must hold the Tag semaphore and the
-  // WQE-retirement guard exclusively.
-  void flushPendingReceiveWqesInError();
+  // wire to wait for, unlike a send. Caller must hold the Tag semaphore.
+  void flushPendingReceiveWqesInError(
+      const WqeRetirementGuard& retirementGuard);
 
   // Caller holds the Tag semaphore, has errored the tag and released the
   // pending-receive lock. Takes the retirement guard itself.
@@ -518,7 +517,8 @@ class Tag {
 
   // The map lock is released on return, so the caller must hold the Tag
   // semaphore and the WQE-retirement guard for as long as it uses the pointer.
-  Wqe* FOLLY_NULLABLE getPendingWqe(uint16_t msn);
+  Wqe* FOLLY_NULLABLE
+  getPendingWqe(uint16_t msn, const WqeRetirementGuard& retirementGuard);
 
   // Returns the earliest posted pending (non-virtual) WQE, or nullptr if none.
   // Earliest is by sequence order, which is not numeric order across a wrap.

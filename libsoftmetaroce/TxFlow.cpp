@@ -475,7 +475,7 @@ std::unique_ptr<struct EgressPacket> TxFlow::tryGetNewPacketFromWqe() {
             uint32_t abandonedCount = wqe->markFailing(kLocalLenErr);
             abandonedCount += tag->markPendingWqesFailing(kWrFlushErr);
             qp_.subtractUnsentPosns(abandonedCount);
-            tag->flushPendingReceiveWqesInError();
+            tag->flushPendingReceiveWqesInError(retirementGuard);
             tag->completeSettledFailedWqes(retirementGuard);
           }
           tag->markFree();
@@ -795,8 +795,9 @@ void TxFlow::processNakFatalError(
           << tag.getNextMsn();
       return;
     }
-    Wqe* failedWqe =
-        nackedFrameIsResponse ? nullptr : tag.getPendingWqe(failedMsn);
+    Wqe* failedWqe = nackedFrameIsResponse
+        ? nullptr
+        : tag.getPendingWqe(failedMsn, retirementGuard);
 
     const bool failureAlreadyMarked =
         failedWqe != nullptr && failedWqe->isFailing();
@@ -837,7 +838,7 @@ void TxFlow::processNakFatalError(
 
     // No message will ever fill these now. The WQE-retirement guard above is
     // what serializes this against the other users of the bound-receive map.
-    tag.flushPendingReceiveWqesInError();
+    tag.flushPendingReceiveWqesInError(retirementGuard);
 
     // A work request with no frame in flight is already fully accounted for and
     // has no ack coming to complete it.

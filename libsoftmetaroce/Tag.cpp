@@ -425,7 +425,7 @@ bool Tag::processTransmitWqe(std::unique_ptr<Wqe> ownedWqe) {
       // The work requests ahead of it belong to the sender: they may have
       // packets on the wire, and their posn state is the tx owner's to write.
       // The error state set above is what tells it to fail them.
-      flushPendingReceiveWqesInError();
+      flushPendingReceiveWqesInError(retirementGuard);
       return false;
     }
     return true;
@@ -444,7 +444,7 @@ void Tag::flushReceivesForStrandedCsn(uint16_t csn, ReceiveWqe& rejectedPost) {
       (uint32_t)tagNum_,
       csn);
   auto retirementGuard = lockForWqeRetirement();
-  flushPendingReceiveWqesInError();
+  flushPendingReceiveWqesInError(retirementGuard);
   enqueueCqeForWqe(rejectedPost, kWrFlushErr);
 }
 
@@ -1319,7 +1319,7 @@ uint32_t Tag::failPendingWqesIfInErrorWithTagHeld() {
   }
   auto retirementGuard = lockForWqeRetirement();
   // A tag in error never fills its receives.
-  flushPendingReceiveWqesInError();
+  flushPendingReceiveWqesInError(retirementGuard);
   // Pending work counts the virtual sends; held work counts the local map,
   // including an entry reported and kept only for a request frame. Skipping
   // the sweep takes both.
@@ -1462,7 +1462,8 @@ void Tag::completeSettledFailedWqes(const WqeRetirementGuard& retirementGuard) {
   }
 }
 
-void Tag::flushAllPendingWqesInError() {
+void Tag::flushAllPendingWqesInError(
+    const WqeRetirementGuard& retirementGuard) {
   // Flush all send WQEs in msnSpan_.wqes; one holding its own error reports
   // that instead of the flush.
   {
@@ -1496,10 +1497,11 @@ void Tag::flushAllPendingWqesInError() {
   // Clear VirtualSendWqes in remoteMsnToWqe_ (no CQE needed for virtual WQEs)
   remoteMsnToWqe_.wlock()->clear();
 
-  flushPendingReceiveWqesInError();
+  flushPendingReceiveWqesInError(retirementGuard);
 }
 
-void Tag::flushPendingReceiveWqesInError() {
+void Tag::flushPendingReceiveWqesInError(
+    const WqeRetirementGuard& /*retirementGuard*/) {
   // The two maps hold one sequence between them, ordered by csn: a receive
   // moves to the bound map when a message binds to it, and a message arriving
   // out of order binds a later-posted receive first. Ordering each map on its
@@ -1548,7 +1550,9 @@ void Tag::flushPendingReceiveWqesInError() {
   lockedReceives->receivesByCsn.clear();
 }
 
-Wqe* FOLLY_NULLABLE Tag::getPendingWqe(uint16_t msn) {
+Wqe* FOLLY_NULLABLE Tag::getPendingWqe(
+    uint16_t msn,
+    const WqeRetirementGuard& /*retirementGuard*/) {
   auto lockedSpan = msnSpan_.rlock();
   if (lockedSpan->isTxCompletionCommitted(msn)) {
     // Already reported, so it cannot report an error to the client.

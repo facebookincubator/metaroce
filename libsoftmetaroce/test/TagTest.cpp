@@ -623,7 +623,7 @@ TEST_F(TagTest, AReceiveCompletingOnASkippedCsnIsRefusedThenFlushed) {
   {
     auto tagGuard = tag_->scopedLock();
     auto retirementGuard = tag_->lockForWqeRetirement();
-    tag_->flushPendingReceiveWqesInError();
+    tag_->flushPendingReceiveWqesInError(retirementGuard);
   }
 
   EXPECT_EQ(cq_->getNumCompletedWqes(), 2)
@@ -682,7 +682,7 @@ TEST_F(TagTest, AnAckedVirtualSendOverASkippedCsnReportsTheRefusal) {
   {
     auto tagGuard = tag_->scopedLock();
     auto retirementGuard = tag_->lockForWqeRetirement();
-    tag_->flushPendingReceiveWqesInError();
+    tag_->flushPendingReceiveWqesInError(retirementGuard);
   }
 
   EXPECT_EQ(cq_->getNumCompletedWqes(), reportedBefore + 1)
@@ -724,7 +724,7 @@ TEST_F(TagTest, AWriteWithImmediateToABadAddressStillTakesABuffer) {
   {
     auto tagGuard = tag_->scopedLock();
     auto retirementGuard = tag_->lockForWqeRetirement();
-    tag_->flushPendingReceiveWqesInError();
+    tag_->flushPendingReceiveWqesInError(retirementGuard);
   }
 
   ASSERT_EQ(cq_->getNumCompletedWqes(), 1)
@@ -1480,7 +1480,7 @@ TEST_F(TagTest, AssignWithReadWriteHeaderInvalid) {
 
   {
     auto retirementGuard = tag_->lockForWqeRetirement();
-    tag_->flushAllPendingWqesInError();
+    tag_->flushAllPendingWqesInError(retirementGuard);
   }
 
   ASSERT_EQ(cq_->getNumCompletedWqes(), 1)
@@ -1520,7 +1520,7 @@ TEST_F(TagTest, ABadRkeyWriteReportsItsReceiveBehindEarlierReceives) {
 
   {
     auto retirementGuard = tag_->lockForWqeRetirement();
-    tag_->flushAllPendingWqesInError();
+    tag_->flushAllPendingWqesInError(retirementGuard);
   }
 
   ASSERT_EQ(cq_->getNumCompletedWqes(), 2)
@@ -1808,7 +1808,7 @@ TEST_F(TagTest, FlushReportsCompletionsInPostingOrderAcrossMsnWrap) {
 
   {
     auto retirementGuard = tag_->lockForWqeRetirement();
-    tag_->flushAllPendingWqesInError();
+    tag_->flushAllPendingWqesInError(retirementGuard);
   }
 
   ASSERT_EQ(cq_->getNumCompletedWqes(), 4)
@@ -1849,7 +1849,7 @@ TEST_F(TagTest, FlushAllPendingWqesInErrorGeneratesCompletions) {
 
   {
     auto retirementGuard = tag_->lockForWqeRetirement();
-    tag_->flushAllPendingWqesInError();
+    tag_->flushAllPendingWqesInError(retirementGuard);
   }
 
   EXPECT_EQ(tag_->getNumPendingWqes(), 0) << "all WQEs should be flushed";
@@ -1979,7 +1979,7 @@ TEST_F(TagTest, ReceivesAreFlushedInPostingOrderEvenWhenALaterOneBoundFirst) {
   {
     auto tagGuard = tag_->scopedLock();
     auto retirementGuard = tag_->lockForWqeRetirement();
-    tag_->flushPendingReceiveWqesInError();
+    tag_->flushPendingReceiveWqesInError(retirementGuard);
   }
 
   ASSERT_EQ(cq_->getNumCompletedWqes(), 3)
@@ -2165,7 +2165,7 @@ TEST_F(TagTest, AReceiveThatCannotBeWrittenReportsBehindEarlierReceives) {
   {
     auto tagGuard = tag_->scopedLock();
     auto retirementGuard = tag_->lockForWqeRetirement();
-    tag_->flushPendingReceiveWqesInError();
+    tag_->flushPendingReceiveWqesInError(retirementGuard);
   }
 
   ASSERT_EQ(cq_->getNumCompletedWqes(), 2)
@@ -2722,7 +2722,7 @@ TEST_F(TagTest, WorkPostedAfterAFlushDoesNotWaitOnWhatWasFlushed) {
 
   {
     auto retirementGuard = tag_->lockForWqeRetirement();
-    tag_->flushAllPendingWqesInError();
+    tag_->flushAllPendingWqesInError(retirementGuard);
   }
   ASSERT_EQ(cq_->getNumCompletedWqes(), 2)
       << "precondition: the flush reports both sends it retired";
@@ -2893,7 +2893,7 @@ TEST_F(TagTest, FindNextWqeVsFatalNakFlushNoUseAfterFree) {
     {
       auto guard = tag_->scopedLock();
       auto retirementGuard = tag_->lockForWqeRetirement();
-      tag_->flushAllPendingWqesInError();
+      tag_->flushAllPendingWqesInError(retirementGuard);
     }
 
     flushed.store(true, std::memory_order_release);
@@ -2980,7 +2980,7 @@ TEST_F(TagTest, ReceiveDeliveryVsFlushNoUseAfterFree) {
       auto guard = tag_->scopedLock();
       auto retirementGuard = tag_->lockForWqeRetirement();
       ibvQp_->state = IBV_QPS_ERR;
-      tag_->flushAllPendingWqesInError();
+      tag_->flushAllPendingWqesInError(retirementGuard);
     }
 
     flushed.store(true, std::memory_order_release);
@@ -3251,7 +3251,7 @@ TEST_F(TagTest, FlushingReceivesInErrorReturnsTheirQueueEntries) {
   {
     auto tagGuard = tag_->scopedLock();
     auto retirementGuard = tag_->lockForWqeRetirement();
-    tag_->flushPendingReceiveWqesInError();
+    tag_->flushPendingReceiveWqesInError(retirementGuard);
   }
 
   EXPECT_EQ(tag_->getAcceptedReceiveQueueEntries(), 0)
@@ -3287,7 +3287,7 @@ TEST_F(TagTest, AReceiveEndedByALocalProtectionErrorReturnsItsQueueEntry) {
   {
     auto tagGuard = tag_->scopedLock();
     auto retirementGuard = tag_->lockForWqeRetirement();
-    tag_->flushPendingReceiveWqesInError();
+    tag_->flushPendingReceiveWqesInError(retirementGuard);
   }
 
   EXPECT_EQ(tag_->getAcceptedReceiveQueueEntries(), 0)
@@ -3558,7 +3558,7 @@ TEST_F(TagTest, TeardownDoesNotReportAReadItAlreadyCompleted) {
   // What ~Qp() does to each tag.
   {
     auto retirementGuard = tag_->lockForWqeRetirement();
-    tag_->flushAllPendingWqesInError();
+    tag_->flushAllPendingWqesInError(retirementGuard);
   }
 
   EXPECT_EQ(cq_->getNumCompletedWqes(), 0)
@@ -3765,7 +3765,7 @@ TEST_F(TagTest, FlushingAMapOfOnlyHeldReadsLeavesTheCursorsAgreeing) {
 
   {
     auto retirementGuard = tag_->lockForWqeRetirement();
-    tag_->flushAllPendingWqesInError();
+    tag_->flushAllPendingWqesInError(retirementGuard);
   }
 
   EXPECT_EQ(tag_->getNumHeldTxWqes(), 0u)
@@ -4075,7 +4075,7 @@ TEST_F(TagTest, TheErrorFlushReturnsEveryReadAtomicSlot) {
 
   {
     auto retirementGuard = tag_->lockForWqeRetirement();
-    tag_->flushAllPendingWqesInError();
+    tag_->flushAllPendingWqesInError(retirementGuard);
   }
 
   EXPECT_TRUE(tag_->hasReadAtomicRoom())

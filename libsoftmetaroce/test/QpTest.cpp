@@ -5527,7 +5527,7 @@ TEST_F(QpTest, FailingReadImmResponseLeavesReceiveForErrorFlush) {
   {
     auto tagGuard = initialTag->scopedLock();
     auto retirementGuard = initialTag->lockForWqeRetirement();
-    initialTag->flushPendingReceiveWqesInError();
+    initialTag->flushPendingReceiveWqesInError(retirementGuard);
   }
 
   EXPECT_EQ(qp.getNumPendingRWqes(), 0)

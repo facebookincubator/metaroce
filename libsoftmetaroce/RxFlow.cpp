@@ -177,7 +177,7 @@ void RxFlow::enterTagErrorAndFlushReceives(
     // to wait for. The send side is the sender's: its posn state is the tx
     // owner's to write, so this thread leaves the sends to the error state
     // set above, and the wake brings the visit that acts on it.
-    tag.flushPendingReceiveWqesInError();
+    tag.flushPendingReceiveWqesInError(retirementGuard);
   }
   qp_.wakeSenderAfterTagError(tagErrorWake);
 }
