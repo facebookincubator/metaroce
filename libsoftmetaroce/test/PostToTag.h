@@ -34,7 +34,8 @@ postReceiveToTag(Tag& tag, std::unique_ptr<ReceiveWqe> wqe, uint32_t mtu) {
   const bool reserved = tag.tryReserveReceiveQueueEntry();
   CHECK(reserved) << "the tag draws from a shared queue, or its receive depth "
                      "is full";
-  return tag.processReceiveWqe(std::move(wqe), mtu);
+  auto tagGuard = tag.scopedLock();
+  return tag.processReceiveWqe(std::move(wqe), mtu, tagGuard);
 }
 
 // Mirrors TagSet::postWqe: a post claims the tag's depth for its own direction
@@ -50,16 +51,17 @@ inline bool postToTag(Tag& tag, std::unique_ptr<Wqe> wqe, uint32_t mtu) {
   if (!reserved) {
     return false;
   }
+  auto tagGuard = tag.scopedLock();
   if (isReceive) {
     std::unique_ptr<ReceiveWqe> receiveWqe(
         static_cast<ReceiveWqe*>(wqe.release()));
     // The discarded return is the csn an RNR-Cancel would carry, which this
     // bool-returning helper has nowhere to report; a case that wants the
     // cancel posts through postReceiveToTag() instead.
-    std::ignore = tag.processReceiveWqe(std::move(receiveWqe), mtu);
+    std::ignore = tag.processReceiveWqe(std::move(receiveWqe), mtu, tagGuard);
     return false;
   } else {
-    return tag.processTransmitWqe(std::move(wqe));
+    return tag.processTransmitWqe(std::move(wqe), tagGuard);
   }
 }
 

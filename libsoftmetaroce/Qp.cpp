@@ -1584,7 +1584,7 @@ void Qp::processWatchdogExpiry() {
     // already failing, and the flush below frees them all.
     WorkCompletionStatus errorStatus =
         (isRnrState || tagInBrnr) ? kWcRnrRetryExcErr : kWcRetryExcErr;
-    subtractUnsentPosns(tag.markPendingWqesFailing(errorStatus));
+    subtractUnsentPosns(tag.markPendingWqesFailing(errorStatus, tagGuard));
     tag.completeSettledFailedWqes(retirementGuard);
 
     tagErrorWake |= enterTagError(tag, tagGuard);
@@ -1637,10 +1637,10 @@ SenderWake Qp::processRnrRetryExceeded() {
     uint32_t abandonedCount = 0;
     if (blockedWqe != nullptr) {
       abandonedCount += blockedWqe->markFailing(kWcRnrRetryExcErr);
-      abandonedCount += tag.markPendingWqesFailing(kWrFlushErr);
+      abandonedCount += tag.markPendingWqesFailing(kWrFlushErr, tagGuard);
     } else {
       // Not pending any more, so the earliest that is reports it instead.
-      abandonedCount += tag.markPendingWqesFailing(kWcRnrRetryExcErr);
+      abandonedCount += tag.markPendingWqesFailing(kWcRnrRetryExcErr, tagGuard);
     }
     tagSet_.subtractUnsentPosns(abandonedCount);
     tag.flushPendingReceiveWqesInError(retirementGuard);

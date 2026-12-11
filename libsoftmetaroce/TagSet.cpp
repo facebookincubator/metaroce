@@ -292,7 +292,8 @@ folly::coro::Task<void> TagSet::processWqes(
       if (isReceiveWqe) {
         std::unique_ptr<ReceiveWqe> receiveWqe(
             static_cast<ReceiveWqe*>(wqe.release()));
-        maybeRnrCancelCsn = tag.processReceiveWqe(std::move(receiveWqe), mtu);
+        maybeRnrCancelCsn =
+            tag.processReceiveWqe(std::move(receiveWqe), mtu, tagGuard);
       } else {
         // Release the retirement guard before posting; posting's error path may
         // acquire it again.
@@ -300,7 +301,7 @@ folly::coro::Task<void> TagSet::processWqes(
           auto retirementGuard = tag.lockForWqeRetirement();
           tag.retireCompletedTxWqes(retirementGuard);
         }
-        hasSendableWork = tag.processTransmitWqe(std::move(wqe));
+        hasSendableWork = tag.processTransmitWqe(std::move(wqe), tagGuard);
       }
       if (hasSendableWork) {
         // Under the same Tag hold as the post: a sweep that got in between

@@ -451,7 +451,8 @@ TEST_F(TagTest, ASharedQueueTagRecordsNoRnrCancelRequestOfItsOwn) {
   EXPECT_FALSE(tag_->processReceiveWqe(
                        std::make_unique<ReceiveWqe>(
                            kWorkReqId, oneSge(buffer_->data(), kMtu), kMtu),
-                       kMtu)
+                       kMtu,
+                       tag_->scopedLock())
                    .has_value())
       << "recording a dedicated cancel request for a shared-queue miss would "
          "leave no post of this tag's own that can clear it";
@@ -1216,7 +1217,7 @@ TEST_F(TagTest, ProbeCommitTransitionsOnlyForBuiltBlockedProbe) {
   ASSERT_TRUE(foundHold.has_value())
       << "precondition: the tag has to return its unblocked request, or "
          "the commit below has nothing to judge";
-  tag_->markProbeSentIfBlockedMsn(foundHold->wqe);
+  tag_->markProbeSentIfBlockedMsn(foundHold->wqe, foundHold->tagHeld);
   EXPECT_EQ(tag_->getBrnrState(), BrnrState::NORMAL_TX)
       << "outside an episode, recording a built packet must not move the "
          "backoff state";
@@ -1229,7 +1230,7 @@ TEST_F(TagTest, ProbeCommitTransitionsOnlyForBuiltBlockedProbe) {
   ASSERT_TRUE(probeHold.has_value())
       << "precondition: the probing tag has to return the blocked msn's "
          "work, or the commit below has no probe to record";
-  tag_->markProbeSentIfBlockedMsn(probeHold->wqe);
+  tag_->markProbeSentIfBlockedMsn(probeHold->wqe, probeHold->tagHeld);
   EXPECT_EQ(tag_->getBrnrState(), BrnrState::BRNR_PROBE_SENT)
       << "a built packet from the probing tag's blocked msn is the probe "
          "itself, so committing it must move the backoff to PROBE_SENT";
@@ -1240,7 +1241,7 @@ TEST_F(TagTest, ProbeCommitTransitionsOnlyForBuiltBlockedProbe) {
   tag_->brnr().blockAt(2);
   tag_->brnr().beginProbe();
   VirtualSendWqe virtualWqe(5, buffer_->data(), 100, kMtu);
-  tag_->markProbeSentIfBlockedMsn(virtualWqe);
+  tag_->markProbeSentIfBlockedMsn(virtualWqe, tag_->scopedLock());
   EXPECT_EQ(tag_->getBrnrState(), BrnrState::BRNR_PROBING)
       << "a built responder message must not move the backoff even when its "
          "msn sits inside the blocked range";
@@ -1254,7 +1255,7 @@ TEST_F(TagTest, ProbeCommitTransitionsOnlyForBuiltBlockedProbe) {
   ASSERT_TRUE(ordinaryHold.has_value())
       << "precondition: the unblocked msn still has to be returned, or the "
          "commit below proves nothing about ordinary work";
-  tag_->markProbeSentIfBlockedMsn(ordinaryHold->wqe);
+  tag_->markProbeSentIfBlockedMsn(ordinaryHold->wqe, ordinaryHold->tagHeld);
   EXPECT_EQ(tag_->getBrnrState(), BrnrState::BRNR_PROBING)
       << "an ordinary request built while probing is no probe, so "
          "committing it must not move the backoff";
@@ -2000,7 +2001,8 @@ TEST_F(TagTest, MarkPendingWqesFailingReportsTheErrorOnceAndFlushesTheRest) {
     postToTag(*tag_, std::move(wqe), kMtu);
   }
 
-  const uint32_t abandonedCount = tag_->markPendingWqesFailing(kWcRetryExcErr);
+  const uint32_t abandonedCount =
+      tag_->markPendingWqesFailing(kWcRetryExcErr, tag_->scopedLock());
 
   EXPECT_EQ(abandonedCount, wqes.size())
       << "none of these work requests had sent a packet, so every posn must "
@@ -2053,9 +2055,9 @@ TEST_F(TagTest, FailingATagRetiresAVirtualSendThatWillNeverBeSent) {
   ASSERT_EQ(tag_->getNumPendingWqes(), 1)
       << "the response to the remote read must be pending";
 
-  tag_->markPendingWqesFailing(kWrFlushErr);
   {
     auto tagGuard = tag_->scopedLock();
+    tag_->markPendingWqesFailing(kWrFlushErr, tagGuard);
     auto retirementGuard = tag_->lockForWqeRetirement();
     tag_->completeSettledFailedWqes(retirementGuard);
   }
@@ -2198,7 +2200,7 @@ TEST_F(TagTest, AFailingReadCompletesOnceItsRequestFrameSettles) {
   {
     auto tagGuard = tag_->scopedLock();
     auto retirementGuard = tag_->lockForWqeRetirement();
-    tag_->markPendingWqesFailing(kWrRemAccErr);
+    tag_->markPendingWqesFailing(kWrRemAccErr, tagGuard);
   }
   EXPECT_NE(wqe->getOutstandingPosnCount(), 0u)
       << "the posns a response would have landed in are written by the thread "
@@ -2406,7 +2408,7 @@ TEST_F(TagTest, AVirtualSendCompletedInErrorIsHeldUntilItsResponseSettles) {
 
   {
     auto tagGuard = tag_->scopedLock();
-    tag_->markPendingWqesFailing(kWrFlushErr);
+    tag_->markPendingWqesFailing(kWrFlushErr, tagGuard);
     auto retirementGuard = tag_->lockForWqeRetirement();
     tag_->completeSettledFailedWqes(retirementGuard);
   }
@@ -2573,7 +2575,7 @@ TEST_F(TagTest, CompletingInErrorKeepsAStatusTheWqeAlreadyCarries) {
   // under the Tag semaphore that marking requires.
   {
     auto tagGuard = tag_->scopedLock();
-    tag_->markPendingWqesFailing(kWrRemAccErr);
+    tag_->markPendingWqesFailing(kWrRemAccErr, tagGuard);
   }
   ASSERT_EQ(posted->getCompletionStatusOverride(), kWrRemAccErr)
       << "the work request must be carrying an error already, or the "
@@ -2821,7 +2823,7 @@ TEST_F(TagTest, CompleteVirtualSendWqeInError) {
 
   {
     auto tagGuard = tag_->scopedLock();
-    tag_->markPendingWqesFailing(kWrFlushErr);
+    tag_->markPendingWqesFailing(kWrFlushErr, tagGuard);
     auto retirementGuard = tag_->lockForWqeRetirement();
     tag_->completeSettledFailedWqes(retirementGuard);
   }
@@ -3040,7 +3042,7 @@ TEST_F(TagTest, PostToErroredTagVsResponseDeliveryNoUseAfterFree) {
       // start, so neither paces the race.
       auto guard = tag_->scopedLock();
       auto retirementGuard = tag_->lockForWqeRetirement();
-      tag_->markPendingWqesFailing(kWrFlushErr);
+      tag_->markPendingWqesFailing(kWrFlushErr, guard);
       ibvQp_->state = IBV_QPS_ERR;
     }
 
@@ -3087,10 +3089,7 @@ TEST_F(TagTest, PostToErroredTagVsResponseDeliveryNoUseAfterFree) {
         delivering.load(std::memory_order_acquire) == kReceivers;
 
     // The post that retires those work requests, racing the receivers.
-    {
-      auto guard = tag_->scopedLock();
-      postToTag(*tag_, makeRead(), kMtu);
-    }
+    postToTag(*tag_, makeRead(), kMtu);
 
     retired.store(true, std::memory_order_release);
     for (auto& receiver : receivers) {
@@ -3360,7 +3359,7 @@ TEST_F(TagTest, WorkBehindAHeldReadIsStillReachedByTheMapWalk) {
 
   {
     auto tagGuard = tag_->scopedLock();
-    tag_->markPendingWqesFailing(kWrRemAccErr);
+    tag_->markPendingWqesFailing(kWrRemAccErr, tagGuard);
   }
 
   EXPECT_TRUE(send->isFailing())
@@ -3505,7 +3504,7 @@ TEST_F(
   ASSERT_EQ(tag_->getNumHeldTxWqes(), 1u)
       << "the tracker still holds the frame, so the wqe may not be freed yet";
 
-  tag_->markPendingWqesFailing(kWrRemAccErr);
+  tag_->markPendingWqesFailing(kWrRemAccErr, tag_->scopedLock());
   EXPECT_FALSE(wqe->isFailing())
       << "a work request that has already reported is not marked again";
 
@@ -3725,9 +3724,9 @@ TEST_F(TagTest, ErroringATagDoesNotReportAReadHeldOnlyForItsRequestAck) {
   EXPECT_EQ(tag_->getNumPendingWqes(), 0)
       << "a read that has reported is finished work, not pending work";
 
-  tag_->markPendingWqesFailing(kWrFlushErr);
   {
     auto tagGuard = tag_->scopedLock();
+    tag_->markPendingWqesFailing(kWrFlushErr, tagGuard);
     auto retirementGuard = tag_->lockForWqeRetirement();
     tag_->completeSettledFailedWqes(retirementGuard);
   }

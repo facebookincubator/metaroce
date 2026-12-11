@@ -412,7 +412,7 @@ std::unique_ptr<DataPacket> TxFlow::tryGetRetransmissionPacket(
       Tag& tag = qp_.existingTag(trackerId.tagNum);
       auto tagGuard = tag.scopedLock();
       stopRetransmitting =
-          tag.mustStopRetransmitting(*CHECK_NOTNULL(trackerId.wqe));
+          tag.mustStopRetransmitting(*CHECK_NOTNULL(trackerId.wqe), tagGuard);
     }
     if (stopRetransmitting) {
       VLOG(2) << "Dropping queued retx packet for qp: " << qp_.getLocalQpNum()
@@ -449,13 +449,12 @@ std::unique_ptr<struct EgressPacket> TxFlow::tryGetNewPacketFromWqe() {
     if (auto heldWqe = qp_.tagSet_.findNextWqe(true /* intendToSend */)) {
       Wqe& wqe = heldWqe->wqe;
       Tag& tag = heldWqe->tagHeld.tag();
-      const auto tagNum = tag.getTagNum();
       if (!tag.isInErrorState()) {
         try {
           noOldFrames = txState_.sndUna == txState_.sndNxt;
-          packet = getNextPacketToSendFromWqe(wqe, tagNum, lockedSndCur);
+          packet = getNextPacketToSendFromWqe(*heldWqe, lockedSndCur);
           VLOG(2) << "TxFlow::tryGetNewPacketFromWqe() found a packet on WQE";
-          tag.markProbeSentIfBlockedMsn(wqe);
+          tag.markProbeSentIfBlockedMsn(wqe, heldWqe->tagHeld);
         } catch (const OversizeWqeException& ex) {
           LOG(ERROR) << "Oversize WQE error: " << ex.what();
           {
@@ -467,7 +466,8 @@ std::unique_ptr<struct EgressPacket> TxFlow::tryGetNewPacketFromWqe() {
             // in full here. sndCur and the Tag are both already held, in that
             // order.
             uint32_t abandonedCount = wqe.markFailing(kLocalLenErr);
-            abandonedCount += tag.markPendingWqesFailing(kWrFlushErr);
+            abandonedCount +=
+                tag.markPendingWqesFailing(kWrFlushErr, heldWqe->tagHeld);
             qp_.subtractUnsentPosns(abandonedCount);
             tag.flushPendingReceiveWqesInError(retirementGuard);
             tag.completeSettledFailedWqes(retirementGuard);
@@ -557,13 +557,13 @@ bool TxFlow::hasUnackedData() const {
  * The caller must supply a WQE eligible to send. Returns a packet; an oversize
  * WQE throws OversizeWqeException instead.
  *
- * Caller (e.g., tryGetNewPacketFromWqe) must hold sndCur.wlock() and the
- * Tag's semaphore while it uses the WQE.
+ * Caller (e.g., tryGetNewPacketFromWqe) must hold sndCur.wlock().
  */
 std::unique_ptr<DataPacket> TxFlow::getNextPacketToSendFromWqe(
-    Wqe& wqe,
-    uint8_t tagNum,
+    const Tag::HeldWqe& heldWqe,
     const SndCurWriteLock& sndCurHeld) {
+  Wqe& wqe = heldWqe.wqe;
+  const uint8_t tagNum = heldWqe.tagHeld.tag().getTagNum();
   auto posn = wqe.allocateNextPosn();
   qp_.tagSet_.decrementUnsentPosns();
   const uint32_t sendPayloadSize = wqe.canHaveSendPayload()
@@ -814,10 +814,10 @@ void TxFlow::processNakFatalError(
           << failedMsn
           << " which cannot report it on qp: " << qp_.getLocalQpNum()
           << " tag: " << (uint32_t)ack.getTag();
-      abandonedCount += tag.markPendingWqesFailing(nakStatus);
+      abandonedCount += tag.markPendingWqesFailing(nakStatus, tagGuard);
     } else {
       abandonedCount += failedWqe->markFailing(nakStatus);
-      abandonedCount += tag.markPendingWqesFailing(kWrFlushErr);
+      abandonedCount += tag.markPendingWqesFailing(kWrFlushErr, tagGuard);
     }
     qp_.subtractUnsentPosns(abandonedCount);
 
@@ -1459,7 +1459,7 @@ uint16_t TxFlow::prepareRetxPacketsIfAny(
       // Unacknowledged, so this frame is unresolved and its WQE still alive.
       // Only the frame: a read's response posns have state of their own.
       Wqe& retxWqe = *CHECK_NOTNULL(ts.id.wqe);
-      if (tag.mustStopRetransmitting(retxWqe)) {
+      if (tag.mustStopRetransmitting(retxWqe, tagGuard)) {
         VLOG(1) << "Abandoning frame qp: " << qp_.getLocalQpNum()
                 << " fsn: " << *lockedSndCur
                 << " Tag: " << (uint32_t)ts.id.tagNum

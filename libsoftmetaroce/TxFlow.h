@@ -26,6 +26,7 @@
 #include <libsoftmetaroce/RingDeque.h>
 #include <libsoftmetaroce/RttEstimate.h>
 #include <libsoftmetaroce/Sender.h>
+#include <libsoftmetaroce/Tag.h>
 #include <libsoftmetaroce/Timer.h>
 #include <libsoftmetaroce/Wqe.h>
 #include <libsoftmetaroce/codec/AckHeader.h>
@@ -66,7 +67,6 @@ std::string_view toStringView(SackRetransmissionMode mode);
 uint32_t resolveInitialMdevRttNs();
 
 class Qp;
-class Tag;
 struct EgressPacket;
 class DataPacket;
 
@@ -275,8 +275,7 @@ class TxFlow : public Flow {
   [[nodiscard]] uint32_t computeRateHints(uint32_t qwnd) const;
   // Caller must hold sndCur.wlock(): this advances sndCur-guarded state.
   std::unique_ptr<DataPacket> getNextPacketToSendFromWqe(
-      Wqe& wqe,
-      uint8_t tagNum,
+      const Tag::HeldWqe& heldWqe,
       const SndCurWriteLock& sndCurHeld);
 
   // Move the window past the frames at its head that are resolved -- acked,

@@ -61,6 +61,8 @@ class Tag {
   friend class TagSet;
 
  public:
+  class ScopedLock;
+
   explicit Tag(
       uint32_t qpNum,
       uint8_t tagNum,
@@ -159,16 +161,19 @@ class Tag {
   [[nodiscard]] bool hasPendingWqes() const;
   // Whether this tag holds any unretired read response or atomic ack.
   [[nodiscard]] bool hasResponderSends() const;
-  // Returns whether the post left the sender work to transmit. Caller holds
-  // the Tag semaphore; a post landing on a tag already in error takes the
-  // WQE-retirement guard here to retire settled work.
-  [[nodiscard]] bool processTransmitWqe(std::unique_ptr<Wqe> wqe);
-  // Caller holds the Tag semaphore. Returns the csn to send an RNR-Cancel
-  // for, which is empty whenever none is due: a post the tag flushes, and the
-  // ordinary post that finds no RNR-Cancel request waiting.
+  // Returns whether the post left the sender work to transmit. A post landing
+  // on a tag already in error takes the WQE-retirement guard here to retire
+  // settled work.
+  [[nodiscard]] bool processTransmitWqe(
+      std::unique_ptr<Wqe> wqe,
+      const ScopedLock& tagHeld);
+  // Returns the csn to send an RNR-Cancel for, which is empty whenever none is
+  // due: a post the tag flushes, and the ordinary post that finds no
+  // RNR-Cancel request waiting.
   [[nodiscard]] std::optional<uint16_t> processReceiveWqe(
       std::unique_ptr<ReceiveWqe> wqe,
-      uint32_t mtu);
+      uint32_t mtu,
+      const ScopedLock& tagHeld);
   // Creates a vRWQE for the first received write packet.
   void createVirtualRWqeIfNeeded(
       const uint16_t msn,
@@ -251,8 +256,10 @@ class Tag {
   bool isProbeWqe(const Wqe& wqe) const {
     return !wqe.isVirtual() && isBlockedMsn(wqe.getMsn().value());
   }
-  // Caller holds the Tag semaphore and has built a packet from wqe.
-  void markProbeSentIfBlockedMsn(const Wqe& wqe) {
+  // Caller has built a packet from wqe.
+  void markProbeSentIfBlockedMsn(
+      const Wqe& wqe,
+      const ScopedLock& /*tagHeld*/) {
     if (brnr_.state() == BrnrState::BRNR_PROBING && isProbeWqe(wqe)) {
       brnr_.probeSent();
     }
@@ -360,8 +367,9 @@ class Tag {
   void holdErrorNaks(uint64_t nowNs);
   // Whether this work request's frames must not go back on the wire: it is
   // failing, or its tag is in error and the sender's next visit will mark it.
-  // Read under the Tag's semaphore, which the work request half requires.
-  [[nodiscard]] bool mustStopRetransmitting(const Wqe& wqe) const;
+  [[nodiscard]] bool mustStopRetransmitting(
+      const Wqe& wqe,
+      const ScopedLock& tagHeld) const;
   [[nodiscard]] uint8_t getTagNum() const;
 
   // Returns the WQE corresponding to the given MSN. If the MSN is not found,
@@ -507,12 +515,12 @@ class Tag {
   void flushAllPendingWqesInError(const WqeRetirementGuard& retirementGuard);
 
   // Complete the pending receive WQEs only. A receive has no packet on the
-  // wire to wait for, unlike a send. Caller must hold the Tag semaphore.
+  // wire to wait for, unlike a send.
   void flushPendingReceiveWqesInError(
       const WqeRetirementGuard& retirementGuard);
 
-  // Caller holds the Tag semaphore, has errored the tag and released the
-  // pending-receive lock. Takes the retirement guard itself.
+  // Caller has errored the tag and released the pending-receive lock. Takes
+  // the retirement guard itself.
   void flushReceivesForStrandedCsn(uint16_t csn, ReceiveWqe& rejectedPost);
 
   // Marks this tag's pending work requests failing and completes those already
@@ -524,8 +532,10 @@ class Tag {
   // untouched. The earliest pending WQE not already failing reports `status`,
   // the rest flush, and each reports in posting order once it has no posn
   // outstanding. Returns the number of posns abandoned, for the caller to
-  // subtract from the unsent-posn count. Hold the Tag semaphore.
-  uint32_t markPendingWqesFailing(WorkCompletionStatus status);
+  // subtract from the unsent-posn count.
+  uint32_t markPendingWqesFailing(
+      WorkCompletionStatus status,
+      const ScopedLock& tagHeld);
   // Hand every failing work request with no posn outstanding to in-order
   // completion, whether it holds the error or is flushing behind one.
   // Caller must hold the Tag semaphore and the WQE-retirement guard

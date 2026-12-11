@@ -318,7 +318,9 @@ int32_t Tag::getAcceptedSendQueueEntries() const {
   return acceptedSendWqes_.load(std::memory_order_relaxed);
 }
 
-bool Tag::processTransmitWqe(std::unique_ptr<Wqe> ownedWqe) {
+bool Tag::processTransmitWqe(
+    std::unique_ptr<Wqe> ownedWqe,
+    const ScopedLock& /*tagHeld*/) {
   Wqe& wqe = *CHECK_NOTNULL(ownedWqe.get());
   VLOG(2) << "Tag " << (uint32_t)tagNum_ << " processing WQE: " << wqe;
   // Every way out of here but taking the work on gives the queue entry back,
@@ -449,7 +451,8 @@ void Tag::flushReceivesForStrandedCsn(uint16_t csn, ReceiveWqe& rejectedPost) {
 
 std::optional<uint16_t> Tag::processReceiveWqe(
     std::unique_ptr<ReceiveWqe> ownedWqe,
-    uint32_t mtu) {
+    uint32_t mtu,
+    const ScopedLock& /*tagHeld*/) {
   ReceiveWqe& receiveWqe = *CHECK_NOTNULL(ownedWqe.get());
   VLOG(2) << "Tag " << (uint32_t)tagNum_ << " processing WQE: " << receiveWqe;
   // Every way out of here but taking the work on gives the queue entry back.
@@ -965,7 +968,8 @@ void Tag::holdErrorNaks(uint64_t nowNs) {
   nextErrorNakAtNs_ = nowNs + kErrorNakIntervalNs;
 }
 
-bool Tag::mustStopRetransmitting(const Wqe& wqe) const {
+bool Tag::mustStopRetransmitting(const Wqe& wqe, const ScopedLock& /*tagHeld*/)
+    const {
   return wqe.isFailing() || wqe.hasBeenServed() || isInErrorState();
 }
 
@@ -1314,7 +1318,7 @@ uint32_t Tag::completeWqeThatFailsTheTag(
   return abandonedPosnCount;
 }
 
-uint32_t Tag::failPendingWqesIfInError(const ScopedLock& /*tagHeld*/) {
+uint32_t Tag::failPendingWqesIfInError(const ScopedLock& tagHeld) {
   if (!isInErrorState()) {
     return 0;
   }
@@ -1328,7 +1332,8 @@ uint32_t Tag::failPendingWqesIfInError(const ScopedLock& /*tagHeld*/) {
     return 0;
   }
   // Marking settles a work request whose posns were all unsent.
-  const uint32_t abandonedPosnCount = markPendingWqesFailing(kWrFlushErr);
+  const uint32_t abandonedPosnCount =
+      markPendingWqesFailing(kWrFlushErr, tagHeld);
   // No ack or retransmission scan comes back for a settled work request.
   completeSettledFailedWqes(retirementGuard);
   return abandonedPosnCount;
@@ -1380,7 +1385,9 @@ void Tag::retireCompletedTxWqes(const WqeRetirementGuard& retirementGuard) {
   signalReadAtomicRoom();
 }
 
-uint32_t Tag::markPendingWqesFailing(WorkCompletionStatus status) {
+uint32_t Tag::markPendingWqesFailing(
+    WorkCompletionStatus status,
+    const ScopedLock& /*tagHeld*/) {
   uint32_t abandonedCount = 0;
   {
     auto lockedSpan = msnSpan_.wlock();

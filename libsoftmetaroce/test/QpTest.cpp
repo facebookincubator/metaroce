@@ -3080,7 +3080,7 @@ TEST_F(QpTest, AFailingReadReportsWhenItsRequestFrameIsAcked) {
     auto tagGuard = initialTag->scopedLock();
     auto retirementGuard = initialTag->lockForWqeRetirement();
     initialTag->getIbvQp().state = IBV_QPS_ERR;
-    initialTag->markPendingWqesFailing(kWrRemAccErr);
+    initialTag->markPendingWqesFailing(kWrRemAccErr, tagGuard);
   }
 
   ASSERT_EQ(cq.getNumCompletedWqes(), 0u)
@@ -3182,7 +3182,7 @@ TEST_F(QpTest, AFailingReadIsHeldUntilItsRequestFrameSettles) {
     auto tagGuard = initialTag->scopedLock();
     auto retirementGuard = initialTag->lockForWqeRetirement();
     initialTag->getIbvQp().state = IBV_QPS_ERR;
-    initialTag->markPendingWqesFailing(kWrRemAccErr);
+    initialTag->markPendingWqesFailing(kWrRemAccErr, tagGuard);
     initialTag->completeSettledFailedWqes(retirementGuard);
   }
 
@@ -3232,7 +3232,7 @@ TEST_F(QpTest, AnRtoAbandonsAFailingReadsRequestAndReportsItOnce) {
     auto tagGuard = initialTag->scopedLock();
     auto retirementGuard = initialTag->lockForWqeRetirement();
     initialTag->getIbvQp().state = IBV_QPS_ERR;
-    initialTag->markPendingWqesFailing(kWrRemAccErr);
+    initialTag->markPendingWqesFailing(kWrRemAccErr, tagGuard);
   }
 
   // Checked before the scan retires the wqe, which frees it.
@@ -3304,7 +3304,7 @@ TEST_F(QpTest, AFailingReadWaitsForAnEarlierWorkRequestBeforeReporting) {
     auto tagGuard = initialTag->scopedLock();
     auto retirementGuard = initialTag->lockForWqeRetirement();
     initialTag->getIbvQp().state = IBV_QPS_ERR;
-    initialTag->markPendingWqesFailing(kWrRemAccErr);
+    initialTag->markPendingWqesFailing(kWrRemAccErr, tagGuard);
   }
 
   // The later read settles first.
@@ -3375,7 +3375,7 @@ TEST_F(QpTest, AnUnsentFailingReadIsNotSentAndStillWaitsItsTurn) {
     auto tagGuard = initialTag->scopedLock();
     auto retirementGuard = initialTag->lockForWqeRetirement();
     initialTag->getIbvQp().state = IBV_QPS_ERR;
-    initialTag->markPendingWqesFailing(kWrRemAccErr);
+    initialTag->markPendingWqesFailing(kWrRemAccErr, tagGuard);
   }
 
   EXPECT_FALSE(initialTag->findNextWqe().has_value())
@@ -3670,7 +3670,7 @@ TEST_F(QpTest, AnRtoOnAFailingTagReportsOneErrorAndRetiresTheWorkRequest) {
     // markPendingWqesFailing() is Tag-guarded state; the RTO path takes the
     // Tag itself, so the guard has to be gone before it runs.
     auto tagGuard = initialTag->scopedLock();
-    initialTag->markPendingWqesFailing(kWcRetryExcErr);
+    initialTag->markPendingWqesFailing(kWcRetryExcErr, tagGuard);
   }
 
   flow->prepareRetxPacketsIfAny(true /*isRtoEvent*/);
@@ -12346,7 +12346,7 @@ TEST_F(QpTest, AnAckIsProcessedForATagThatHasFailed) {
   auto tag = qp.getTag(kMetaRoceInitialTag);
   {
     auto tagGuard = tag->scopedLock();
-    tag->markPendingWqesFailing(kWrRemAccErr);
+    tag->markPendingWqesFailing(kWrRemAccErr, tagGuard);
   }
   ASSERT_NE(wqe->getOutstandingPosnCount(), 0u)
       << "the packet on the wire must still be outstanding after marking";
