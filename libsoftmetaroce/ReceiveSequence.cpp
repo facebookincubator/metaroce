@@ -55,7 +55,7 @@ void ReceiveSequence::noteInFlight(uint16_t msn) {
   if (after(
           static_cast<uint16_t>(msn - delivered_.size()),
           cumulativeDelivered_)) {
-    delivered_.resize(
+    delivered_.extend(
         std::min<size_t>(
             static_cast<uint16_t>(msn - cumulativeDelivered_) * 2, UINT16_MAX),
         false);

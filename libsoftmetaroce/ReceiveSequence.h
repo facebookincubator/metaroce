@@ -16,9 +16,9 @@
 
 #pragma once
 
+#include <libsoftmetaroce/RingDeque.h>
 #include <libsoftmetaroce/SequenceNumbers.h>
 #include <cstdint>
-#include <deque>
 
 namespace libsoftmetaroce {
 
@@ -52,7 +52,7 @@ class ReceiveSequence {
  private:
   uint16_t cumulativeDelivered_;
   // Front stands for cumulativeDelivered_ + 1, which has not been delivered.
-  std::deque<bool> delivered_{false};
+  RingDeque<bool> delivered_{false};
   uint16_t nextCsn_;
   uint16_t cumulativeCompletedCsn_;
 };
