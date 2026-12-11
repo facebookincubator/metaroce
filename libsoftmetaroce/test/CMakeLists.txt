@@ -47,6 +47,7 @@ set(LSMR_TEST_SRCS
     EgressProfileTest.cpp
     EsunEncapsulationTest.cpp
     EsunProfileTest.cpp
+    RingDequeTest.cpp
     EthernetEncapsulationTest.cpp
     FastStartTest.cpp
     FlowActivationTest.cpp
