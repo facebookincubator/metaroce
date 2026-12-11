@@ -70,6 +70,7 @@
 
 DECLARE_bool(libsoftmetaroce_single_owner_tx);
 DECLARE_uint32(libsoftmetaroce_initial_est_rtt_us);
+DECLARE_uint32(libsoftmetaroce_port_ready_debounce_us);
 
 namespace libsoftmetaroce {
 
@@ -435,6 +436,7 @@ class Qp {
   }
 
   void updateRemoteActivePortSet(uint16_t reportedPortSet);
+  void updateRemoteActivePortSet(uint16_t reportedPortSet, uint64_t nowNs);
 
   [[nodiscard]] uint16_t getRemoteActivePortSet() const {
     return remoteActivePortSet_;
@@ -1008,7 +1010,6 @@ class Qp {
   // computation on the timer and sender threads.
   folly::Synchronized<RttEstimate, std::mutex> qpRtt_;
 
-  static constexpr uint64_t kPortReadyDebounceNs = 5'000'000;
   // Receiver writes, Sender reads
   std::atomic<uint16_t> remoteActivePortSet_{0};
   uint64_t lastPortDownNs_{0}; // debounce: time any port last went down

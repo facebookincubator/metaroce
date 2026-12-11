@@ -11897,6 +11897,73 @@ TEST_F(QpTest, FailoverRestoresOriginalPairWhenRemoteRecovers) {
       << "restored flow should target the original remote address";
 }
 
+TEST_F(QpTest, RemotePortReadyDebounceUsesQpRttByDefault) {
+  gflags::FlagSaver flagSaver;
+  FLAGS_libsoftmetaroce_port_ready_debounce_us = 0;
+  const auto local0 = folly::IPAddress("fc00::1");
+  const auto local1 = folly::IPAddress("fc00::2");
+  const auto remote0 = folly::IPAddress("fc00::101");
+  const auto remote1 = folly::IPAddress("fc00::102");
+  const auto entry = makeUdpEntry();
+
+  Qp multiQp{30, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
+  multiQp.setMtu(mtu);
+  multiQp.addPortPair(0, local0, entry, 0, remote0);
+  multiQp.addPortPair(1, local1, entry, 1, remote1);
+  constexpr uint32_t kQpRttNs = 20'000;
+  multiQp.updateQpRtt(kQpRttNs);
+  ASSERT_EQ(multiQp.getEstQpRttNs(), kQpRttNs)
+      << "precondition: QP RTT estimate equals the injected 20 us sample";
+
+  constexpr uint64_t kDownAtNs = 1'000'000;
+  multiQp.updateRemoteActivePortSet(0x3, kDownAtNs - 10'000);
+  multiQp.updateRemoteActivePortSet(0x2, kDownAtNs);
+  ASSERT_EQ(multiQp.getRemoteActivePortSet(), 0x2)
+      << "precondition: link-down is accepted immediately";
+
+  multiQp.updateRemoteActivePortSet(0x3, kDownAtNs + kQpRttNs - 1);
+  EXPECT_EQ(multiQp.getRemoteActivePortSet(), 0x2)
+      << "a ready report within one estimated QP RTT of link-down must be "
+         "debounced to avoid reacting to stale in-flight ACKs";
+
+  multiQp.updateRemoteActivePortSet(0x3, kDownAtNs + kQpRttNs);
+  EXPECT_EQ(multiQp.getRemoteActivePortSet(), 0x3)
+      << "once one estimated QP RTT has elapsed, remote port recovery must be "
+         "accepted so flows can return promptly";
+}
+
+TEST_F(QpTest, RemotePortReadyDebounceHonorsConfiguredFloor) {
+  gflags::FlagSaver flagSaver;
+  constexpr uint32_t kFloorUs = 100;
+  FLAGS_libsoftmetaroce_port_ready_debounce_us = kFloorUs;
+  const auto local0 = folly::IPAddress("fc00::1");
+  const auto local1 = folly::IPAddress("fc00::2");
+  const auto remote0 = folly::IPAddress("fc00::101");
+  const auto remote1 = folly::IPAddress("fc00::102");
+  const auto entry = makeUdpEntry();
+
+  Qp multiQp{30, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
+  multiQp.setMtu(mtu);
+  multiQp.addPortPair(0, local0, entry, 0, remote0);
+  multiQp.addPortPair(1, local1, entry, 1, remote1);
+  constexpr uint32_t kQpRttNs = 20'000;
+  multiQp.updateQpRtt(kQpRttNs);
+
+  constexpr uint64_t kDownAtNs = 1'000'000;
+  multiQp.updateRemoteActivePortSet(0x3, kDownAtNs - 10'000);
+  multiQp.updateRemoteActivePortSet(0x2, kDownAtNs);
+
+  multiQp.updateRemoteActivePortSet(0x3, kDownAtNs + 50'000);
+  EXPECT_EQ(multiQp.getRemoteActivePortSet(), 0x2)
+      << "a configured debounce floor larger than QP RTT must hold off "
+         "recovery until the floor elapses";
+
+  multiQp.updateRemoteActivePortSet(0x3, kDownAtNs + kFloorUs * kNsPerUs);
+  EXPECT_EQ(multiQp.getRemoteActivePortSet(), 0x3)
+      << "once the configured debounce floor elapses, remote port recovery "
+         "must be accepted";
+}
+
 TEST_F(QpTest, FailoverPrefersSameLocalPortWhenAvailable) {
   // When the current local port can still reach another active remote, failover
   // stays on that local port instead of switching to a different one.

@@ -58,6 +58,13 @@ DEFINE_uint32(
     "reached, a single line notes the suppression; raise this flag to log "
     "more.");
 
+DEFINE_uint32(
+    libsoftmetaroce_port_ready_debounce_us,
+    0,
+    "Minimum duration in microseconds after a remote port goes not-ready "
+    "before accepting a transition back to ready (effective debounce is "
+    "max(this floor, estimated QP RTT)).");
+
 namespace libsoftmetaroce {
 
 namespace {
@@ -806,6 +813,10 @@ void Qp::updateRcnActiveState(uint32_t incomingRateHint) {
 }
 
 void Qp::updateRemoteActivePortSet(uint16_t reportedPortSet) {
+  updateRemoteActivePortSet(reportedPortSet, getNowNs64());
+}
+
+void Qp::updateRemoteActivePortSet(uint16_t reportedPortSet, uint64_t nowNs) {
   if (reportedPortSet == 0) {
     return;
   }
@@ -814,7 +825,6 @@ void Qp::updateRemoteActivePortSet(uint16_t reportedPortSet) {
     validMask |= static_cast<uint16_t>(1u << port.id);
   }
   reportedPortSet &= validMask;
-  const auto nowNs = getNowNs64();
   const uint16_t stored = remoteActivePortSet_;
   const uint16_t wentDown = stored & ~reportedPortSet;
   const uint16_t cameUp = ~stored & reportedPortSet;
@@ -823,8 +833,12 @@ void Qp::updateRemoteActivePortSet(uint16_t reportedPortSet) {
     lastPortDownNs_ = nowNs;
   }
   if (cameUp) {
-    const uint64_t elapsed = nowNs - lastPortDownNs_;
-    if (lastPortDownNs_ == 0 || elapsed >= kPortReadyDebounceNs) {
+    const uint64_t floorNs =
+        uint64_t{FLAGS_libsoftmetaroce_port_ready_debounce_us} * kNsPerUs;
+    const uint64_t debounceNs = std::max<uint64_t>(floorNs, getEstQpRttNs());
+    const uint64_t elapsed =
+        nowNs >= lastPortDownNs_ ? nowNs - lastPortDownNs_ : 0;
+    if (lastPortDownNs_ == 0 || elapsed >= debounceNs) {
       accepted |= cameUp;
     }
   }
