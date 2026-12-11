@@ -307,8 +307,8 @@ class RtoRepathTest : public QpTestBase, public WithParamInterface<bool> {
   void applyAck(Qp& target, const AckHeader& ack) {
     if (target.usesSingleOwnerRxRing()) {
       {
-        auto receiveGuard = std::unique_lock(target.receiveLock());
-        target.enqueueReceivedAck(0, ack, steadyNowNs());
+        const Qp::ReceiveLock receiveGuard(target.receiveLock());
+        target.enqueueReceivedAck(0, ack, steadyNowNs(), receiveGuard);
       }
       target.applyHandedOffAcks();
     } else {

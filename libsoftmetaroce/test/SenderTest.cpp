@@ -2671,7 +2671,10 @@ TEST_F(SenderTest, SingleOwnerTxEnqueuedAckIsAppliedBySenderDrain) {
 
   // Hand the ACK to the QP the way the receiver does: a steady-clock receipt
   // time already in the past, so the receipt-to-process wait is positive.
-  qp->enqueueReceivedAck(flowId, ackHeader, steadyNowNs() - 1000);
+  {
+    const Qp::ReceiveLock recvGuard(qp->receiveLock());
+    qp->enqueueReceivedAck(flowId, ackHeader, steadyNowNs() - 1000, recvGuard);
+  }
 
   EXPECT_EQ(txState.sndUna, 0)
       << "enqueueReceivedAck must defer application: the receiver hands the ACK "

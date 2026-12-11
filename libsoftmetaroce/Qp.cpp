@@ -1063,7 +1063,9 @@ void Qp::scheduleRnrCancelPacket(uint8_t tag, uint16_t postedCsn) {
   signalAckReadyAsync();
 }
 
-bool Qp::enqueueRxEvent(PendingRxEvent&& event) {
+bool Qp::enqueueRxEvent(
+    PendingRxEvent&& event,
+    const ReceiveLock& /*receiveLockHeld*/) {
   DCHECK(pendingRxEvents_)
       << "enqueueing a received event requires the single-owner ring; callers "
          "gate on usesSingleOwnerRxRing()";
@@ -1077,10 +1079,12 @@ bool Qp::enqueueRxEvent(PendingRxEvent&& event) {
 void Qp::enqueueReceivedAck(
     uint16_t flowId,
     const AckHeader& ack,
-    uint64_t recvNowNs) {
+    uint64_t recvNowNs,
+    const ReceiveLock& receiveLockHeld) {
   if (enqueueRxEvent(
           PendingAck{
-              .ackHeader = ack, .flowId = flowId, .recvNowNs = recvNowNs})) {
+              .ackHeader = ack, .flowId = flowId, .recvNowNs = recvNowNs},
+          receiveLockHeld)) {
     soAcksEnqueued_.fetch_add(1, std::memory_order_relaxed);
     return;
   }
@@ -1091,8 +1095,10 @@ void Qp::enqueueReceivedAck(
          "non-cumulative NAK/HRNR/BRNR/SACK rely on the retransmit timer";
 }
 
-void Qp::enqueueReceivedRnrCancel(const RnrCancelHeader& rnrCancel) {
-  if (enqueueRxEvent(rnrCancel)) {
+void Qp::enqueueReceivedRnrCancel(
+    const RnrCancelHeader& rnrCancel,
+    const ReceiveLock& receiveLockHeld) {
+  if (enqueueRxEvent(rnrCancel, receiveLockHeld)) {
     soRnrCancelsEnqueued_.fetch_add(1, std::memory_order_relaxed);
     return;
   }

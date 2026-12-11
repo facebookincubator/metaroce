@@ -355,16 +355,21 @@ TEST_F(NakTest, EveryFrameNakdOffABadFlowReappearsOnTheLiveFlow) {
     const uint16_t msn = dataHeader.getMsn();
     const uint32_t timestamp = dataHeader.getTimestamp();
 
+    const Qp::ReceiveLock recvGuard(qp->receiveLock());
     if (flowId == kLiveFlowId) {
       posnOnLiveFlow.insert(posn);
       qp->enqueueReceivedAck(
-          flowId, buildAck(fsn, timestamp), simulatedProcessedAtNs(timestamp));
+          flowId,
+          buildAck(fsn, timestamp),
+          simulatedProcessedAtNs(timestamp),
+          recvGuard);
     } else {
       posnNakdOffBadFlows.insert(posn);
       qp->enqueueReceivedAck(
           flowId,
           buildNakFlowIdError(fsn, msn, timestamp),
-          simulatedProcessedAtNs(timestamp));
+          simulatedProcessedAtNs(timestamp),
+          recvGuard);
     }
   }
 

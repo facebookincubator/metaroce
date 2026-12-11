@@ -2241,7 +2241,8 @@ static void testPostSentWqe(bool singleOwnerTx) {
                                .setTimestamp(nowNs)
                                .build();
     if (qp->usesSingleOwnerRxRing()) {
-      qp->enqueueReceivedAck(flowId, ackHeader, steadyNowNs());
+      const Qp::ReceiveLock recvGuard(qp->receiveLock());
+      qp->enqueueReceivedAck(flowId, ackHeader, steadyNowNs(), recvGuard);
     } else {
       auto inlineAckGuard = qp->lockForInlineAckApply();
       qp->getTxFlowById(flowId)->processAckPacket(

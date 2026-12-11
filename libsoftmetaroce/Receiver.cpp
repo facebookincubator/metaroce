@@ -169,7 +169,7 @@ std::unique_ptr<Packet> Receiver::onQpPacket(
 void Receiver::onAck(
     Qp& qp,
     const Packet& packet,
-    const QpReceiveLock& /*receiveLockHeld*/) noexcept {
+    const QpReceiveLock& receiveLockHeld) noexcept {
   if (!qp.hasCompletedReceiveSetup()) {
     // No data has been sent yet, so this ACK is not for this QP.
     return;
@@ -195,7 +195,7 @@ void Receiver::onAck(
     // diagnostic, so it is on the steady clock; RTT is measured against the
     // echoed protocol timestamp when the ACK is applied. The receiver does
     // not touch TX state in this mode.
-    qp.enqueueReceivedAck(flowId, rxAckHeader, steadyNowNs());
+    qp.enqueueReceivedAck(flowId, rxAckHeader, steadyNowNs(), receiveLockHeld);
   } else {
     // Applied here, on transmit state the sender writes at its own visit;
     // the QP-wide lock is what keeps the two from doing so at once.
@@ -255,7 +255,7 @@ std::unique_ptr<AckPacket> Receiver::onData(
 void Receiver::onRnrCancel(
     Qp& qp,
     const Packet& packet,
-    const QpReceiveLock& /*receiveLockHeld*/) noexcept {
+    const QpReceiveLock& receiveLockHeld) noexcept {
   const auto qpn = packet.getBaseHeader().getDstQp();
   const RnrCancelPacket& rnrCancel =
       *CHECK_NOTNULL(dynamic_cast<const RnrCancelPacket*>(&packet));
@@ -273,7 +273,7 @@ void Receiver::onRnrCancel(
   }
   if (qp.usesSingleOwnerRxRing()) {
     // The cancel stays ordered behind an HRNR that may still be on the ring.
-    qp.enqueueReceivedRnrCancel(rnrCancelHeader);
+    qp.enqueueReceivedRnrCancel(rnrCancelHeader, receiveLockHeld);
   } else {
     qp.applyRnrCancel(
         rnrCancelHeader.getTag(), rnrCancelHeader.getPostedCsn(), getNowNs());

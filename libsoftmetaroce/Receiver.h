@@ -86,7 +86,7 @@ class Receiver : public folly::NonCopyableNonMovable {
   // map and in-flight onPacket() calls return.
   Qp* findQp(uint32_t qpn);
 
-  using QpReceiveLock = std::lock_guard<std::mutex>;
+  using QpReceiveLock = Qp::ReceiveLock;
 
   std::unique_ptr<PingPacket> onControlPacket(IngressPacket& ingress) noexcept;
 

@@ -788,12 +788,19 @@ class Qp {
   std::unique_ptr<struct EgressPacket> getNextDataPacketToSend();
   std::unique_ptr<struct EgressPacket> getNextAckOrRnrCancelToSend();
 
+  using ReceiveLock = std::lock_guard<std::mutex>;
+
   // Enqueue a received ACK or RNR-cancel for the sender to apply at its next
-  // arbiter visit. Callers must hold receiveLock_ -- it keeps this QP's
-  // received-event ring single-producer.
-  void
-  enqueueReceivedAck(uint16_t flowId, const AckHeader& ack, uint64_t recvNowNs);
-  void enqueueReceivedRnrCancel(const RnrCancelHeader& rnrCancel);
+  // arbiter visit. receiveLock_ keeps this QP's received-event ring
+  // single-producer.
+  void enqueueReceivedAck(
+      uint16_t flowId,
+      const AckHeader& ack,
+      uint64_t recvNowNs,
+      const ReceiveLock& receiveLockHeld);
+  void enqueueReceivedRnrCancel(
+      const RnrCancelHeader& rnrCancel,
+      const ReceiveLock& receiveLockHeld);
 
   [[nodiscard]] bool usesSingleOwnerRxRing() const {
     return pendingRxEvents_ != nullptr;
@@ -893,7 +900,9 @@ class Qp {
   // Received-event ring.
   // Returns false if the ring was full; the caller counts the loss for its
   // event kind.
-  bool enqueueRxEvent(PendingRxEvent&& event);
+  bool enqueueRxEvent(
+      PendingRxEvent&& event,
+      const ReceiveLock& receiveLockHeld);
 
   // RCN rate hinting.
   void deactivateRcn();

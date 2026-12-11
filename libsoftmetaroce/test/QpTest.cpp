@@ -6167,8 +6167,11 @@ TEST_F(QpTest, ReceivedAckRingCountsWhatItDrops) {
 
   // Enqueue past the ring's depth without ever visiting the sender, so nothing
   // drains. The overrun has to be counted for teardown to report it.
-  for (uint32_t i = 0; i < kPendingRxEventsCapacity + 8; ++i) {
-    qp.enqueueReceivedAck(0 /*flowId*/, ack, 0 /*recvNowNs*/);
+  {
+    const Qp::ReceiveLock recvGuard(qp.receiveLock());
+    for (uint32_t i = 0; i < kPendingRxEventsCapacity + 8; ++i) {
+      qp.enqueueReceivedAck(0 /*flowId*/, ack, 0 /*recvNowNs*/, recvGuard);
+    }
   }
 
   EXPECT_GT(qp.getAcksDroppedOnFullRing(), 0u)
@@ -6184,11 +6187,16 @@ TEST_F(QpTest, RnrCancelIsAppliedAtTheSendersVisitNotOnReceipt) {
       << "the ring must exist on this QP for the cancel to be deferred at all";
 
   qp.enterHrnrBlock(60 * 1000 * 1000 /*60s*/);
-  qp.enqueueReceivedRnrCancel(RnrCancelHeader(
-      0 /*flowsAvailable*/,
-      kMetaRoceInitialTag,
-      0 /*postedCsn*/,
-      0 /*rateHints*/));
+  {
+    const Qp::ReceiveLock recvGuard(qp.receiveLock());
+    qp.enqueueReceivedRnrCancel(
+        RnrCancelHeader(
+            0 /*flowsAvailable*/,
+            kMetaRoceInitialTag,
+            0 /*postedCsn*/,
+            0 /*rateHints*/),
+        recvGuard);
+  }
   EXPECT_EQ(qp.getHrnrState(), HrnrState::HRNR_BLOCKED_TX)
       << "the sender applies an enqueued RNR-cancel at its next arbiter visit, "
          "so the block still stands until it drains";
@@ -6232,12 +6240,17 @@ TEST_F(QpTest, RnrCancelQueuedBehindAnHrnrIsAppliedAfterIt) {
           .setCumulRespDeliveredMsn(sentWqe->getMsn().value())
           .setTimestamp(0)
           .build();
-  qp.enqueueReceivedAck(0 /*flowId*/, hrnr, 0 /*recvNowNs*/);
-  qp.enqueueReceivedRnrCancel(RnrCancelHeader(
-      0 /*flowsAvailable*/,
-      kMetaRoceInitialTag,
-      0 /*postedCsn*/,
-      0 /*rateHints*/));
+  {
+    const Qp::ReceiveLock recvGuard(qp.receiveLock());
+    qp.enqueueReceivedAck(0 /*flowId*/, hrnr, 0 /*recvNowNs*/, recvGuard);
+    qp.enqueueReceivedRnrCancel(
+        RnrCancelHeader(
+            0 /*flowsAvailable*/,
+            kMetaRoceInitialTag,
+            0 /*postedCsn*/,
+            0 /*rateHints*/),
+        recvGuard);
+  }
 
   // A sender visit, as the arbiter callback runs it: drain what the receiver
   // handed off, then send.
