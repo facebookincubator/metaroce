@@ -28,7 +28,6 @@
 
 struct ClientParams {
   std::vector<std::string> servers;
-  std::vector<uint32_t> messageSize;
   std::vector<int> ports;
   std::vector<int> cos;
   std::vector<enum ibv_mtu> mtus;

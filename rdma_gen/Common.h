@@ -95,7 +95,6 @@ struct RcQpContext {
 
   uint32_t base_send_flags = 0;
   std::vector<uint32_t> max_inline_data;
-  int pending{};
 
 #ifndef NO_CUDA
   // Only relevant for GPU RDMA
