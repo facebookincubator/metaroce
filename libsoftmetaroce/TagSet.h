@@ -226,24 +226,28 @@ class TagSet {
   // work to fail.
   void notifySenderTagEnteredError();
 
-  // Both add paths, with stateLock_ already held. Returns the inserted Tag.
-  Tag* addWithLockHeld(
+  using StateLock = std::scoped_lock<folly::MicroLock>;
+
+  // Both add paths. Returns the inserted Tag.
+  Tag* add(
       uint8_t tagNum,
       CompletionQueue* sendCq,
       CompletionQueue* recvCq,
       struct ibv_qp* ibvQp,
       bool sqSigAll,
       uint32_t maxInlineData,
-      uint32_t sendQueueDepth = kMaxQpWorkRequests,
-      uint32_t receiveQueueDepth = kMaxQpWorkRequests,
-      SharedReceiveQueue* FOLLY_NULLABLE sharedReceiveQueue = nullptr);
+      uint32_t sendQueueDepth,
+      uint32_t receiveQueueDepth,
+      SharedReceiveQueue* FOLLY_NULLABLE sharedReceiveQueue,
+      const StateLock& stateLockHeld);
   // Rejects what no Tag can be built from, before any lock is taken.
   void throwIfCannotAdd(
       uint8_t tagNum,
       CompletionQueue* sendCq,
       struct ibv_qp* ibvQp) const;
-  // Whether every Tag is in this state. Caller holds stateLock_.
-  [[nodiscard]] bool allTagsInStateWithLockHeld(ibv_qp_state state) const;
+  [[nodiscard]] bool allTagsInState(
+      ibv_qp_state state,
+      const StateLock& stateLockHeld) const;
   [[nodiscard]] std::optional<std::pair<Wqe*, Tag*>> peekNextWqe();
   [[nodiscard]] std::optional<std::pair<Wqe*, Tag*>> findNextWqeToSend();
   static Tag& asSchedulable(TagsByNum::value_type& entry);

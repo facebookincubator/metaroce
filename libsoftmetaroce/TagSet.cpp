@@ -75,8 +75,7 @@ void TagSet::add(
     SharedReceiveQueue* FOLLY_NULLABLE sharedReceiveQueue) {
   throwIfCannotAdd(tagNum, sendCq, ibvQp);
   std::scoped_lock lock(stateLock_);
-  addWithLockHeld(
-      tagNum,
+  add(tagNum,
       sendCq,
       recvCq,
       ibvQp,
@@ -84,7 +83,8 @@ void TagSet::add(
       maxInlineData,
       sendQueueDepth,
       receiveQueueDepth,
-      sharedReceiveQueue);
+      sharedReceiveQueue,
+      lock);
 }
 
 Tag* FOLLY_NULLABLE TagSet::addIfAllTagsInReset(
@@ -99,10 +99,10 @@ Tag* FOLLY_NULLABLE TagSet::addIfAllTagsInReset(
     SharedReceiveQueue* FOLLY_NULLABLE sharedReceiveQueue) {
   throwIfCannotAdd(tagNum, sendCq, ibvQp);
   std::scoped_lock lock(stateLock_);
-  if (!allTagsInStateWithLockHeld(IBV_QPS_RESET)) {
+  if (!allTagsInState(IBV_QPS_RESET, lock)) {
     return nullptr;
   }
-  return addWithLockHeld(
+  return add(
       tagNum,
       sendCq,
       recvCq,
@@ -111,10 +111,11 @@ Tag* FOLLY_NULLABLE TagSet::addIfAllTagsInReset(
       maxInlineData,
       sendQueueDepth,
       receiveQueueDepth,
-      sharedReceiveQueue);
+      sharedReceiveQueue,
+      lock);
 }
 
-Tag* TagSet::addWithLockHeld(
+Tag* TagSet::add(
     uint8_t tagNum,
     CompletionQueue* sendCq,
     CompletionQueue* recvCq,
@@ -123,7 +124,8 @@ Tag* TagSet::addWithLockHeld(
     uint32_t maxInlineData,
     uint32_t sendQueueDepth,
     uint32_t receiveQueueDepth,
-    SharedReceiveQueue* FOLLY_NULLABLE sharedReceiveQueue) {
+    SharedReceiveQueue* FOLLY_NULLABLE sharedReceiveQueue,
+    const StateLock& /*stateLockHeld*/) {
   const auto pos = std::lower_bound(
       tags_.begin(), tags_.end(), tagNum, [](const auto& tag, uint8_t num) {
         return tag->getTagNum() < num;
@@ -524,10 +526,12 @@ void TagSet::failWqesOfTagsInError() {
 
 bool TagSet::allTagsInState(ibv_qp_state state) const {
   std::scoped_lock lock(stateLock_);
-  return allTagsInStateWithLockHeld(state);
+  return allTagsInState(state, lock);
 }
 
-bool TagSet::allTagsInStateWithLockHeld(ibv_qp_state state) const {
+bool TagSet::allTagsInState(
+    ibv_qp_state state,
+    const StateLock& /*stateLockHeld*/) const {
   return std::all_of(tags_.begin(), tags_.end(), [state](const auto& tag) {
     return loadQpState(tag->getIbvQp()) == state;
   });
