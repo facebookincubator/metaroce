@@ -367,7 +367,9 @@ void TxFlow::releaseCanceledRetransmissionTimer() {
   qpRetxTimer_ = nullptr;
 }
 
-std::optional<uint16_t> TxFlow::getTrackerOffset(uint16_t fsn) const {
+std::optional<uint16_t> TxFlow::getTrackerOffset(
+    uint16_t fsn,
+    const SndCurWriteLock& /*sndCurHeld*/) const {
   const uint16_t offset = fsn - txState_.sndUna;
   if (before(fsn, txState_.sndUna) || offset >= txState_.tracker.size()) {
     return std::nullopt;
@@ -394,7 +396,7 @@ std::unique_ptr<DataPacket> TxFlow::tryGetRetransmissionPacket(
     // snd_una is cumulative and says nothing about the frames behind it: one
     // selectively acked is delivered, and its WQE may since have been freed.
     const uint16_t fsn = retxPacket->getDataHeader().getFsn();
-    const auto offsetInTracker = getTrackerOffset(fsn);
+    const auto offsetInTracker = getTrackerOffset(fsn, sndCurHeld);
     if (!offsetInTracker.has_value()) {
       VLOG(2) << "Dropping queued retx packet for qp: " << qp_.getLocalQpNum()
               << " fsn: " << fsn << " which the tracker no longer holds";
@@ -732,8 +734,8 @@ void TxFlow::processNakFlowIdError(SndCurWriteLock sndCurHeld) {
 
 std::optional<TxFlow::MessageId> TxFlow::getOutstandingFrameMessage(
     uint16_t fsn,
-    const SndCurWriteLock& /*sndCurHeld*/) const {
-  const auto offsetInTracker = getTrackerOffset(fsn);
+    const SndCurWriteLock& sndCurHeld) const {
+  const auto offsetInTracker = getTrackerOffset(fsn, sndCurHeld);
   if (!offsetInTracker.has_value()) {
     return std::nullopt;
   }
@@ -1240,8 +1242,7 @@ void TxFlow::processAckPacket(const AckHeader& ack, uint32_t nowNs) {
     }
     *lockedSndCur =
         after(txState_.sndUna, *lockedSndCur) ? txState_.sndUna : *lockedSndCur;
-    numRetiredAbandonedFrames +=
-        retireResolvedFramesAtWindowHead(*lockedSndCur);
+    numRetiredAbandonedFrames += retireResolvedFramesAtWindowHead(lockedSndCur);
 
     txState_.maxAckdFsn = after(ack.getMaxRcvdFsn(), txState_.maxAckdFsn)
         ? ack.getMaxRcvdFsn()
@@ -1249,7 +1250,7 @@ void TxFlow::processAckPacket(const AckHeader& ack, uint32_t nowNs) {
 
     bool hasSackHoles = after(txState_.maxAckdFsn, *lockedSndCur);
     shouldSackRetransmit =
-        hasSackHoles && isAllowedToFastRetransmit(*lockedSndCur);
+        hasSackHoles && isAllowedToFastRetransmit(lockedSndCur);
     partialRto = txState_.rtoRecoveryEnd &&
         before(*lockedSndCur, *txState_.rtoRecoveryEnd);
     if (!partialRto) {
@@ -1385,7 +1386,8 @@ void TxFlow::processAckPacket(const AckHeader& ack, uint32_t nowNs) {
   }
 }
 
-uint16_t TxFlow::retireResolvedFramesAtWindowHead(uint16_t& sndCur) {
+uint16_t TxFlow::retireResolvedFramesAtWindowHead(
+    SndCurWriteLock& lockedSndCur) {
   uint16_t retiredCount = 0;
   uint16_t abandonedCount = 0;
   while (!txState_.tracker.empty() && txState_.tracker.front().isResolved()) {
@@ -1400,7 +1402,8 @@ uint16_t TxFlow::retireResolvedFramesAtWindowHead(uint16_t& sndCur) {
   }
 
   txState_.sndUna += retiredCount;
-  sndCur = after(txState_.sndUna, sndCur) ? txState_.sndUna : sndCur;
+  *lockedSndCur =
+      after(txState_.sndUna, *lockedSndCur) ? txState_.sndUna : *lockedSndCur;
   VLOG(1) << "Retired " << retiredCount
           << " resolved frame(s) on qp: " << qp_.getLocalQpNum()
           << " flow: " << flowId_ << " advancing una to " << txState_.sndUna;
@@ -1448,7 +1451,7 @@ uint16_t TxFlow::prepareRetxPacketsIfAny(
     const auto cursorLimit = isRtoEvent ? txState_.sndNxt
         : newlyAckedDuringRto > 0
         ? txState_.rtoRecoveryEnd.value_or(txState_.sndUna)
-        : sackRetxCursorLimit();
+        : sackRetxCursorLimit(lockedSndCur);
     for (; before(*lockedSndCur, cursorLimit); (*lockedSndCur)++) {
       // If sndCur is before cursorLimit and it is not acked, it can be
       // assumed lost.
@@ -1523,7 +1526,7 @@ uint16_t TxFlow::prepareRetxPacketsIfAny(
         break;
       }
     }
-    numRetiredAbandonedFrames = retireResolvedFramesAtWindowHead(*lockedSndCur);
+    numRetiredAbandonedFrames = retireResolvedFramesAtWindowHead(lockedSndCur);
     if (txState_.rtoRecoveryEnd &&
         !before(*lockedSndCur, *txState_.rtoRecoveryEnd)) {
       txState_.rtoRecoveryEnd.reset();
@@ -1585,7 +1588,8 @@ uint16_t TxFlow::countSackedPackets(uint16_t sndCur) const {
       [](const auto& t) { return t.isAcked(); }));
 }
 
-bool TxFlow::isAllowedToFastRetransmit(uint16_t sndCur) const {
+bool TxFlow::isAllowedToFastRetransmit(
+    const SndCurWriteLock& lockedSndCur) const {
   switch (sackRetxConfig_.mode) {
     case SackRetransmissionMode::IMMEDIATE:
       return true;
@@ -1593,11 +1597,12 @@ bool TxFlow::isAllowedToFastRetransmit(uint16_t sndCur) const {
       return false;
     case SackRetransmissionMode::COUNT_BASED_PWND: {
       auto fwnd = getQp().congestionController_->getFwnd(flowId_);
-      return countSackedPackets(sndCur) > fwnd * sackRetxConfig_.fraction;
+      return countSackedPackets(*lockedSndCur) >
+          fwnd * sackRetxConfig_.fraction;
     }
     case SackRetransmissionMode::DISTANCE_BASED_PWND: {
       auto fwnd = getQp().congestionController_->getFwnd(flowId_);
-      return static_cast<uint16_t>(txState_.maxAckdFsn - sndCur) >
+      return static_cast<uint16_t>(txState_.maxAckdFsn - *lockedSndCur) >
           fwnd * sackRetxConfig_.fraction;
     }
   }
@@ -1606,7 +1611,8 @@ bool TxFlow::isAllowedToFastRetransmit(uint16_t sndCur) const {
              << static_cast<int>(sackRetxConfig_.mode);
 }
 
-uint16_t TxFlow::sackRetxCursorLimit() const {
+uint16_t TxFlow::sackRetxCursorLimit(
+    const SndCurWriteLock& /*sndCurHeld*/) const {
   auto fwnd = getQp().congestionController_->getFwnd(flowId_);
   auto window = static_cast<uint16_t>(fwnd * sackRetxConfig_.fraction);
   LOG_FIRST_N(INFO, 50) << "sackRetxCursorLimit flowId=" << flowId_

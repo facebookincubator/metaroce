@@ -280,14 +280,16 @@ class TxFlow : public Flow {
 
   // Move the window past the frames at its head that are resolved -- acked,
   // BRNR'd or abandoned. Leaving any of them stalls snd_una behind work that
-  // is already resolved. Caller must hold sndCur.wlock().
+  // is already resolved.
   // Returns how many of the retired frames were abandoned rather than
   // acknowledged; the caller returns their share of the window.
-  uint16_t retireResolvedFramesAtWindowHead(uint16_t& sndCur);
+  uint16_t retireResolvedFramesAtWindowHead(SndCurWriteLock& lockedSndCur);
 
   // Offset of an fsn within the tracker, empty when it falls outside the
-  // window. Caller must hold sndCur.
-  [[nodiscard]] std::optional<uint16_t> getTrackerOffset(uint16_t fsn) const;
+  // window.
+  [[nodiscard]] std::optional<uint16_t> getTrackerOffset(
+      uint16_t fsn,
+      const SndCurWriteLock& sndCurHeld) const;
 
   // One queued retransmission, or nullptr if none is waiting. Takes the queue
   // lock alone, so the caller can ask under the Tag whether the frame is still
@@ -321,13 +323,13 @@ class TxFlow : public Flow {
 
   // Check whether SACK-based retransmission should trigger based on the
   // configured SackRetransmissionMode.
-  bool isAllowedToFastRetransmit(uint16_t sndCur) const;
+  bool isAllowedToFastRetransmit(const SndCurWriteLock& lockedSndCur) const;
 
   // Compute the cursor limit for SACK-triggered retransmission.
   // IMMEDIATE: retransmit all unacked up to maxAckdFsn.
   // COUNT/DISTANCE_BASED_PWND: retransmit only packets outside the
   // reordering tolerance window (maxAckdFsn - fwnd*fraction).
-  uint16_t sackRetxCursorLimit() const;
+  uint16_t sackRetxCursorLimit(const SndCurWriteLock& sndCurHeld) const;
 
   // Injected dependency.
   Timer* qpRetxTimer_;
