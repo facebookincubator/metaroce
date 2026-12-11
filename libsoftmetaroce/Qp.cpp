@@ -1246,16 +1246,17 @@ std::unique_ptr<struct EgressPacket> Qp::getNextPacketToSend() {
     foldQwndBlockedTime(/*windowBlocked=*/false);
     return egressPacket;
   }
-  return buildNextDataPacket();
+  return buildNextDataPacket(inlineAckGuard);
 }
 
 std::unique_ptr<struct EgressPacket> Qp::getNextDataPacketToSend() {
   auto inlineAckGuard = lockForInlineAckApply();
   sweepErroredTxTags();
-  return buildNextDataPacket();
+  return buildNextDataPacket(inlineAckGuard);
 }
 
-std::unique_ptr<struct EgressPacket> Qp::buildNextDataPacket() {
+std::unique_ptr<struct EgressPacket> Qp::buildNextDataPacket(
+    const InlineAckApplyLock& /*inlineAckGuard*/) {
   // Direct write, not setHrnrState: a clear to NORMAL_TX racing this read from
   // the receiver thread would trip its transition check.
   if (hrnrState_ == HrnrState::HRNR_BLOCKED_TX &&

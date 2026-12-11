@@ -162,11 +162,12 @@ class SharedReceiveQueue {
   folly::Synchronized<References, std::mutex> references_;
   std::condition_variable allEventsAcked_;
 
+  using AdmissionLock = std::lock_guard<std::mutex>;
   // The oldest recorded tag the posted depth serves, removed, or empty where it
   // serves none.
   [[nodiscard]] std::optional<RecordedWaiter> takeNextRefusedTag();
-  // As above, called with `admission_` held.
-  [[nodiscard]] std::optional<RecordedWaiter> takeNextRefusedTagUnderLock();
+  [[nodiscard]] std::optional<RecordedWaiter> takeNextRefusedTag(
+      const AdmissionLock& admissionHeld);
 };
 
 } // namespace libsoftmetaroce

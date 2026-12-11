@@ -25,11 +25,11 @@ namespace libsoftmetaroce {
 std::optional<SharedReceiveQueue::RecordedWaiter>
 SharedReceiveQueue::takeNextRefusedTag() {
   const std::lock_guard<std::mutex> admitted{admission_};
-  return takeNextRefusedTagUnderLock();
+  return takeNextRefusedTag(admitted);
 }
 
 std::optional<SharedReceiveQueue::RecordedWaiter>
-SharedReceiveQueue::takeNextRefusedTagUnderLock() {
+SharedReceiveQueue::takeNextRefusedTag(const AdmissionLock& /*admissionHeld*/) {
   const auto servable = std::ranges::find_if(
       refusedTags_, [depth = posted_.size()](const RecordedWaiter& recorded) {
         return depth > recorded.threshold;
@@ -53,7 +53,7 @@ bool SharedReceiveQueue::tryPost(SharedReceive receive) {
     // Selected in the same step: two posts must not both claim the depth one
     // of them added.
     if (cancelRnrForRefusedTag_ != nullptr) {
-      next = takeNextRefusedTagUnderLock();
+      next = takeNextRefusedTag(admitted);
     }
   }
   // A tag the cancel cannot reach loses its record.

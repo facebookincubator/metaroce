@@ -844,9 +844,10 @@ class Qp {
   // not own it alone; unengaged in the mode that hands ACKs over instead. It
   // sits under receiveLock_, which the receiver is already holding when it
   // gets here, and above every transmit lock, which both sites take under it.
-  [[nodiscard]] std::unique_lock<std::mutex> lockForInlineAckApply() {
-    return usesSingleOwnerRxRing() ? std::unique_lock<std::mutex>()
-                                   : std::unique_lock<std::mutex>(txStateLock_);
+  using InlineAckApplyLock = std::unique_lock<std::mutex>;
+  [[nodiscard]] InlineAckApplyLock lockForInlineAckApply() {
+    return usesSingleOwnerRxRing() ? InlineAckApplyLock()
+                                   : InlineAckApplyLock(txStateLock_);
   }
 
  private:
@@ -916,8 +917,9 @@ class Qp {
   // Call at the start of a transmit visit so an errored tag's work fails before
   // the visit can return.
   void sweepErroredTxTags();
-  // Caller holds lockForInlineAckApply() and has swept errored tags.
-  std::unique_ptr<struct EgressPacket> buildNextDataPacket();
+  // Caller has swept errored tags.
+  std::unique_ptr<struct EgressPacket> buildNextDataPacket(
+      const InlineAckApplyLock& inlineAckGuard);
 
   // Injected dependencies (owned by MetaRoceVerbs unless noted).
   Timer& retxTimer_;

@@ -148,7 +148,7 @@ class SendChannelPool : public folly::NonCopyableNonMovable {
       uint16_t channelId,
       EgressPacket::Kind kind);
 
-  static const folly::IPAddress& getAddressFromChannelIdLocked(
+  static const folly::IPAddress& getAddressFromChannelId(
       const LockedChannelAssignment& assignment,
       const uint16_t channelId);
 

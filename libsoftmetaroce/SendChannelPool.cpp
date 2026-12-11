@@ -73,7 +73,7 @@ bool SendChannelPool::hasRoomForChannel(
 folly::IPAddress SendChannelPool::getAddressFromChannelId(
     const uint16_t channelId) {
   const auto assignment = channelAssignment_.lock();
-  return getAddressFromChannelIdLocked(assignment, channelId);
+  return getAddressFromChannelId(assignment, channelId);
 }
 
 uint16_t SendChannelPool::getAlternateChannel(const uint16_t channelId) {
@@ -96,7 +96,7 @@ uint16_t SendChannelPool::getAlternateChannelImpl(
     return channelId;
   }
   const folly::IPAddress& localAddr =
-      getAddressFromChannelIdLocked(assignment, channelId);
+      getAddressFromChannelId(assignment, channelId);
   const auto it = assignment->localAddrToChannelIds.find(localAddr);
   CHECK(it != assignment->localAddrToChannelIds.end())
       << "channel has no registered address";
@@ -115,7 +115,7 @@ uint16_t SendChannelPool::getAlternateChannelImpl(
   return createChannelWithLocalAddr(assignment, localAddr, ibv_gid_entry{});
 }
 
-const folly::IPAddress& SendChannelPool::getAddressFromChannelIdLocked(
+const folly::IPAddress& SendChannelPool::getAddressFromChannelId(
     const LockedChannelAssignment& assignment,
     const uint16_t channelId) {
   for (const auto& [addr, channelIds] : assignment->localAddrToChannelIds) {
