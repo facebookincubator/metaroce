@@ -23,6 +23,7 @@
 #include <libsoftmetaroce/Constants.h>
 #include <libsoftmetaroce/Flow.h>
 #include <libsoftmetaroce/PacketId.h>
+#include <libsoftmetaroce/RingDeque.h>
 #include <libsoftmetaroce/RttEstimate.h>
 #include <libsoftmetaroce/Sender.h>
 #include <libsoftmetaroce/Timer.h>
@@ -109,7 +110,7 @@ class TxFlow : public Flow {
     uint16_t maxAckdFsn{UINT16_MAX};
     folly::Synchronized<uint16_t> sndCur{0}; // Next packet to be retransmitted
     std::optional<uint16_t> rtoRecoveryEnd;
-    std::deque<TrackerState> tracker;
+    RingDeque<TrackerState> tracker;
 
     // Instrumentation only: per-QP teardown diagnostics.
     uint16_t maxInflightFsns{0}; // High-water sndNxt - sndUna window.
@@ -350,7 +351,7 @@ class TxFlow : public Flow {
   // With inline ACKs, Qp::txStateLock_ guards reads and writes.
   uint16_t lastConsumedRtoCount_{0}; // Last RTO count processed by repathing.
   bool sourcePortChangePending_{false};
-  folly::Synchronized<std::deque<std::unique_ptr<DataPacket>>> retxPktsToSend_;
+  folly::Synchronized<RingDeque<std::unique_ptr<DataPacket>>> retxPktsToSend_;
   std::unique_ptr<Timer::Callback> retxTimerCallback_;
   bool disabled_{false};
 
