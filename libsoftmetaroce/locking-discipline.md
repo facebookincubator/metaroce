@@ -11,7 +11,7 @@ around `Tag`, `TagSet`, `TxFlow`, or QP teardown.
 |---|---|---|---|
 | `Tag::freeSem_` | count-1 semaphore used as a busy token (`waitForFree` / `markFree`) | exclusive use of one `Tag`: its WQEs while a packet from it is being prepared, sent, or retransmitted, or the Tag is being torn down; and the per-tag BRNR state (`brnr_`), read and written only under it | per-Tag (fine) |
 | `Tag::wqeRetirementMutex_` | `folly::SharedMutex` (`accessForReceive` / `lockForWqeRetirement`) | the boundary between receive processing and WQE retirement: held shared while the receive path uses a `Wqe*` the Tag owns, exclusively while the Tag moves to error or retires one | per-Tag (fine) |
-| `TagSet::stateLock_` | `folly::MicroLock` | Tag additions, against QP state transitions (`setIbvQpState`), a Tag entering error (`enterTagErrorWithTagHeld`), the readers that may run while a Tag is added (`contains`, `protectionDomain`, `getTagInAnyState`), and the startup-HRNR and receive-setup flags (`shouldSendStartupHrnr`, `setIbvQpState`) | per-TagSet |
+| `TagSet::stateLock_` | `folly::MicroLock` | Tag additions, against QP state transitions (`setIbvQpState`), a Tag entering error (`enterTagError`), the readers that may run while a Tag is added (`contains`, `protectionDomain`, `getTagInAnyState`), and the startup-HRNR and receive-setup flags (`shouldSendStartupHrnr`, `setIbvQpState`) | per-TagSet |
 | `TagSet::schedulerLock_` | `folly::MicroLock` | round-robin state (`scheduler_`): the sender's turns against the retransmit timer's peek | per-TagSet |
 | `Tag::pendingReceives_` | `folly::Synchronized` r/w lock | the receives waiting by csn (`receivesByCsn`) and the dedicated-queue RNR-Cancel request (`rnrCancelRequested`); receive lookup and request recording are atomic with receive insertion and request clearing | per-Tag (fine) |
 | `Tag::msnSpan_` | `folly::Synchronized` r/w lock | the msn span: the posted send-WQE map and the three cursors that bound it (`nextMsn`, `inOrderCompletedMsn`, `inOrderRetiredMsn`) | per-Tag (fine) |
@@ -54,11 +54,11 @@ Allowed vs forbidden:
 
 - `sndCur` -> `freeSem_`  — OK. When a path needs both, it takes the transmit state before the Tag, so a blocking `waitForFree` under `sndCur` is expected and safe.
 - `sndCur` -> `schedulerLock_`  — OK (brief). `findNextWqe` takes its turn under `sndCur`, releases the lock, then acquires the Tag.
-- `freeSem_` -> `stateLock_`  — OK (brief). `enterTagErrorWithTagHeld` publishes a Tag's error while owning it.
+- `freeSem_` -> `stateLock_`  — OK (brief). `enterTagError` publishes a Tag's error while owning it.
 - `stateLock_` -> `CompletionQueue::references_` and the WQE queue's coroutine mutex  — OK, during an add only. The add constructs the Tag, which references its completion queues, and creates the Tag's WQE queue (`containsQueue`, `addQueue`).
 - `sndCur` -> `freeSem_` -> `msnSpan_`  — OK (brief). The send path takes the transmit state, then the Tag, then reads that Tag's posted work: `findNextWqe` scopes the rlock to the lookup, and `arePriorWqesCompleteForFence` scopes it to the fence decision.
 - `msnSpan_` -> `CompletionQueue::admission_`  — OK (brief). `enqueueCqeForWqe` places a CQE while the span is held; placement and overflow reporting take queue and event synchronization but no Tag or QP lock, so the pair has one order and cannot close a cycle.
-- `wqeRetirementMutex_` -> `msnSpan_`  — OK. A retirement runs under the guard and takes the wlock to erase the entry, whether through `handleTxWqesCompletion`, `completeSingleTxWqe`, `failPendingWqesIfInErrorWithTagHeld` or `completeSettledFailedWqes`.
+- `wqeRetirementMutex_` -> `msnSpan_`  — OK. A retirement runs under the guard and takes the wlock to erase the entry, whether through `handleTxWqesCompletion`, `completeSingleTxWqe`, `failPendingWqesIfInError` or `completeSettledFailedWqes`.
 - `freeSem_` -> `wqeRetirementMutex_`  — OK. A path that owns a Tag and then retires one of its WQEs excludes the receive path for that.
 - `Tag::msnSpan_` -> block on `wqeRetirementMutex_`  — FORBIDDEN. Inverts the pair above. A post that finds its Tag in error emplaces under `msnSpan_`, releases that lock, and only then takes the guard to retire the settled work requests.
 - `qpNumToQp_` -> `Qp::pendingRnrCancels_`  — OK (brief). A receive posted to a shared receive queue cancels the RNR of the tag it serves, holding the map across the enqueue so a destroy cannot free the queue pair mid-call. Nothing is taken while `pendingRnrCancels_` is held, so it closes no cycle.
@@ -72,7 +72,7 @@ Allowed vs forbidden:
 - `SharedReceiveQueue::references_` -> `SharedReceiveQueue::admission_`  — FORBIDDEN. It is the reverse of the pair above. A queue pair letting go forgets its records under `admission_` and releases it before reaching `references_`.
 - `wqeRetirementMutex_` shared -> exclusive  — FORBIDDEN. Do not acquire exclusive retirement access while holding `ReceiveAccess`; a receiver that decides its Tag must fail records the failure and applies it after releasing the shared guard.
 - `freeSem_` -> block on `sndCur`  — FORBIDDEN. Taking the Tag before the send cursor inverts the datapath order.
-- `stateLock_` -> block on `freeSem_`  — FORBIDDEN. Inverts the Tag-then-`stateLock_` order of `enterTagErrorWithTagHeld`.
+- `stateLock_` -> block on `freeSem_`  — FORBIDDEN. Inverts the Tag-then-`stateLock_` order of `enterTagError`.
 - any datapath lock -> await `arbiterMutex_`  — FORBIDDEN. The arbiter holds it across the build callback, which takes `sndCur` and blocks on `freeSem_`. See the readiness-signal section below.
 - `arbiterMutex_`, `txStateLock_` or `sndCur` -> `SynchronizedCongestionController::box_`  — OK. The controller lock is a leaf.
 - `SynchronizedCongestionController::box_` -> any other lock  — FORBIDDEN. That is what keeps it a leaf.
@@ -166,7 +166,7 @@ saying which reads are authoritative.
 
 Every concurrent access goes through the accessors in `QpState.h`: the field is
 written under several guards (the `TagSet::stateLock_` walk in `setIbvQpState()`,
-the per-Tag transition in `enterTagErrorWithTagHeld()`, and a Tag's own maps on
+the per-Tag transition in `enterTagError()`, and a Tag's own maps on
 a failing post), so only atomic accesses pair with every writer. `stateLock_`
 serializes the TagSet-owned writers, but a map-lock error publication can still
 occur mid-read, so an aggregate read is a sequence of atomic observations rather

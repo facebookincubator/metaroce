@@ -661,11 +661,12 @@ TEST_F(TagTest, AnAckedVirtualSendOverASkippedCsnReportsTheRefusal) {
       /*msn=*/2, rwHeader, &addressError, *memoryRegions_, kMtu);
   ASSERT_EQ(addressError, 0)
       << "precondition: the region resolves, or no send is built to ack";
-  Wqe* const virtualWqe = tag_->findNextWqe();
-  ASSERT_NE(virtualWqe, nullptr);
+  auto virtualHold = tag_->findNextWqe();
+  ASSERT_TRUE(virtualHold.has_value());
+  Wqe* const virtualWqe = &virtualHold->wqe;
   ASSERT_TRUE(virtualWqe->isVirtual())
       << "precondition: the responder's own send is the one acked below";
-  tag_->markFree();
+  virtualHold.reset(); // releases the Tag
 
   const size_t reportedBefore = cq_->getNumCompletedWqes();
   {
@@ -1125,12 +1126,12 @@ TEST_F(TagTest, AHalfClosedTagFinishesAMessageItStarted) {
   ASSERT_EQ(firstPosn, 0u);
   tag_->markForDeletion();
 
-  Wqe* found = tag_->findNextWqe();
-  ASSERT_EQ(found, accepted)
+  auto foundHold = tag_->findNextWqe();
+  ASSERT_EQ(foundHold ? &foundHold->wqe : nullptr, accepted)
       << "a half-closed tag must still hand over the message it had started, "
          "which is the only way the rest of it reaches the wire";
-  const uint32_t secondPosn = found->allocateNextPosn();
-  tag_->markFree();
+  const uint32_t secondPosn = foundHold->wqe.allocateNextPosn();
+  foundHold.reset(); // releases the Tag
   EXPECT_EQ(secondPosn, 1u)
       << "and the packet it hands over must be the one still unsent";
 
@@ -1169,7 +1170,7 @@ TEST_F(TagTest, AHalfClosedTagRefusesNewWork) {
 // Test findNextWqe functionality
 TEST_F(TagTest, FindNextWqe) {
   // Initially no WQEs
-  EXPECT_EQ(tag_->findNextWqe(), nullptr);
+  EXPECT_FALSE(tag_->findNextWqe().has_value());
 
   // Add a send WQE
   auto sendWqe = std::make_unique<SendWqe>(
@@ -1177,10 +1178,9 @@ TEST_F(TagTest, FindNextWqe) {
   postToTag(*tag_, std::move(sendWqe), kMtu);
 
   // Should find the WQE
-  Wqe* foundWqe = tag_->findNextWqe();
-  EXPECT_NE(foundWqe, nullptr);
-  EXPECT_EQ(foundWqe->getWorkType(), Wqe::WorkType::kSend);
-  tag_->markFree();
+  auto foundWqe = tag_->findNextWqe();
+  ASSERT_TRUE(foundWqe.has_value());
+  EXPECT_EQ(foundWqe->wqe.getWorkType(), Wqe::WorkType::kSend);
 }
 
 // Test findNextWqe with blocked MSN
@@ -1192,15 +1192,13 @@ TEST_F(TagTest, FindNextWqeWithBlockedMsn) {
 
   tag_->brnr().blockAt(1);
 
-  EXPECT_EQ(tag_->findNextWqe(), nullptr)
+  EXPECT_FALSE(tag_->findNextWqe().has_value())
       << "a tag in backoff should offer no work for the msn the receiver is "
          "not ready for";
 
   tag_->brnr().beginProbe();
-  Wqe* foundWqe = tag_->findNextWqe();
-  EXPECT_NE(foundWqe, nullptr)
+  EXPECT_TRUE(tag_->findNextWqe().has_value())
       << "a probing tag should offer the blocked msn's work as its one probe";
-  tag_->markFree();
 
   EXPECT_EQ(tag_->getBrnrState(), BrnrState::BRNR_PROBING)
       << "finding the blocked msn's request must not send it; without a "
@@ -1214,28 +1212,28 @@ TEST_F(TagTest, ProbeCommitTransitionsOnlyForBuiltBlockedProbe) {
   postToTag(*tag_, std::move(sendWqe), kMtu);
 
   // Outside an episode there is no probe to record.
-  Wqe* foundWqe = tag_->findNextWqe();
-  ASSERT_NE(foundWqe, nullptr)
+  auto foundHold = tag_->findNextWqe();
+  ASSERT_TRUE(foundHold.has_value())
       << "precondition: the tag has to return its unblocked request, or "
          "the commit below has nothing to judge";
-  tag_->markProbeSentIfBlockedMsn(*foundWqe);
+  tag_->markProbeSentIfBlockedMsn(foundHold->wqe);
   EXPECT_EQ(tag_->getBrnrState(), BrnrState::NORMAL_TX)
       << "outside an episode, recording a built packet must not move the "
          "backoff state";
-  tag_->markFree();
+  foundHold.reset(); // releases the Tag
 
   // Blocked and probing: the blocked request is the probe.
   tag_->brnr().blockAt(1);
   tag_->brnr().beginProbe();
-  foundWqe = tag_->findNextWqe();
-  ASSERT_NE(foundWqe, nullptr)
+  auto probeHold = tag_->findNextWqe();
+  ASSERT_TRUE(probeHold.has_value())
       << "precondition: the probing tag has to return the blocked msn's "
          "work, or the commit below has no probe to record";
-  tag_->markProbeSentIfBlockedMsn(*foundWqe);
+  tag_->markProbeSentIfBlockedMsn(probeHold->wqe);
   EXPECT_EQ(tag_->getBrnrState(), BrnrState::BRNR_PROBE_SENT)
       << "a built packet from the probing tag's blocked msn is the probe "
          "itself, so committing it must move the backoff to PROBE_SENT";
-  tag_->markFree();
+  probeHold.reset(); // releases the Tag
 
   // A virtual response shares the msn space but is responder work, not new
   // work, so it must never count as a probe.
@@ -1252,15 +1250,14 @@ TEST_F(TagTest, ProbeCommitTransitionsOnlyForBuiltBlockedProbe) {
   tag_->brnr().resume();
   tag_->brnr().blockAt(5);
   tag_->brnr().beginProbe();
-  foundWqe = tag_->findNextWqe();
-  ASSERT_NE(foundWqe, nullptr)
+  auto ordinaryHold = tag_->findNextWqe();
+  ASSERT_TRUE(ordinaryHold.has_value())
       << "precondition: the unblocked msn still has to be returned, or the "
          "commit below proves nothing about ordinary work";
-  tag_->markProbeSentIfBlockedMsn(*foundWqe);
+  tag_->markProbeSentIfBlockedMsn(ordinaryHold->wqe);
   EXPECT_EQ(tag_->getBrnrState(), BrnrState::BRNR_PROBING)
       << "an ordinary request built while probing is no probe, so "
          "committing it must not move the backoff";
-  tag_->markFree();
 }
 
 // Posts a one-frame send (msn 1) and a fenced one-frame send (msn 2) behind
@@ -1290,11 +1287,8 @@ class TagFenceTest : public TagTest {
 
   // Releases the Tag semaphore a returned WQE holds.
   Wqe* offeredWqe() {
-    Wqe* const wqe = tag_->findNextWqe();
-    if (wqe != nullptr) {
-      tag_->markFree();
-    }
-    return wqe;
+    auto heldWqe = tag_->findNextWqe();
+    return heldWqe ? &heldWqe->wqe : nullptr;
   }
 
   void completePrior() {
@@ -2106,7 +2100,7 @@ TEST_F(TagTest, PostingAFailedWqeLeavesTheRestToTheSender) {
   // across the marking as the walk that finds the Tag does.
   {
     auto tagGuard = tag_->scopedLock();
-    tag_->failPendingWqesIfInErrorWithTagHeld();
+    tag_->failPendingWqesIfInError(tagGuard);
   }
   EXPECT_TRUE(inFlightWqe->isFailing())
       << "the sender marks it failing once it sees the tag in error";
@@ -2271,10 +2265,9 @@ TEST_F(TagTest, WqeLifecycle) {
   EXPECT_EQ(tag_->getNextMsn(), 3);
 
   // Test finding WQEs
-  Wqe* nextWqe = tag_->findNextWqe();
-  EXPECT_NE(nextWqe, nullptr);
-  EXPECT_EQ(nextWqe->getWorkType(), Wqe::WorkType::kSend);
-  tag_->markFree();
+  auto nextWqe = tag_->findNextWqe();
+  ASSERT_TRUE(nextWqe.has_value());
+  EXPECT_EQ(nextWqe->wqe.getWorkType(), Wqe::WorkType::kSend);
 }
 
 // Test that handleTxWqesCompletion correctly cleans up VirtualSendWqes
@@ -2301,11 +2294,12 @@ TEST_F(TagTest, HandleTxWqesCompletionCleansUpVirtualSendWqe) {
       << "CQ should be empty before completion";
 
   // findNextWqe checks remoteMsnToWqe_ first, so the virtual WQE is returned
-  Wqe* virtualWqePtr = tag_->findNextWqe();
-  ASSERT_NE(virtualWqePtr, nullptr);
+  auto virtualHold = tag_->findNextWqe();
+  ASSERT_TRUE(virtualHold.has_value());
+  Wqe* virtualWqePtr = &virtualHold->wqe;
   ASSERT_TRUE(virtualWqePtr->isVirtual())
       << "findNextWqe should return the virtual WQE first";
-  tag_->markFree();
+  virtualHold.reset(); // releases the Tag
 
   // Allocate all POSNs on the virtual WQE so hasBeenSent() returns true
   // and findNextWqe will skip it, returning the local WQE next
@@ -2313,11 +2307,12 @@ TEST_F(TagTest, HandleTxWqesCompletionCleansUpVirtualSendWqe) {
     // Packet POSNs are unused here because only the fully-sent state matters.
     std::ignore = virtualWqePtr->allocateNextPosn();
   }
-  Wqe* localWqePtr = tag_->findNextWqe();
-  ASSERT_NE(localWqePtr, nullptr);
+  auto localHold = tag_->findNextWqe();
+  ASSERT_TRUE(localHold.has_value());
+  Wqe* localWqePtr = &localHold->wqe;
   ASSERT_FALSE(localWqePtr->isVirtual())
       << "second findNextWqe should return the local WQE";
-  tag_->markFree();
+  localHold.reset(); // releases the Tag
 
   const auto posn = localWqePtr->allocateNextPosn();
   localWqePtr->acknowledgePosn(posn);
@@ -2394,8 +2389,9 @@ TEST_F(TagTest, AVirtualSendCompletedInErrorIsHeldUntilItsResponseSettles) {
       << "precondition: the response to the remote read must exist, or there "
          "is no virtual send here to hold";
 
-  Wqe* response = tag_->findNextWqe();
-  ASSERT_NE(response, nullptr);
+  auto responseHold = tag_->findNextWqe();
+  ASSERT_TRUE(responseHold.has_value());
+  Wqe* response = &responseHold->wqe;
   ASSERT_TRUE(response->isVirtual())
       << "precondition: the tag's only work is the read response";
 
@@ -2406,7 +2402,7 @@ TEST_F(TagTest, AVirtualSendCompletedInErrorIsHeldUntilItsResponseSettles) {
   ASSERT_EQ(response->getOutstandingPosnCount(), 1u)
       << "precondition: one response packet is still on the wire, which is "
          "what the completion below must wait for";
-  tag_->markFree();
+  responseHold.reset(); // releases the Tag
 
   {
     auto tagGuard = tag_->scopedLock();
@@ -2818,11 +2814,10 @@ TEST_F(TagTest, CompleteVirtualSendWqeInError) {
   ASSERT_EQ(tag_->getNumPendingWqes(), 1)
       << "should have 1 virtual WQE pending";
 
-  // Get a pointer to the VirtualSendWqe
-  Wqe* virtualWqePtr = tag_->findNextWqe();
-  ASSERT_NE(virtualWqePtr, nullptr);
-  ASSERT_TRUE(virtualWqePtr->isVirtual());
-  tag_->markFree();
+  auto virtualHold = tag_->findNextWqe();
+  ASSERT_TRUE(virtualHold.has_value());
+  ASSERT_TRUE(virtualHold->wqe.isVirtual());
+  virtualHold.reset(); // releases the Tag
 
   {
     auto tagGuard = tag_->scopedLock();
@@ -2839,7 +2834,7 @@ TEST_F(TagTest, CompleteVirtualSendWqeInError) {
 }
 
 // Send selection must not hand back a WQE that a concurrent fatal-NAK flush is
-// freeing. findNextWqe() returns a raw Wqe* that points into msnSpan_.wqes,
+// freeing. findNextWqe() returns a WQE stored in msnSpan_.wqes,
 // and flushAllPendingWqesInError() (the receiver-thread fatal-NAK path in
 // direct ack mode) frees those WQEs while holding the tag semaphore. If the
 // semaphore is acquired only after the map lookup, a flush can free the WQE in
@@ -2876,13 +2871,10 @@ TEST_F(TagTest, FindNextWqeVsFatalNakFlushNoUseAfterFree) {
     for (int t = 0; t < kFinders; ++t) {
       finders.emplace_back([&] {
         while (!flushed.load(std::memory_order_acquire)) {
-          Wqe* wqe = tag_->findNextWqe();
-          if (wqe != nullptr) {
-            // On a freed WQE this read is the use-after-free under test.
-            if (wqe->getMsn().has_value()) {
-              derefs.fetch_add(1, std::memory_order_relaxed);
-            }
-            tag_->markFree();
+          auto heldWqe = tag_->findNextWqe();
+          // On a freed WQE this read is the use-after-free under test.
+          if (heldWqe && heldWqe->wqe.getMsn().has_value()) {
+            derefs.fetch_add(1, std::memory_order_relaxed);
           }
         }
       });
@@ -3317,7 +3309,7 @@ TEST_F(TagTest, TheSweepFlushesReceivesOnATagHoldingNoSendWork) {
   ibvQp_->state = IBV_QPS_ERR;
   {
     auto tagGuard = tag_->scopedLock();
-    tag_->failPendingWqesIfInErrorWithTagHeld();
+    tag_->failPendingWqesIfInError(tagGuard);
   }
 
   EXPECT_EQ(tag_->getNumPendingRWqes(), 0)
@@ -3960,7 +3952,7 @@ TEST_F(TagTest, TheErrorSweepRetiresWorkHeldOnlyForARequestFrameThatHasGone) {
   ibvQp_->state = IBV_QPS_ERR;
   {
     auto tagGuard = tag_->scopedLock();
-    tag_->failPendingWqesIfInErrorWithTagHeld();
+    tag_->failPendingWqesIfInError(tagGuard);
   }
 
   EXPECT_EQ(tag_->getNumHeldTxWqes(), 0u)

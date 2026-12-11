@@ -162,7 +162,7 @@ void RxFlow::enterTagErrorAndFlushReceives(
     // site uses.
     auto tagGuard = tag.scopedLock();
     auto retirementGuard = tag.lockForWqeRetirement();
-    tagErrorWake = qp_.enterTagErrorWithTagHeld(tag);
+    tagErrorWake = qp_.enterTagError(tag, tagGuard);
     if (failedMessage.has_value()) {
       // This thread already owns a read or atomic's posns, and marking that
       // work request before the sender's flush of the rest is what keeps its

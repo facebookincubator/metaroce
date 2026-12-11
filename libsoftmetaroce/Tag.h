@@ -247,7 +247,6 @@ class Tag {
       const MemoryRegions& memoryRegions);
   // Widens the window of messages that can be recorded until msn falls in it.
   void extendCdmsnTrackerIfNeeded(uint16_t msn);
-  Wqe* FOLLY_NULLABLE findNextWqe();
   // Only a blocked, non-virtual request counts as a probe.
   bool isProbeWqe(const Wqe& wqe) const {
     return !wqe.isVirtual() && isBlockedMsn(wqe.getMsn().value());
@@ -410,12 +409,45 @@ class Tag {
   folly::coro::Task<void> co_waitForFree();
   void markFree();
 
-  // RAII scoped acquire of the busy semaphore above, for call sites that
-  // acquire and release it within a single scope.
-  [[nodiscard]] auto scopedLock() {
+  // Holds the Tag semaphore until destroyed.
+  class ScopedLock {
+   public:
+    ScopedLock(ScopedLock&& other) noexcept
+        : tag_(other.tag_), owned_(std::exchange(other.owned_, false)) {}
+    ScopedLock(const ScopedLock&) = delete;
+    ScopedLock& operator=(const ScopedLock&) = delete;
+    ScopedLock& operator=(ScopedLock&&) = delete;
+    ~ScopedLock() {
+      if (owned_) {
+        tag_.markFree();
+      }
+    }
+
+    [[nodiscard]] Tag& tag() const {
+      return tag_;
+    }
+
+   private:
+    friend class Tag;
+    // Adopts a semaphore the caller has already acquired.
+    explicit ScopedLock(Tag& tag) : tag_(tag) {}
+
+    Tag& tag_;
+    bool owned_{true};
+  };
+  [[nodiscard]] ScopedLock scopedLock() {
     waitForFree();
-    return folly::makeGuard([this] { markFree(); });
+    return ScopedLock(*this);
   }
+  folly::coro::Task<ScopedLock> co_scopedLock();
+
+  // A WQE with packets to send, and the hold on its Tag that keeps the WQE
+  // from being retired until the hold is released.
+  struct HeldWqe {
+    Wqe& wqe;
+    ScopedLock tagHeld;
+  };
+  [[nodiscard]] std::optional<HeldWqe> findNextWqe();
 
   // Keeps each Wqe* the receive path uses from being retired: shared while
   // receiving, exclusive to retire one. Taken after the Tag semaphore.
@@ -486,7 +518,7 @@ class Tag {
   // Marks this tag's pending work requests failing and completes those already
   // finished. Returns the posns it abandoned: a Tag cannot reach the TagSet
   // that counts them, so its owner subtracts them. Takes the retirement guard.
-  uint32_t failPendingWqesIfInErrorWithTagHeld();
+  uint32_t failPendingWqesIfInError(const ScopedLock& tagHeld);
 
   // Mark every WQE this tag still holds failing, leaving the QP's other tags
   // untouched. The earliest pending WQE not already failing reports `status`,

@@ -248,8 +248,7 @@ bool Tag::tryReserveSendQueueEntry() {
 }
 
 folly::coro::Task<void> Tag::co_reclaimTxCapacity() {
-  co_await co_waitForFree();
-  auto tagGuard = folly::makeGuard([this] { markFree(); });
+  auto tagGuard = co_await co_scopedLock();
   auto retirementGuard = lockForWqeRetirement();
   retireCompletedTxWqes(retirementGuard);
 }
@@ -862,13 +861,13 @@ void Tag::extendCdmsnTrackerIfNeeded(uint16_t msn) {
   return brnr_.isBlockedMsn(msn);
 }
 
-Wqe* FOLLY_NULLABLE Tag::findNextWqe() {
+std::optional<Tag::HeldWqe> Tag::findNextWqe() {
   // Hold the Tag's semaphore across the WQE lookup and until the caller
-  // markFree()s: a concurrent completion takes the same semaphore before
-  // freeing WQEs, so acquiring it up front keeps the returned pointer alive for
-  // the caller. The Tag may also be unavailable because it is in the
-  // retransmission callback.
-  waitForFree();
+  // releases the returned hold: a concurrent completion takes the same
+  // semaphore before freeing WQEs, so acquiring it up front keeps the returned
+  // WQE alive for the caller. The Tag may also be unavailable because it is in
+  // the retransmission callback.
+  auto tagHeld = scopedLock();
   Wqe* wqeReadyToSend = nullptr;
   const uint16_t cdmsn = getCDMSN();
   // First, check remote MSN WQEs.
@@ -883,20 +882,17 @@ Wqe* FOLLY_NULLABLE Tag::findNextWqe() {
     wqeReadyToSend = findNextWqeInMap(
         lockedSpan->wqes, false /* msnsAreRemote */, lockedSpan->nextMsn);
   }
-  // Release the semaphore taken above when there is no WQE to hand back.
   if (wqeReadyToSend == nullptr) {
-    markFree();
-    return nullptr;
+    return std::nullopt;
   }
   // A tag in error still returns the WQE, for the send path to fail it. This
   // check runs after the lookup's msnSpan_ lock is released, since it takes
   // that lock again.
   if (wqeReadyToSend->hasFenceFlag() && !isInErrorState() &&
       !arePriorWqesCompleteForFence(wqeReadyToSend->getMsn().value())) {
-    markFree();
-    return nullptr;
+    return std::nullopt;
   }
-  return wqeReadyToSend;
+  return HeldWqe{.wqe = *wqeReadyToSend, .tagHeld = std::move(tagHeld)};
 }
 
 Wqe* Tag::findNextWqeInMap(
@@ -1280,6 +1276,11 @@ folly::coro::Task<void> Tag::co_waitForFree() {
   co_await freeSem_.co_wait();
 }
 
+folly::coro::Task<Tag::ScopedLock> Tag::co_scopedLock() {
+  co_await co_waitForFree();
+  co_return ScopedLock(*this);
+}
+
 void Tag::markFree() {
   freeSem_.signal();
 }
@@ -1313,7 +1314,7 @@ uint32_t Tag::completeWqeThatFailsTheTag(
   return abandonedPosnCount;
 }
 
-uint32_t Tag::failPendingWqesIfInErrorWithTagHeld() {
+uint32_t Tag::failPendingWqesIfInError(const ScopedLock& /*tagHeld*/) {
   if (!isInErrorState()) {
     return 0;
   }

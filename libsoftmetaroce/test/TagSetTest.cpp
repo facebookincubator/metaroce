@@ -173,7 +173,7 @@ class TagSetTest : public ::testing::Test {
   // asks for a sender thread no case here runs.
   void enterTagError(Tag& tag) {
     auto tagGuard = tag.scopedLock();
-    std::ignore = tagSet_->enterTagErrorWithTagHeld(tag);
+    std::ignore = tagSet_->enterTagError(tag, tagGuard);
   }
 
   // Adds `count` tags in INIT, each with its own ibv_qp.
@@ -714,30 +714,25 @@ TEST_F(TagSetTest, FindNextWqeRoundRobin) {
 
   // Find WQEs in round-robin order
   // The order should follow the tag number ordering (1, 2, 3, 1, 2, 3, ...)
-  auto maybeWqeAndTag1 = tagSet_->findNextWqe(true);
-  EXPECT_TRUE(maybeWqeAndTag1.has_value());
-  EXPECT_NE(maybeWqeAndTag1.value().first, nullptr);
-  EXPECT_EQ(maybeWqeAndTag1.value().second->getTagNum(), 1);
-  maybeWqeAndTag1.value().second->markFree();
+  auto firstHold = tagSet_->findNextWqe(true);
+  ASSERT_TRUE(firstHold.has_value());
+  EXPECT_EQ(firstHold->tagHeld.tag().getTagNum(), 1);
+  firstHold.reset(); // releases the Tag
 
-  auto maybeWqeAndTag2 = tagSet_->findNextWqe(true);
-  EXPECT_TRUE(maybeWqeAndTag2.has_value());
-  EXPECT_NE(maybeWqeAndTag2.value().first, nullptr);
-  EXPECT_EQ(maybeWqeAndTag2.value().second->getTagNum(), 2);
-  maybeWqeAndTag2.value().second->markFree();
+  auto secondHold = tagSet_->findNextWqe(true);
+  ASSERT_TRUE(secondHold.has_value());
+  EXPECT_EQ(secondHold->tagHeld.tag().getTagNum(), 2);
+  secondHold.reset(); // releases the Tag
 
-  auto maybeWqeAndTag3 = tagSet_->findNextWqe(true);
-  EXPECT_TRUE(maybeWqeAndTag3.has_value());
-  EXPECT_NE(maybeWqeAndTag3.value().first, nullptr);
-  EXPECT_EQ(maybeWqeAndTag3.value().second->getTagNum(), 3);
-  maybeWqeAndTag3.value().second->markFree();
+  auto thirdHold = tagSet_->findNextWqe(true);
+  ASSERT_TRUE(thirdHold.has_value());
+  EXPECT_EQ(thirdHold->tagHeld.tag().getTagNum(), 3);
+  thirdHold.reset(); // releases the Tag
 
   // Should cycle back to tag 1
-  auto maybeWqeAndTag4 = tagSet_->findNextWqe(true);
-  EXPECT_TRUE(maybeWqeAndTag4.has_value());
-  EXPECT_NE(maybeWqeAndTag4.value().first, nullptr);
-  EXPECT_EQ(maybeWqeAndTag4.value().second->getTagNum(), 1);
-  maybeWqeAndTag4.value().second->markFree();
+  auto fourthHold = tagSet_->findNextWqe(true);
+  ASSERT_TRUE(fourthHold.has_value());
+  EXPECT_EQ(fourthHold->tagHeld.tag().getTagNum(), 1);
 }
 
 TEST_F(TagSetTest, FindNextWqeSparseTagsStayInNumericOrder) {
@@ -769,8 +764,7 @@ TEST_F(TagSetTest, FindNextWqeSparseTagsStayInNumericOrder) {
     auto found = tagSet_->findNextWqe(true);
     ASSERT_TRUE(found.has_value())
         << "precondition: every tag still holds work on every visit";
-    selected.push_back(found->second->getTagNum());
-    found->second->markFree();
+    selected.push_back(found->tagHeld.tag().getTagNum());
   }
   const std::vector<uint8_t> expected{1, 5, 200, 1};
   EXPECT_EQ(selected, expected)
@@ -802,8 +796,7 @@ TEST_F(TagSetTest, FindNextWqeSkipsTagsWithoutWork) {
     ASSERT_TRUE(found.has_value())
         << "precondition: an idle tag must not end the scan while work "
            "remains elsewhere";
-    selected.push_back(found->second->getTagNum());
-    found->second->markFree();
+    selected.push_back(found->tagHeld.tag().getTagNum());
   }
   const std::vector<uint8_t> expected{1, 3, 1, 3};
   EXPECT_EQ(selected, expected)
@@ -831,19 +824,18 @@ TEST_F(TagSetTest, FindNextWqeProbesLeaveSelectionOrderUnchanged) {
   std::vector<uint8_t> selected;
   std::vector<uint8_t> probed;
   for (int i = 0; i < 3; ++i) {
-    auto send = tagSet_->findNextWqe(true);
-    ASSERT_TRUE(send.has_value())
+    auto sendHold = tagSet_->findNextWqe(true);
+    ASSERT_TRUE(sendHold.has_value())
         << "precondition: both tags hold work for the whole sequence";
-    selected.push_back(send->second->getTagNum());
-    send->second->markFree();
+    selected.push_back(sendHold->tagHeld.tag().getTagNum());
+    sendHold.reset(); // releases the Tag
     if (i == 2) {
       break;
     }
-    auto probe = tagSet_->findNextWqe(false);
-    ASSERT_TRUE(probe.has_value())
+    auto probeHold = tagSet_->findNextWqe(false);
+    ASSERT_TRUE(probeHold.has_value())
         << "precondition: a probe must still observe the pending work";
-    probed.push_back(probe->second->getTagNum());
-    probe->second->markFree();
+    probed.push_back(probeHold->tagHeld.tag().getTagNum());
   }
   const std::vector<uint8_t> expectedSelected{1, 2, 1};
   EXPECT_EQ(selected, expectedSelected)
@@ -880,8 +872,7 @@ TEST_F(TagSetTest, FindNextWqeServesSharesByServiceLevel) {
     auto found = tagSet_->findNextWqe(true);
     ASSERT_TRUE(found.has_value())
         << "precondition: both tags hold work on every visit";
-    selected.push_back(found->second->getTagNum());
-    found->second->markFree();
+    selected.push_back(found->tagHeld.tag().getTagNum());
   }
   const std::vector<uint8_t> expectedPrefix{1, 2, 1};
   EXPECT_EQ(
@@ -918,10 +909,9 @@ TEST_F(TagSetTest, FindNextWqeReachesAnUntriedTagAfterARefill) {
     auto found = tagSet_->findNextWqe(true);
     ASSERT_TRUE(found.has_value())
         << "precondition: every tag holds a send for the first rotation";
-    ASSERT_EQ(found->second->getTagNum(), expectedTag)
+    ASSERT_EQ(found->tagHeld.tag().getTagNum(), expectedTag)
         << "precondition: the first rotation selects the tags in order";
-    std::ignore = found->first->allocateNextPosn();
-    found->second->markFree();
+    std::ignore = found->wqe.allocateNextPosn();
   }
 
   auto found = tagSet_->findNextWqe(true);
@@ -929,10 +919,9 @@ TEST_F(TagSetTest, FindNextWqeReachesAnUntriedTagAfterARefill) {
       << "tag 2 holds an unsent send, so the scan must find it after tags 1 "
          "and 3 return no WQE; refilling the round must not return the scan "
          "to a tag it already tried";
-  EXPECT_EQ(found->second->getTagNum(), 2)
+  EXPECT_EQ(found->tagHeld.tag().getTagNum(), 2)
       << "tag 2 is the only tag with unsent work, so the scan must return "
          "its send";
-  found->second->markFree();
 }
 
 TEST_F(TagSetTest, FindNextWqeCapsServiceLevelBelowOverflow) {
@@ -949,9 +938,8 @@ TEST_F(TagSetTest, FindNextWqeCapsServiceLevelBelowOverflow) {
   ASSERT_TRUE(found.has_value())
       << "a level past the maximum must cap at full weight, not wrap to an "
          "empty cycle that starves its tag";
-  EXPECT_EQ(found->second->getTagNum(), 1)
+  EXPECT_EQ(found->tagHeld.tag().getTagNum(), 1)
       << "the capped tag's work must be offered";
-  found->second->markFree();
 }
 TEST_F(TagSetTest, FindNextWqeDoesNotDeadlockWithConcurrentTagHolder) {
   constexpr uint8_t kTags = 2;
@@ -973,9 +961,9 @@ TEST_F(TagSetTest, FindNextWqeDoesNotDeadlockWithConcurrentTagHolder) {
   std::thread finder([&] {
     start.arrive_and_wait();
     for (int i = 0; i < kIterations; ++i) {
-      if (auto wqeAndTag = tagSet_->findNextWqe(false)) {
-        wqeAndTag->second->markFree();
-      }
+      // Only the semaphore wait inside the peek is under test; its hold is
+      // released at once.
+      std::ignore = tagSet_->findNextWqe(false);
     }
   });
 
@@ -1326,9 +1314,6 @@ TEST_F(TagSetTest, AbandoningAVirtualSendReturnsNoPosnsToTheUnsentCount) {
   ASSERT_TRUE(tagSet_->findNextWqe(/*intendToSend=*/true).has_value())
       << "the read response must have packets to send before the tag fails, "
          "or the check below would pass for the wrong reason";
-  // A found WQE comes back with its Tag still held, for the sender to send
-  // under.
-  tag.markFree();
 
   enterTagError(tag);
   tagSet_->failWqesOfTagsInError();

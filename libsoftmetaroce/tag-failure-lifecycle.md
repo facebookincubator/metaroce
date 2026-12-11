@@ -16,7 +16,7 @@ breaking one of them:
 receiver on a request it NAKs (`RxFlow::enterTagErrorAndFlushReceives`), the
 send path on an oversize work request or a fatal NAK it receives (`TxFlow`),
 the timer thread on a watchdog expiry or an rnr allowance running out (`Qp`).
-It calls `Qp::enterTagErrorWithTagHeld()` with the Tag still held.
+It calls `Qp::enterTagError()` with the Tag still held.
 
 **The client is the exception.** `ibv_modify_qp` to `IBV_QPS_ERR` reaches
 `TagSet::setIbvQpState()`, which walks the Tags and errors each one without
@@ -53,7 +53,7 @@ posn already claimed may be nothing.
 flag first, so a visit costs one atomic when nothing has entered error. When
 something has, it walks the Tags without a TagSet lock, since none is added
 once the QP has left RESET, and takes each Tag's semaphore in turn. Per Tag,
-`Tag::failPendingWqesIfInErrorWithTagHeld()` marks the pending work failing,
+`Tag::failPendingWqesIfInError()` marks the pending work failing,
 reports whatever has nothing left outstanding, and returns the posns it
 abandoned so the sweep can take them off the unsent-posn count.
 

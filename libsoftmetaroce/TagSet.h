@@ -140,17 +140,9 @@ class TagSet {
   [[nodiscard]] int getNumPendingWqes() const;
   [[nodiscard]] bool hasPendingWqes() const;
 
-  // Return the next WQE with pending packets, if any, along with its Tag. Tags
-  // are serviced in round-robin order. This is called in two contexts, as
-  // indicate by intendToSend: (1) when simply checking if a WQE with pending
-  // packets exists but the caller has no intent to actually send a packet from
-  // the WQE (as in the retx callback), and (2) the caller intends to send (as
-  // in the QpArbiter), in which case the TagSet should advance its round-robin
-  // to the next Tag and the found WQE's Tag should update it's BRNR state, if
-  // necessary. A returned Tag holds its semaphore; the caller must call
-  // Tag::markFree() after it finishes using the WQE.
-  [[nodiscard]] std::optional<std::pair<Wqe*, Tag*>> findNextWqe(
-      bool intendToSend);
+  // Finds pending transmit work and keeps its Tag held.
+  // Advances the scheduler only when intendToSend is true.
+  [[nodiscard]] std::optional<Tag::HeldWqe> findNextWqe(bool intendToSend);
   // Set the QP state of every Tag in this TagSet. A Tag already in
   // IBV_QPS_ERR is left there, and one that enters error mid-walk wins over
   // the compare-and-set: the state is terminal, and a Tag already in error
@@ -181,9 +173,11 @@ class TagSet {
   // A tag failure is split across two threads: the one that notices it
   // publishes it, and the sender that owns posn state fails the work.
 
-  // Notice and publish. Caller holds that Tag's semaphore; this takes
-  // stateLock_ briefly under it and returns the wake it cannot perform there.
-  [[nodiscard]] SenderWake enterTagErrorWithTagHeld(Tag& tag);
+  // Notice and publish. This takes stateLock_ briefly under the Tag's
+  // semaphore and returns the wake it cannot perform there.
+  [[nodiscard]] SenderWake enterTagError(
+      Tag& tag,
+      const Tag::ScopedLock& tagHeld);
 
   // Sweep. Runs on the sender's thread, the only one that may write posn
   // state, and fails the pending work of every Tag left in the error state.
@@ -248,8 +242,8 @@ class TagSet {
   [[nodiscard]] bool allTagsInState(
       ibv_qp_state state,
       const StateLock& stateLockHeld) const;
-  [[nodiscard]] std::optional<std::pair<Wqe*, Tag*>> peekNextWqe();
-  [[nodiscard]] std::optional<std::pair<Wqe*, Tag*>> findNextWqeToSend();
+  [[nodiscard]] std::optional<Tag::HeldWqe> peekNextWqe();
+  [[nodiscard]] std::optional<Tag::HeldWqe> findNextWqeToSend();
   static Tag& asSchedulable(TagsByNum::value_type& entry);
 
   // Injected dependency.

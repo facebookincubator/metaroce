@@ -286,9 +286,8 @@ folly::coro::Task<void> TagSet::processWqes(
     // Hold the tag across the post so that posting a wqe does not race a tag
     // error raised by a flow that owns the Tag. The client's own transition
     // owns no Tag; the flag it raises is what covers that one.
-    co_await tag.co_waitForFree();
     {
-      auto tagGuard = folly::makeGuard([&tag] { tag.markFree(); });
+      auto tagGuard = co_await tag.co_scopedLock();
       const bool wasInError = tag.isInErrorState();
       if (isReceiveWqe) {
         std::unique_ptr<ReceiveWqe> receiveWqe(
@@ -399,14 +398,14 @@ Tag& TagSet::asSchedulable(TagsByNum::value_type& entry) {
   return *entry;
 }
 
-std::optional<std::pair<Wqe*, Tag*>> TagSet::findNextWqe(bool intendToSend) {
+std::optional<Tag::HeldWqe> TagSet::findNextWqe(bool intendToSend) {
   if (!intendToSend) {
     return peekNextWqe();
   }
   return findNextWqeToSend();
 }
 
-std::optional<std::pair<Wqe*, Tag*>> TagSet::peekNextWqe() {
+std::optional<Tag::HeldWqe> TagSet::peekNextWqe() {
   // A readiness peek changes no scheduler state, and takes Tag semaphores
   // without holding schedulerLock_.
   std::optional<size_t> startIdx;
@@ -422,14 +421,14 @@ std::optional<std::pair<Wqe*, Tag*>> TagSet::peekNextWqe() {
   }
   for (size_t i = 0; i < tags_.size(); ++i) {
     Tag& tag = *tags_[(*startIdx + i) % tags_.size()];
-    if (auto* wqe = tag.findNextWqe()) {
-      return std::make_pair(wqe, &tag);
+    if (auto heldWqe = tag.findNextWqe()) {
+      return heldWqe;
     }
   }
   return std::nullopt;
 }
 
-std::optional<std::pair<Wqe*, Tag*>> TagSet::findNextWqeToSend() {
+std::optional<Tag::HeldWqe> TagSet::findNextWqeToSend() {
   // Each tag is tried at most once per scan, even after the scheduler refills.
   std::bitset<std::numeric_limits<uint8_t>::max() + 1> tried;
   const auto wasTried = [&tried](const TagsByNum::value_type& entry) {
@@ -452,8 +451,8 @@ std::optional<std::pair<Wqe*, Tag*>> TagSet::findNextWqeToSend() {
       scheduler_.noteServed(selected, asSchedulable);
     }
     Tag& tag = **selected;
-    if (auto* wqe = tag.findNextWqe()) {
-      return std::make_pair(wqe, &tag);
+    if (auto heldWqe = tag.findNextWqe()) {
+      return heldWqe;
     }
     std::scoped_lock lock(schedulerLock_);
     scheduler_.noteSkipped(selected, asSchedulable);
@@ -488,7 +487,7 @@ bool TagSet::noTagSurvives() const {
   return true;
 }
 
-SenderWake TagSet::enterTagErrorWithTagHeld(Tag& tag) {
+SenderWake TagSet::enterTagError(Tag& tag, const Tag::ScopedLock& /*tagHeld*/) {
   {
     // Under stateLock_ so this serializes with the whole-QP walk in
     // setIbvQpState(); owning a Tag and then taking it briefly is the send
@@ -518,8 +517,7 @@ void TagSet::failWqesOfTagsInError() {
   // A Tag in error stays there, so no Tag is added while this walks.
   for (const auto& tag : tags_) {
     auto tagGuard = tag->scopedLock();
-    const uint32_t abandonedPosnCount =
-        tag->failPendingWqesIfInErrorWithTagHeld();
+    const uint32_t abandonedPosnCount = tag->failPendingWqesIfInError(tagGuard);
     subtractUnsentPosns(abandonedPosnCount);
   }
 }

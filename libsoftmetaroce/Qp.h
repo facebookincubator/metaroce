@@ -362,13 +362,15 @@ class Qp {
     }
   }
 
-  // Caller holds the Tag's semaphore and must issue the returned wakeup once
-  // it has dropped that semaphore and every guard enclosing it.
-  [[nodiscard]] SenderWake enterTagErrorWithTagHeld(Tag& tag) {
-    return tagSet_.enterTagErrorWithTagHeld(tag);
+  // The caller must issue the returned wakeup once it has dropped the Tag's
+  // semaphore and every guard enclosing it.
+  [[nodiscard]] SenderWake enterTagError(
+      Tag& tag,
+      const Tag::ScopedLock& tagHeld) {
+    return tagSet_.enterTagError(tag, tagHeld);
   }
 
-  // Separate from enterTagErrorWithTagHeld() because signalling can block, and
+  // Separate from enterTagError() because signalling can block, and
   // the arbiter's consumers wait on the guards an error path holds.
   void wakeSenderAfterTagError(SenderWake wake) {
     if (wake == SenderWake::NEEDED) {

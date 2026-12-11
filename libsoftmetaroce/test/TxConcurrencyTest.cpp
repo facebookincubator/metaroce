@@ -94,9 +94,8 @@ TEST_F(TxConcurrencyTest, RetransmitTimerAndSenderDoNotRace) {
   // abandons it, retires it, and reports the retirement to the controller.
   {
     auto erroredTag = qp.getTag(kErroredTag);
-    erroredTag->waitForFree();
-    std::ignore = qp.enterTagErrorWithTagHeld(*erroredTag);
-    erroredTag->markFree();
+    auto tagGuard = erroredTag->scopedLock();
+    std::ignore = qp.enterTagError(*erroredTag, tagGuard);
   }
   ASSERT_EQ(otherIbvQpStorage.state, IBV_QPS_ERR)
       << "precondition: the second tag is the one in error";

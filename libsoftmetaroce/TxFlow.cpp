@@ -248,10 +248,8 @@ void TxFlow::onRtoWake() {
         qp_.congestionController_->getAvailableWindowSize(flowId_) > 0 &&
         static_cast<uint16_t>(txState_.sndNxt - txState_.sndUna) <
             kRtoSkipWindowThreshold) {
-      if (auto wqeAndTag = qp_.tagSet_.findNextWqe(false /* intendToSend */)) {
+      if (qp_.tagSet_.findNextWqe(false /* intendToSend */).has_value()) {
         auto rtoUs = computeRtoIntervalUs();
-        // Release the tag semaphore acquired by findNextWqe().
-        wqeAndTag->second->markFree();
         // The QP may be out of the ready set (see handleFaultOnEgress), and a
         // dropped signal for an unsent WQE with no frame outstanding behind it
         // leaves no other path to retry it.
@@ -440,67 +438,55 @@ std::unique_ptr<DataPacket> TxFlow::tryGetRetransmissionPacket(
 }
 
 std::unique_ptr<struct EgressPacket> TxFlow::tryGetNewPacketFromWqe() {
-  Wqe* FOLLY_NULLABLE wqe = nullptr;
   std::unique_ptr<DataPacket> packet;
   bool noOldFrames = false;
+  SenderWake tagErrorWake = SenderWake::NOT_NEEDED;
   {
     // Acquire sndCur before findNextWqe (which acquires the Tag semaphore) so
     // the send path takes locks in sndCur->Tag order, matching the retransmit
     // path.
     auto lockedSndCur = txState_.sndCur.wlock();
-    if (auto maybeWqeAndTag = qp_.tagSet_.findNextWqe(true /* intendToSend */);
-        maybeWqeAndTag && (wqe = maybeWqeAndTag->first)) {
-      auto tag = maybeWqeAndTag->second;
-      const auto tagNum = tag->getTagNum();
-      CHECK_NOTNULL(wqe); // for lint(facebook-hte-NullableDereference)
-      if (!tag->isInErrorState()) {
+    if (auto heldWqe = qp_.tagSet_.findNextWqe(true /* intendToSend */)) {
+      Wqe& wqe = heldWqe->wqe;
+      Tag& tag = heldWqe->tagHeld.tag();
+      const auto tagNum = tag.getTagNum();
+      if (!tag.isInErrorState()) {
         try {
           noOldFrames = txState_.sndUna == txState_.sndNxt;
-          packet = getNextPacketToSendFromWqe(*wqe, tagNum, lockedSndCur);
+          packet = getNextPacketToSendFromWqe(wqe, tagNum, lockedSndCur);
           VLOG(2) << "TxFlow::tryGetNewPacketFromWqe() found a packet on WQE";
-          tag->markProbeSentIfBlockedMsn(*wqe);
-          // Release the tag semaphore acquired by findNextWqe().
-          tag->markFree();
+          tag.markProbeSentIfBlockedMsn(wqe);
         } catch (const OversizeWqeException& ex) {
           LOG(ERROR) << "Oversize WQE error: " << ex.what();
-          SenderWake tagErrorWake = SenderWake::NOT_NEEDED;
           {
-            auto retirementGuard = tag->lockForWqeRetirement();
+            auto retirementGuard = tag.lockForWqeRetirement();
             // Handling this one work request here does not prove the tag has
             // no other pending work, so the sweep still has to run.
-            tagErrorWake = qp_.enterTagErrorWithTagHeld(*tag);
+            tagErrorWake = qp_.enterTagError(tag, heldWqe->tagHeld);
             // Not one packet of this message was sent, so it is accounted for
             // in full here. sndCur and the Tag are both already held, in that
             // order.
-            uint32_t abandonedCount = wqe->markFailing(kLocalLenErr);
-            abandonedCount += tag->markPendingWqesFailing(kWrFlushErr);
+            uint32_t abandonedCount = wqe.markFailing(kLocalLenErr);
+            abandonedCount += tag.markPendingWqesFailing(kWrFlushErr);
             qp_.subtractUnsentPosns(abandonedCount);
-            tag->flushPendingReceiveWqesInError(retirementGuard);
-            tag->completeSettledFailedWqes(retirementGuard);
+            tag.flushPendingReceiveWqesInError(retirementGuard);
+            tag.completeSettledFailedWqes(retirementGuard);
           }
-          tag->markFree();
-          lockedSndCur.unlock();
-          // Waking the sender can block, so drop locks first.
-          qp_.wakeSenderAfterTagError(tagErrorWake);
-          return nullptr;
         }
       } else {
         // The WQEs live on until the tracker entries holding their frames
         // resolve; the posns abandoned here come off the unsent count now.
-        qp_.subtractUnsentPosns(tag->failPendingWqesIfInErrorWithTagHeld());
+        qp_.subtractUnsentPosns(tag.failPendingWqesIfInError(heldWqe->tagHeld));
         VLOG(2)
             << "TxFlow::tryGetNewPacketFromWqe() error state - no packet returned";
-        tag->markFree();
       }
     } else {
-      // either maybeWqeAndTag false or wqe was null
-      if (wqe) {
-        VLOG(2) << "TxFlow::tryGetNewPacketFromWqe() invalid WQE+tag";
-      } else {
-        VLOG(2) << "TxFlow::tryGetNewPacketFromWqe() invalid WQE";
-      }
+      VLOG(2) << "TxFlow::tryGetNewPacketFromWqe() invalid WQE";
     }
   }
+  // Waking the sender can block, so it waits until the scope above has
+  // dropped the Tag and sndCur.
+  qp_.wakeSenderAfterTagError(tagErrorWake);
   if (!packet) {
     return nullptr;
   }
@@ -571,9 +557,8 @@ bool TxFlow::hasUnackedData() const {
  * The caller must supply a WQE eligible to send. Returns a packet; an oversize
  * WQE throws OversizeWqeException instead.
  *
- * Caller (e.g., tryGetNewPacketFromWqe) must hold sndCur.wlock() and is
- * responsible for semaphore management. In particular, should call
- * qp->getTag(tagNum)->markFree() when finished with the tag.
+ * Caller (e.g., tryGetNewPacketFromWqe) must hold sndCur.wlock() and the
+ * Tag's semaphore while it uses the WQE.
  */
 std::unique_ptr<DataPacket> TxFlow::getNextPacketToSendFromWqe(
     Wqe& wqe,
@@ -813,7 +798,7 @@ void TxFlow::processNakFatalError(
                            << " tag: " << (uint32_t)ack.getTag();
     // The error state is published under the tag, so the wake it returns is
     // issued after this scope.
-    tagErrorWake = qp_.enterTagErrorWithTagHeld(tag);
+    tagErrorWake = qp_.enterTagError(tag, tagGuard);
     const auto nakStatus = ackStatusToWorkCompletionStatus(ack.getAckStatus());
 
     uint32_t abandonedCount = 0;

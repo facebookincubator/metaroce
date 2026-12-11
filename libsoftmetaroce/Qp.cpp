@@ -982,7 +982,7 @@ void Qp::checkForTxMessageCompletion(
           retirementGuard = tag.lockForWqeRetirement();
         }
         if (!tag.handleTxWqesCompletion(wqesToComplete, retirementGuard)) {
-          tagErrorWake |= enterTagErrorWithTagHeld(tag);
+          tagErrorWake |= enterTagError(tag, tagGuard);
           tag.flushPendingReceiveWqesInError(retirementGuard);
         }
       }
@@ -1587,7 +1587,7 @@ void Qp::processWatchdogExpiry() {
     subtractUnsentPosns(tag.markPendingWqesFailing(errorStatus));
     tag.completeSettledFailedWqes(retirementGuard);
 
-    tagErrorWake |= enterTagErrorWithTagHeld(tag);
+    tagErrorWake |= enterTagError(tag, tagGuard);
   }
 
   // Two: acks have stopped, so no ack is coming to resolve these frames.
@@ -1627,7 +1627,7 @@ SenderWake Qp::processRnrRetryExceeded() {
                << " tag: " << (uint32_t)tag.getTagNum();
     // Through the funnel even though this marks the work failing right here;
     // the sweep it asks for finds no work left.
-    tagErrorWake |= enterTagErrorWithTagHeld(tag);
+    tagErrorWake |= enterTagError(tag, tagGuard);
     // The receiver reported the message it had no buffer for, and that is the
     // one the error belongs to; it need not be the earliest still pending.
     const auto blockedMsn = tag.getBrnrFirstBlockedMsn();

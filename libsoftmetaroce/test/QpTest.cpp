@@ -2575,7 +2575,7 @@ TEST_F(QpTest, AFatalNakStillReportsItsStatusOnATagErroredByTheReceivePath) {
   {
     auto tag = qp.getTag(kMetaRoceInitialTag);
     auto tagGuard = tag->scopedLock();
-    std::ignore = qp.enterTagErrorWithTagHeld(*tag);
+    std::ignore = qp.enterTagError(*tag, tagGuard);
   }
   ASSERT_FALSE(sendWqe->isFailing())
       << "precondition: the receive path leaves the send unmarked, which is "
@@ -2666,8 +2666,9 @@ TEST_F(QpTest, AFatalNakForAReadResponseFailsTheResponderTag) {
       initiatorMsn, rwHeader, &addressError, mrs, mtu);
   ASSERT_EQ(addressError, 0)
       << "precondition: the read's region resolves, or no response is built";
-  Wqe* const response = initialTag->findNextWqe();
-  ASSERT_NE(response, nullptr);
+  auto responseHold = initialTag->findNextWqe();
+  ASSERT_TRUE(responseHold.has_value());
+  Wqe* const response = &responseHold->wqe;
   ASSERT_TRUE(response->isVirtual())
       << "precondition: the frame on the wire is a read response";
 
@@ -2679,7 +2680,7 @@ TEST_F(QpTest, AFatalNakForAReadResponseFailsTheResponderTag) {
       PacketId(
           response, kMetaRoceInitialTag, response->allocateNextPosn(), mtu),
       Flow::FsnState::UNACKED);
-  initialTag->markFree();
+  responseHold.reset(); // releases the Tag
 
   const AckHeader nak = AckHeader::AckHeaderBuilder()
                             .setTag(kMetaRoceInitialTag)
@@ -2711,8 +2712,9 @@ TEST_F(QpTest, AFatalNakForAReadResponsePassesTheAckPath) {
       initiatorMsn, rwHeader, &addressError, mrs, mtu);
   ASSERT_EQ(addressError, 0)
       << "precondition: the read's region resolves, or no response is built";
-  Wqe* const response = initialTag->findNextWqe();
-  ASSERT_NE(response, nullptr);
+  auto responseHold = initialTag->findNextWqe();
+  ASSERT_TRUE(responseHold.has_value());
+  Wqe* const response = &responseHold->wqe;
   ASSERT_TRUE(response->isVirtual())
       << "precondition: the frame on the wire is a read response";
 
@@ -2724,7 +2726,7 @@ TEST_F(QpTest, AFatalNakForAReadResponsePassesTheAckPath) {
       PacketId(
           response, kMetaRoceInitialTag, response->allocateNextPosn(), mtu),
       Flow::FsnState::UNACKED);
-  initialTag->markFree();
+  responseHold.reset(); // releases the Tag
 
   const AckHeader nak = AckHeader::AckHeaderBuilder()
                             .setTag(kMetaRoceInitialTag)
@@ -2756,8 +2758,9 @@ TEST_F(QpTest, AFatalNakNamingAnotherTagThanTheResponseIsCheckedAsThatTags) {
       initialTag->getNextMsn(), rwHeader, &addressError, mrs, mtu);
   ASSERT_EQ(addressError, 0)
       << "precondition: the read's region resolves, or no response is built";
-  Wqe* const response = initialTag->findNextWqe();
-  ASSERT_NE(response, nullptr);
+  auto responseHold = initialTag->findNextWqe();
+  ASSERT_TRUE(responseHold.has_value());
+  Wqe* const response = &responseHold->wqe;
   ASSERT_TRUE(response->isVirtual())
       << "precondition: the frame on the wire is a read response";
 
@@ -2769,7 +2772,7 @@ TEST_F(QpTest, AFatalNakNamingAnotherTagThanTheResponseIsCheckedAsThatTags) {
       PacketId(
           response, kMetaRoceInitialTag, response->allocateNextPosn(), mtu),
       Flow::FsnState::UNACKED);
-  initialTag->markFree();
+  responseHold.reset(); // releases the Tag
 
   auto otherTag = qp.getTag(kOtherTag);
   const AckHeader nak = AckHeader::AckHeaderBuilder()
@@ -2806,8 +2809,9 @@ TEST_F(QpTest, AFatalNakForAReadResponseSelectsNoSendByTheInitiatorsMsn) {
       initiatorMsn, rwHeader, &addressError, mrs, mtu);
   ASSERT_EQ(addressError, 0)
       << "precondition: the read's region resolves, or no response is built";
-  Wqe* const response = initialTag->findNextWqe();
-  ASSERT_NE(response, nullptr);
+  auto responseHold = initialTag->findNextWqe();
+  ASSERT_TRUE(responseHold.has_value());
+  Wqe* const response = &responseHold->wqe;
   ASSERT_TRUE(response->isVirtual())
       << "precondition: the frame on the wire is a read response";
 
@@ -2819,7 +2823,7 @@ TEST_F(QpTest, AFatalNakForAReadResponseSelectsNoSendByTheInitiatorsMsn) {
       PacketId(
           response, kMetaRoceInitialTag, response->allocateNextPosn(), mtu),
       Flow::FsnState::UNACKED);
-  initialTag->markFree();
+  responseHold.reset(); // releases the Tag
 
   std::array<char, 64> payload{};
   Wqe* const earlierSend = postWqeHelper(
@@ -3374,13 +3378,7 @@ TEST_F(QpTest, AnUnsentFailingReadIsNotSentAndStillWaitsItsTurn) {
     initialTag->markPendingWqesFailing(kWrRemAccErr);
   }
 
-  // Released before the check so a failure reports rather than wedging the
-  // Tag for everything after it.
-  Wqe* const selected = initialTag->findNextWqe();
-  if (selected != nullptr) {
-    initialTag->markFree();
-  }
-  EXPECT_EQ(selected, nullptr)
+  EXPECT_FALSE(initialTag->findNextWqe().has_value())
       << "a request abandoned before it was sent must not be offered to the "
          "sender; sending it would put a read on the wire for a work request "
          "the client is about to be told failed";
@@ -3441,7 +3439,7 @@ TEST_F(QpTest, AnRtoScanInTheFailureWindowQueuesNoRetransmission) {
     SenderWake tagErrorWake = SenderWake::NOT_NEEDED;
     {
       auto tagGuard = initialTag->scopedLock();
-      tagErrorWake = qp.enterTagErrorWithTagHeld(*initialTag);
+      tagErrorWake = qp.enterTagError(*initialTag, tagGuard);
     }
     qp.wakeSenderAfterTagError(tagErrorWake);
   }
@@ -3526,7 +3524,7 @@ TEST_F(QpTest, AQueuedRetransmissionIsDroppedOnceItsTagIsInError) {
     SenderWake tagErrorWake = SenderWake::NOT_NEEDED;
     {
       auto tagGuard = initialTag->scopedLock();
-      tagErrorWake = qp.enterTagErrorWithTagHeld(*initialTag);
+      tagErrorWake = qp.enterTagError(*initialTag, tagGuard);
     }
     qp.wakeSenderAfterTagError(tagErrorWake);
   }
@@ -3924,7 +3922,7 @@ TEST_F(QpTest, AVisitThatReturnsEarlyStillFailsAnErroredTagsWork) {
   SenderWake wake = SenderWake::NOT_NEEDED;
   {
     auto tagGuard = initialTag->scopedLock();
-    wake = qp.enterTagErrorWithTagHeld(*initialTag);
+    wake = qp.enterTagError(*initialTag, tagGuard);
   }
   qp.wakeSenderAfterTagError(wake);
   ASSERT_FALSE(wqe->isFailing())
