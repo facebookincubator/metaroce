@@ -560,6 +560,37 @@ class ReceiverTest : public ::testing::Test {
     return readMsn;
   }
 
+  // Posts a fetch-and-add on the fixture's tag and returns the tx msn it took.
+  // The result lands in `buffer`, registered for local write.
+  uint16_t postAtomicWqe(void* buffer, uint64_t workReqId) {
+    auto lockedMap = qpNumToQp_.rlock();
+    const auto* qp = lockedMap->at(dstQp).get();
+    auto tag = qp->getTag(kMetaRoceInitialTag);
+    const uint16_t atomicMsn = tag->getNextMsn();
+    const uint32_t lkey = mrs.reg_mr(
+                                 nullptr,
+                                 buffer,
+                                 kAtomicOperationSizeBytes,
+                                 IBV_ACCESS_LOCAL_WRITE)
+                              ->lkey;
+    auto atomicWqe = std::make_unique<AtomicWqe>(
+        Wqe::WorkType::kAtomicFetchAdd,
+        workReqId,
+        LocalSge{
+            .address = buffer,
+            .length = kAtomicOperationSizeBytes,
+            .lkey = lkey,
+        },
+        qp->getMtu(),
+        /*remoteAddress=*/0x1000,
+        /*rkey=*/1,
+        /*swapOrAddData=*/1,
+        /*compareData=*/0,
+        /*send_flags=*/IBV_SEND_SIGNALED);
+    postToTag(*tag, std::move(atomicWqe), qp->getMtu());
+    return atomicMsn;
+  }
+
   // Posts a read that scatters into `buffers`, each registered for local
   // write under its own key except the one at `unregisteredIndex`.
   uint16_t postSegmentedReadWqe(
@@ -3744,6 +3775,98 @@ TEST_F(ReceiverTest, DiscardAnAtomicAckMatchingASend) {
       << "a send asked the peer for no atomic result, so none completes it";
   EXPECT_NE(ibvQpStorage.state, IBV_QPS_ERR)
       << "one contradictory packet is bad input, not a reason to fail the qp";
+}
+
+/*
+ * Reads and atomics also share the msn sequence, so a response of one kind can
+ * name an outstanding work request of the other. An atomic ack taken for a read
+ * writes eight bytes under a key read off an object that is not an atomic work
+ * request; a read response taken for an atomic scatters into the atomic's
+ * result buffer. Either response is dropped unacked, and the work request it
+ * named stays outstanding until its own response completes it.
+ */
+TEST_F(ReceiverTest, DiscardReadAndAtomicResponsesMatchingEachOthersRequest) {
+  constexpr uint64_t kRequestWrId = 31;
+  constexpr uint64_t kAtomicResult = 0xfeedfaceULL;
+  using ResultBuffer = std::array<char, kAtomicOperationSizeBytes>;
+  ResultBuffer sentinel{};
+  sentinel.fill('Z');
+  ResultBuffer readData{};
+  readData.fill('R');
+  ResultBuffer atomicData{};
+  std::memcpy(atomicData.data(), &kAtomicResult, sizeof(kAtomicResult));
+
+  for (const bool requestIsRead : {true, false}) {
+    SCOPED_TRACE(
+        requestIsRead ? "an atomic ack on an outstanding read's msn"
+                      : "a read response on an outstanding atomic's msn");
+    qpNumToQp_.wlock()->clear();
+    buildQp();
+
+    alignas(uint64_t) ResultBuffer buffer = sentinel;
+    const uint16_t requestMsn = requestIsRead
+        ? postReadWqe(buffer.data(), buffer.size(), buffer.size(), kRequestWrId)
+        : postAtomicWqe(buffer.data(), kRequestWrId);
+
+    auto readResp = [&]() -> std::unique_ptr<Packet> {
+      return buildTestDataPacket(
+          srcQp,
+          dstQp,
+          flowId,
+          fsn,
+          requestMsn,
+          /*tag=*/0,
+          /*posn=*/0,
+          readData.data(),
+          readData.size(),
+          BaseHeader::Opcode::OperationType::READ_RESP);
+    };
+    auto atomicAck = [&]() -> std::unique_ptr<Packet> {
+      return buildTestAtomicAckPacket(
+          srcQp, dstQp, flowId, fsn, requestMsn, kAtomicResult);
+    };
+
+    mockReceiver_->simulateReceivePacket(
+        requestIsRead ? atomicAck() : readResp(), kEcnECT0);
+
+    EXPECT_EQ(buffer, sentinel)
+        << "the buffer belongs to a work request of the other kind, so a "
+           "response written there corrupts that work request's result";
+    EXPECT_EQ(cq->getNumCompletedWqes(), 0)
+        << "a response of the other kind completes no work request, the one "
+           "whose msn it named included";
+    EXPECT_NE(ibvQpStorage.state, IBV_QPS_ERR)
+        << "one contradictory packet is bad input, not a reason to fail the qp";
+    {
+      auto lockedMap = qpNumToQp_.rlock();
+      auto* rxFlow = lockedMap->at(dstQp)->getRxFlowById(flowId);
+      auto egressPacket = rxFlow->getNextAckToSend();
+      if (egressPacket != nullptr) {
+        auto* ackPacket = dynamic_cast<AckPacket*>(egressPacket->packet.get());
+        ASSERT_NE(ackPacket, nullptr);
+        EXPECT_TRUE(before(ackPacket->getAckHeader().getCumulativeFsn(), fsn))
+            << "acking through this frame tells the peer it was taken, and it "
+               "was not";
+      }
+    }
+
+    // The discarded frame left its fsn unreceived, so the right response
+    // arrives on the same one.
+    mockReceiver_->simulateReceivePacket(
+        requestIsRead ? readResp() : atomicAck(), kEcnECT0);
+
+    ASSERT_EQ(cq->getNumCompletedWqes(), 1)
+        << "the work request stays outstanding through the discard, so its "
+           "own response must still complete it";
+    const auto cqe = folly::coro::blockingWait(cq->pollCq());
+    EXPECT_EQ(cqe.status, kSuccess)
+        << "the discard leaves the work request intact for its own response";
+    EXPECT_EQ(cqe.workReqId, kRequestWrId)
+        << "the completion reports the work request the response replies to";
+    EXPECT_EQ(buffer, requestIsRead ? readData : atomicData)
+        << "the work request's own response holds the result the client "
+           "asked for";
+  }
 }
 
 /*
