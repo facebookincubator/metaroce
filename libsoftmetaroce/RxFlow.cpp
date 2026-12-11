@@ -27,7 +27,7 @@
 namespace libsoftmetaroce {
 
 static BitVector<AckHeader::kAckTrackerBits> buildBitVectorForState(
-    const std::deque<Flow::FsnState>& bitmap,
+    const RingDeque<Flow::FsnState>& bitmap,
     Flow::FsnState state) {
   BitVector<AckHeader::kAckTrackerBits> bv;
   for (size_t i = 0; i < std::min(bitmap.size(), AckHeader::kAckTrackerBits);
@@ -510,7 +510,7 @@ std::optional<AckHeader> RxFlow::processNewDataPacket(
       if (brnrTriggered) {
         // Add bit to track the current packet that triggered BRNR
         // rxState_.rcvNxt should not advance in this case
-        rxState_.rcvBitmap.push_front(FsnState::BRNR);
+        rxState_.rcvBitmap.push_back(FsnState::BRNR);
       } else {
         // No out of order or BRNR packet is being tracked, so just advance
         // rcvNxt
@@ -537,9 +537,8 @@ std::optional<AckHeader> RxFlow::processNewDataPacket(
     // i.e. the bit index of the current FSN in the bitmap
     uint16_t bitmapOffset = fsn - rxState_.rcvNxt;
     if (rxState_.rcvBitmap.size() <= bitmapOffset) {
-      // We need to resize the bitmap to account for the new FSN
-      // but we'll deal with the state for the new FSN later
-      rxState_.rcvBitmap.resize(bitmapOffset + 1, FsnState::UNACKED);
+      // Extend the bitmap to account for the new FSN.
+      rxState_.rcvBitmap.extend(bitmapOffset + 1, FsnState::UNACKED);
     } else if (rxState_.rcvBitmap[bitmapOffset] != FsnState::UNACKED) {
       // In this case, we have already seen packet(s) with FSN greater than
       // the current one, so we don't need to resize the bitmap.

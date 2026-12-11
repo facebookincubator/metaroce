@@ -19,6 +19,7 @@
 #include <libsoftmetaroce/Cqe.h>
 #include <libsoftmetaroce/Ecn.h>
 #include <libsoftmetaroce/Flow.h>
+#include <libsoftmetaroce/RingDeque.h>
 #include <libsoftmetaroce/codec/AckHeader.h>
 #include <libsoftmetaroce/codec/BaseHeader.h>
 #include <libsoftmetaroce/codec/Packet.h>
@@ -41,7 +42,7 @@ class RxFlow : public Flow {
     uint16_t rcvNxt{0};
     uint16_t maxRcvdFsn{UINT16_MAX};
     uint8_t receivedCeCount{0};
-    std::deque<FsnState> rcvBitmap;
+    RingDeque<FsnState> rcvBitmap;
 
     bool hasRnrBitsSet() const {
       return std::any_of(

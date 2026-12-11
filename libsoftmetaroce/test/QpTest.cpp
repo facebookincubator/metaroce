@@ -801,7 +801,7 @@ TEST_F(QpTest, ProcessDataPackets) {
       // Case when rcvBitmap is NOT empty
       rxState.rcvNxt = pktFsn; // reset rcvNxt to 10
       rxState.maxRcvdFsn = pktFsn + 4; // create a hole in rcvBitmap
-      rxState.rcvBitmap.resize(5, Flow::FsnState::UNACKED);
+      rxState.rcvBitmap.extend(5, Flow::FsnState::UNACKED);
       rxState.rcvBitmap.at(1) = Flow::FsnState::ACKED; // set fsn=11 as acked
       rxState.rcvBitmap.at(4) = Flow::FsnState::ACKED; // set fsn=14 as acked
       flow->processDataPacket(&dataPacket, kEcnECT0);
@@ -815,7 +815,7 @@ TEST_F(QpTest, ProcessDataPackets) {
     // Case when fsn > rxState.rcvNxt
     rxState.rcvNxt = 5;
     rxState.maxRcvdFsn = pktFsn; // reset it to the received fsn
-    rxState.rcvBitmap.resize(0);
+    rxState.rcvBitmap.clear();
 
     const DataHeader newDataHeader = DataHeader::DataHeaderBuilder()
                                          .setFsn(pktFsn)
@@ -1320,7 +1320,7 @@ TEST_F(QpTest, CeReception) {
   // CE is set and an ACK is requested with ackRequest.
   {
     rxState.rcvNxt = pktFsn;
-    rxState.rcvBitmap.resize(0);
+    rxState.rcvBitmap.clear();
     rxState.maxRcvdFsn = pktFsn - 1;
     DataHeader dataHeader = DataHeader::DataHeaderBuilder()
                                 .setFsn(pktFsn)
@@ -1341,7 +1341,7 @@ TEST_F(QpTest, CeReception) {
   // CE is not set and an ACK is requested with ackRequest.
   {
     rxState.rcvNxt = pktFsn;
-    rxState.rcvBitmap.resize(0);
+    rxState.rcvBitmap.clear();
     rxState.maxRcvdFsn = pktFsn - 1;
     DataHeader dataHeader = DataHeader::DataHeaderBuilder()
                                 .setFsn(pktFsn)
@@ -1386,7 +1386,7 @@ TEST_F(QpTest, AckOnceTheCeCountReachesItsThreshold) {
   const auto csn = receiveWqe->getCsn().value();
 
   rxState.rcvNxt = pktFsn;
-  rxState.rcvBitmap.resize(0);
+  rxState.rcvBitmap.clear();
   rxState.maxRcvdFsn = UINT16_MAX;
 
   auto buildPacket = [&](uint16_t fsn) {
