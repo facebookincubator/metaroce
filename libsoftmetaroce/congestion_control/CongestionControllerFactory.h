@@ -18,6 +18,7 @@
 
 #include <folly/Conv.h>
 #include <folly/String.h>
+#include <libsoftmetaroce/Constants.h>
 #include <libsoftmetaroce/congestion_control/Baseline.h>
 #include <libsoftmetaroce/congestion_control/BaselineWithRCN.h>
 #include <libsoftmetaroce/congestion_control/CongestionController.h>
@@ -93,8 +94,9 @@ class CongestionControllerFactory {
     }
     if (name == "static") {
       auto fwnd = arg<uint16_t>(args, 0, 5, ok);
-      return (ok && args.size() <= 1) ? std::make_unique<StaticQwnd>(fwnd)
-                                      : nullptr;
+      return (ok && args.size() <= 1 && fwnd >= 1 && fwnd <= kMaxFwnd)
+          ? std::make_unique<StaticQwnd>(fwnd)
+          : nullptr;
     }
     return nullptr; // unknown algorithm
   }

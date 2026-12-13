@@ -161,4 +161,39 @@ TEST_F(CongestionControllerFactoryTest, TooManyArgumentsAreRejected) {
          "algorithm does not have, so accepting it would silently ignore them";
 }
 
+TEST_F(CongestionControllerFactoryTest, StaticFwndMustStayWithinMaxFwnd) {
+  CongestionControllerFactory factory;
+
+  EXPECT_NE(
+      factory.makeCongestionController("static:" + std::to_string(kMaxFwnd)),
+      nullptr)
+      << "static controller must accept fwnd up to kMaxFwnd";
+  EXPECT_EQ(factory.makeCongestionController("static:0"), nullptr)
+      << "a zero flow window leaves the flow unable to send";
+  EXPECT_EQ(
+      factory.makeCongestionController(
+          "static:" + std::to_string(kMaxFwnd + 1)),
+      nullptr)
+      << "static controller must reject fwnd above kMaxFwnd to keep a flow "
+         "within the retransmission tracker";
+}
+
+TEST_F(CongestionControllerFactoryTest, MaxFwndFlagRejectsValuesAboveMaxFwnd) {
+  gflags::FlagSaver flagSaver;
+
+  EXPECT_FALSE(
+      gflags::SetCommandLineOption(
+          "libsoftmetaroce_max_fwnd", std::to_string(kMaxFwnd).c_str())
+          .empty())
+      << "libsoftmetaroce_max_fwnd must accept kMaxFwnd";
+  EXPECT_TRUE(
+      gflags::SetCommandLineOption("libsoftmetaroce_max_fwnd", "0").empty())
+      << "libsoftmetaroce_max_fwnd must reject zero";
+  EXPECT_TRUE(
+      gflags::SetCommandLineOption(
+          "libsoftmetaroce_max_fwnd", std::to_string(kMaxFwnd + 1).c_str())
+          .empty())
+      << "libsoftmetaroce_max_fwnd must reject values above kMaxFwnd";
+}
+
 } // namespace libsoftmetaroce

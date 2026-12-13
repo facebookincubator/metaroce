@@ -172,10 +172,11 @@ DEFINE_validator(
     libsoftmetaroce_sack_retransmission_mode,
     &validateSackRetransmissionMode);
 static bool validateSackRetransmissionFraction(const char*, double value) {
-  if (value >= 0.0) {
+  if (value >= 0.0 && value <= libsoftmetaroce::kMaxSackRetxFraction) {
     return true;
   }
-  LOG(ERROR) << "sack_retransmission_fraction must be >= 0.0, got " << value;
+  LOG(ERROR) << "sack_retransmission_fraction must be in [0.0, "
+             << libsoftmetaroce::kMaxSackRetxFraction << "], got " << value;
   return false;
 }
 DEFINE_validator(

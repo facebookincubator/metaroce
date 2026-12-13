@@ -17,6 +17,7 @@
 #include <gflags/gflags.h>
 #include <glog/logging.h>
 
+#include <libsoftmetaroce/Constants.h>
 #include <libsoftmetaroce/RenamedFlag.h>
 #include <libsoftmetaroce/congestion_control/CongestionControllerFactory.h>
 #include <libsoftmetaroce/congestion_control/FastStart.h>
@@ -30,6 +31,15 @@ bool validateUint16Range(const char* flagname, SignedOrUnsignedInt value) {
   }
   LOG(ERROR) << "Invalid value for --" << flagname << ": " << value
              << ". Must be in range [1, 65535] to fit in uint16_t.";
+  return false;
+}
+
+bool validateMaxFwnd(const char* flagname, uint32_t value) {
+  if (value >= 1 && value <= libsoftmetaroce::kMaxFwnd) {
+    return true;
+  }
+  LOG(ERROR) << "Invalid value for --" << flagname << ": " << value
+             << ". Must be in range [1, " << libsoftmetaroce::kMaxFwnd << "].";
   return false;
 }
 
@@ -77,7 +87,7 @@ LSMR_DEFINE_RENAMED_FLAG(
     libsoftmetaroce_max_fwnd,
     libsoftmetaroce_max_pwnd,
     128,
-    &validateUint16Range,
+    &validateMaxFwnd,
     "Default maximum flow window (fwnd) size");
 
 // Flags for Baseline congestion controller

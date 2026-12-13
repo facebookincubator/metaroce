@@ -128,6 +128,12 @@ inline constexpr uint16_t kMaxTrackerSize = 1024;
 // An ACK whose measured RTT exceeds estRtt * this multiplier is considered
 // stale and discarded to protect against wrapped sequence numbers.
 inline constexpr uint32_t kStaleAckRttMultiplier = 64;
+// Upper bound on per-flow window; matches kMaxTrackerSize so a flow cannot
+// outgrow the retransmission tracker.
+inline constexpr uint16_t kMaxFwnd = kMaxTrackerSize;
+// Upper bound on the SACK reordering tolerance multiplier so fwnd * fraction
+// stays far below 16-bit sequence limits and rejects non-finite inputs.
+inline constexpr double kMaxSackRetxFraction = 8.0;
 
 // --- Congestion Notification ---
 // The largest CE-marked count an ack's four-bit CNP field can express.

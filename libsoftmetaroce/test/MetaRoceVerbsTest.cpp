@@ -7206,4 +7206,41 @@ TEST(MetaRoceVerbsTest, ASendAndAWriteReadTheirSourceAtAZeroBasedOffset) {
   EXPECT_EQ(verbs.ibv_destroy_cq(cq), 0);
 }
 
+TEST(MetaRoceVerbsTest, SackRetransmissionFractionRejectsOutOfRangeValues) {
+  gflags::FlagSaver flagSaver;
+
+  EXPECT_FALSE(
+      gflags::SetCommandLineOption(
+          "libsoftmetaroce_sack_retransmission_fraction", "0.0")
+          .empty())
+      << "zero disables reordering delay and must be accepted";
+  EXPECT_FALSE(
+      gflags::SetCommandLineOption(
+          "libsoftmetaroce_sack_retransmission_fraction",
+          std::to_string(kMaxSackRetxFraction).c_str())
+          .empty())
+      << "the documented upper bound kMaxSackRetxFraction must be accepted";
+  EXPECT_TRUE(
+      gflags::SetCommandLineOption(
+          "libsoftmetaroce_sack_retransmission_fraction", "-0.1")
+          .empty())
+      << "negative reordering tolerance must fail flag validation";
+  EXPECT_TRUE(
+      gflags::SetCommandLineOption(
+          "libsoftmetaroce_sack_retransmission_fraction",
+          std::to_string(kMaxSackRetxFraction + 0.1).c_str())
+          .empty())
+      << "fractions above kMaxSackRetxFraction must fail flag validation";
+  EXPECT_TRUE(
+      gflags::SetCommandLineOption(
+          "libsoftmetaroce_sack_retransmission_fraction", "inf")
+          .empty())
+      << "non-finite reordering tolerance must fail flag validation";
+  EXPECT_TRUE(
+      gflags::SetCommandLineOption(
+          "libsoftmetaroce_sack_retransmission_fraction", "nan")
+          .empty())
+      << "NaN reordering tolerance must fail flag validation";
+}
+
 } // namespace libsoftmetaroce
