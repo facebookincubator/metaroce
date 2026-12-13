@@ -213,9 +213,9 @@ uint32_t TxFlow::computeRtoIntervalUs() const {
       : qp_.getQpRttEstimate().baseRtoNs(rhoNs_);
   const auto rtoNs =
       std::max(minRtoNs_, std::min(baseRtoNs << exponent, maxRtoNs_));
-  // RTO timeout precision is in microseconds
-  // @lint-ignore CLANGTIDY clang-diagnostic-shorten-64-to-32
-  return rtoNs / kNsPerUs;
+  // Round up so sub-microsecond remainders never produce a timeout shorter
+  // than the computed nanosecond RTO.
+  return static_cast<uint32_t>((rtoNs + kNsPerUs - 1) / kNsPerUs);
 }
 
 void TxFlow::onRtoWake() {

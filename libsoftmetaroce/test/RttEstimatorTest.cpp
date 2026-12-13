@@ -233,6 +233,26 @@ TEST_F(RttEstimatorTest, RtoIsNoShorterThanTheLatestSample) {
          "flight at that delay";
 }
 
+TEST_F(RttEstimatorTest, SubMicrosecondRtoRoundsUpToMicroseconds) {
+  constexpr uint32_t kSteadyRttNs = 1'000;
+  constexpr uint32_t kSubUsSampleNs = 9'954;
+  FLAGS_libsoftmetaroce_min_rto_us = 1;
+  auto* flow = makeFlow();
+  ASSERT_NE(flow, nullptr);
+  flow->updateRtt(kSentAtNs, kSentAtNs + kSteadyRttNs);
+  flow->updateRtt(kSentAtNs, kSentAtNs + kSubUsSampleNs);
+
+  const auto& txState = flow->getTxState();
+  ASSERT_LT(
+      uint64_t{txState.rtt.estRttNs} + 4 * uint64_t{txState.rtt.mdevRttNs},
+      kSubUsSampleNs)
+      << "precondition: the latest sample must govern baseRtoNs so its "
+         "sub-microsecond remainder reaches the microsecond conversion";
+  EXPECT_EQ(flow->computeRtoIntervalUs(), 10u)
+      << "truncating a 9,954 ns RTO down to 9 us arms a timer shorter than the "
+         "measured RTT and triggers spurious retransmissions on clean links";
+}
+
 TEST_F(RttEstimatorTest, LaterSamplesAreFilteredRatherThanAdopted) {
   auto* flow = makeFlow();
   ASSERT_NE(flow, nullptr)
