@@ -157,12 +157,27 @@ uint16_t SendChannelPool::createChannelWithLocalAddr(
   // The caller checked hasRoomForChannel() under this lock; channels_ is fixed
   // storage.
   CHECK_LT(assignment->channelCount, kMaxChannels);
+  // Store the channel pair and track which address it's bound to. channelId is
+  // the new entry's index; entries are never removed.
+  const uint16_t channelId = assignment->channelCount;
+  channels_[channelId] =
+      makeChannelPair(assignment->sourcePorts, localAddr, entry);
+  ++assignment->channelCount;
+  assignment->flowsPerChannel[channelId] = 1;
+  assignment->localAddrToChannelIds[localAddr].insert(channelId);
+  return channelId;
+}
+
+SendChannelPool::PerCosChannels SendChannelPool::makeChannelPair(
+    SourcePortCounter& sourcePorts,
+    const folly::IPAddress& localAddr,
+    const ibv_gid_entry& entry) {
   auto makeChannel = [&](uint8_t dscp, uint8_t esunCos) {
     auto owned = makeWireChannel(&evb_, entry, socketMaker_);
     // makeWireChannel throws instead of returning null.
     auto& channel = *CHECK_NOTNULL(owned.get());
     channel.sizeSndBufBeforeBind();
-    assignment->sourcePorts.bindNext(channel, localAddr);
+    sourcePorts.bindNext(channel, localAddr);
     channel.checkSndBuf();
     if (FLAGS_libsoftmetaroce_dont_fragment) {
       channel.setDontFragment();
@@ -180,7 +195,7 @@ uint16_t SendChannelPool::createChannelWithLocalAddr(
     return owned;
   };
 
-  PerCosChannels perCosChannels{
+  return PerCosChannels{
       .data = makeChannel(
           static_cast<uint8_t>(FLAGS_libsoftmetaroce_data_dscp),
           static_cast<uint8_t>(FLAGS_libsoftmetaroce_esun_data_cos)),
@@ -188,15 +203,6 @@ uint16_t SendChannelPool::createChannelWithLocalAddr(
           static_cast<uint8_t>(FLAGS_libsoftmetaroce_ack_dscp),
           static_cast<uint8_t>(FLAGS_libsoftmetaroce_esun_ack_cos)),
   };
-
-  // Store the channel pair and track which address it's bound to. channelId is
-  // the new entry's index; entries are never removed.
-  const uint16_t channelId = assignment->channelCount;
-  channels_[channelId] = std::move(perCosChannels);
-  ++assignment->channelCount;
-  assignment->flowsPerChannel[channelId] = 1;
-  assignment->localAddrToChannelIds[localAddr].insert(channelId);
-  return channelId;
 }
 
 } // namespace libsoftmetaroce

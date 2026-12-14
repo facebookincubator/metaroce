@@ -169,6 +169,11 @@ class SendChannelPool : public folly::NonCopyableNonMovable {
       folly::IPAddress localAddr,
       const ibv_gid_entry& entry);
 
+  PerCosChannels makeChannelPair(
+      SourcePortCounter& sourcePorts,
+      const folly::IPAddress& localAddr,
+      const ibv_gid_entry& entry);
+
   // Injected dependencies.
   const DatagramSocketMaker socketMaker_;
 
