@@ -1396,6 +1396,88 @@ uint16_t TxFlow::retireResolvedFramesAtWindowHead(
   return abandonedCount;
 }
 
+bool TxFlow::enqueueRetxOrAbandonFrame(
+    uint16_t fsn,
+    TxState::TrackerState& ts,
+    uint32_t retxRateHints,
+    bool isTimeout,
+    std::bitset<kMetaRoceTagCount>& tagsWithAbandonedFrames,
+    const SndCurWriteLock& /*sndCurHeld*/) {
+  Tag& tag = qp_.existingTag(ts.id.tagNum);
+  auto tagGuard = tag.scopedLock();
+
+  // A Tag marked for deletion still retransmits its outstanding frames. The
+  // Tag stays until the QP is torn down.
+  //
+  // Tested before any use of ts.id.wqe, which may already have completed
+  // and been freed once its frame is resolved.
+  if (ts.isResolved()) {
+    return false;
+  }
+
+  // Unacknowledged, so this frame is unresolved and its WQE still alive.
+  // Only the frame: a read's response posns have state of their own.
+  Wqe& retxWqe = *CHECK_NOTNULL(ts.id.wqe);
+  if (tag.mustStopRetransmitting(retxWqe, tagGuard)) {
+    VLOG(1) << "Abandoning frame qp: " << qp_.getLocalQpNum() << " fsn: " << fsn
+            << " Tag: " << (uint32_t)ts.id.tagNum
+            << " msn: " << retxWqe.getMsn().value_or(-1)
+            << " posn: " << ts.id.posn << " flow: " << flowId_;
+    retxWqe.abandonFrame(ts.id.posn);
+    ts.state = FsnState::ABANDONED;
+    tagsWithAbandonedFrames.set(ts.id.tagNum);
+    return false;
+  }
+
+  // A blocked msn still retransmits: either answer retires the frame.
+  if (isBlockedMsn(tag, retxWqe.getMsn().value())) {
+    // Sending it makes it a probe whatever the backoff was doing: a
+    // verdict on this msn is now outstanding.
+    tag.brnr().probeSent();
+  }
+  VLOG(1) << "Prepare retx packet qp: " << qp_.getLocalQpNum()
+          << " fsn: " << fsn << " Tag: " << (uint32_t)ts.id.tagNum
+          << " msn: " << retxWqe.getMsn().value_or(-1)
+          << " posn: " << ts.id.posn
+          << " csn: " << retxWqe.getCsn().value_or(-1) << " flow: " << flowId_
+          << " isRTO: " << isTimeout << " HRNR state: " << qp_.getHrnrState()
+          << " BRNR state: " << tag.getBrnrState();
+
+  auto retxPacket = qp_.buildDataPacket(
+      flowId_,
+      qp_.getLocalQpNum(),
+      qp_.getRemoteQpNum(),
+      ts.id.tagNum,
+      fsn,
+      txState_.sndUna,
+      retxWqe,
+      ts.id.posn,
+      retxWqe.makeSendPayloadView(ts.id.posn, qp_.getMtu(), ts.id.sizeBytes),
+      /*isRetransmit=*/true,
+      /*isTimeout=*/isTimeout,
+      retxRateHints);
+  retxPktsToSend_.wlock()->emplace_back(std::move(retxPacket));
+  return true;
+}
+
+void TxFlow::onFramesAbandoned(
+    uint16_t numRetiredAbandonedFrames,
+    const std::bitset<kMetaRoceTagCount>& tagsWithAbandonedFrames) {
+  if (numRetiredAbandonedFrames > 0 && qp_.congestionController_) {
+    // Not acknowledged, but they leave the window the same way, and the acked
+    // count is what returns it. No reply arrived, so there is no sample.
+    qp_.congestionController_->onPacketAck(
+        flowId_,
+        CongestionController::AckEvent{
+            .numAckedPackets = numRetiredAbandonedFrames,
+            .numAckedPacketsWithCE = 0,
+            .measuredRttNs = 0,
+            .smoothedQpRttNs = qp_.getEstQpRttNs()});
+  }
+
+  qp_.retireTagsWithAbandonedFrames(tagsWithAbandonedFrames);
+}
+
 uint16_t TxFlow::prepareRetxPacketsIfAny(
     bool isRtoEvent,
     uint32_t newlyAckedDuringRto) {
@@ -1444,63 +1526,17 @@ uint16_t TxFlow::prepareRetxPacketsIfAny(
       uint16_t offsetInTracker = *lockedSndCur - txState_.sndUna;
       DCHECK_LT(offsetInTracker, kMaxTrackerSize);
       auto& ts = txState_.tracker.at(offsetInTracker);
-      Tag& tag = qp_.existingTag(ts.id.tagNum);
-      auto tagGuard = tag.scopedLock();
-
-      // A tag marked for deletion keeps retransmitting its outstanding frames
-      // so they complete; it is not removed until the whole QP is torn down.
-      //
-      // Tested before any use of ts.id.wqe, which may already have completed
-      // and been freed once its frame is resolved.
-      if (ts.isResolved()) {
+      if (!enqueueRetxOrAbandonFrame(
+              *lockedSndCur,
+              ts,
+              retxRateHints,
+              /*isTimeout=*/isRtoEvent,
+              tagsWithAbandonedFrames,
+              lockedSndCur)) {
         continue;
       }
-
-      // Unacknowledged, so this frame is unresolved and its WQE still alive.
-      // Only the frame: a read's response posns have state of their own.
-      Wqe& retxWqe = *CHECK_NOTNULL(ts.id.wqe);
-      if (tag.mustStopRetransmitting(retxWqe, tagGuard)) {
-        VLOG(1) << "Abandoning frame qp: " << qp_.getLocalQpNum()
-                << " fsn: " << *lockedSndCur
-                << " Tag: " << (uint32_t)ts.id.tagNum
-                << " msn: " << retxWqe.getMsn().value_or(-1)
-                << " posn: " << ts.id.posn << " flow: " << flowId_;
-        retxWqe.abandonFrame(ts.id.posn);
-        ts.state = FsnState::ABANDONED;
-        tagsWithAbandonedFrames.set(ts.id.tagNum);
-        continue;
-      }
-
-      // A blocked msn still retransmits: either answer retires the frame.
-      if (isBlockedMsn(tag, retxWqe.getMsn().value())) {
-        // Sending it makes it a probe whatever the backoff was doing: a
-        // verdict on this msn is now outstanding.
-        tag.brnr().probeSent();
-      }
-      VLOG(1) << "Prepare retx packet qp: " << qp_.getLocalQpNum()
-              << " fsn: " << *lockedSndCur << " Tag: " << (uint32_t)ts.id.tagNum
-              << " msn: " << retxWqe.getMsn().value_or(-1)
-              << " posn: " << ts.id.posn
-              << " csn: " << retxWqe.getCsn().value_or(-1)
-              << " flow: " << flowId_ << " isRTO: " << isRtoEvent
-              << " HRNR state: " << qp_.getHrnrState()
-              << " BRNR state: " << tag.getBrnrState();
 
       ++retxCount;
-      retxPktsToSend_.wlock()->emplace_back(qp_.buildDataPacket(
-          flowId_,
-          qp_.getLocalQpNum(),
-          qp_.getRemoteQpNum(),
-          ts.id.tagNum,
-          *lockedSndCur,
-          txState_.sndUna,
-          retxWqe,
-          ts.id.posn,
-          retxWqe.makeSendPayloadView(
-              ts.id.posn, qp_.getMtu(), ts.id.sizeBytes),
-          /*isRetransmit=*/true,
-          /*isTimeout=*/isRtoEvent,
-          retxRateHints));
       if (isRtoEvent && qp_.getHrnrState() == HrnrState::HRNR_PROBING) {
         // In HRNR_PROBING, queue only a single packet as the probe and wait for
         // the next backoff or a sign of life (ACK/RNR-cancel).
@@ -1518,19 +1554,7 @@ uint16_t TxFlow::prepareRetxPacketsIfAny(
       txState_.rtoRecoveryEnd.reset();
     }
   }
-  if (numRetiredAbandonedFrames > 0 && qp_.congestionController_) {
-    // Not acknowledged, but they leave the window the same way, and the acked
-    // count is what returns it. No reply arrived, so there is no sample.
-    qp_.congestionController_->onPacketAck(
-        flowId_,
-        CongestionController::AckEvent{
-            .numAckedPackets = numRetiredAbandonedFrames,
-            .numAckedPacketsWithCE = 0,
-            .measuredRttNs = 0,
-            .smoothedQpRttNs = qp_.getEstQpRttNs()});
-  }
-
-  qp_.retireTagsWithAbandonedFrames(tagsWithAbandonedFrames);
+  onFramesAbandoned(numRetiredAbandonedFrames, tagsWithAbandonedFrames);
 
   qp_.signalReadyAsync();
   return retxCount;

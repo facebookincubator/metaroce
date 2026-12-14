@@ -266,6 +266,18 @@ class TxFlow : public Flow {
 
   void disableAndNotifyCongestionControl();
 
+  [[nodiscard]] bool enqueueRetxOrAbandonFrame(
+      uint16_t fsn,
+      TxState::TrackerState& ts,
+      uint32_t retxRateHints,
+      bool isTimeout,
+      std::bitset<kMetaRoceTagCount>& tagsWithAbandonedFrames,
+      const SndCurWriteLock& sndCurHeld);
+  // Caller must release sndCur and any Tag lock before calling.
+  void onFramesAbandoned(
+      uint16_t numRetiredAbandonedFrames,
+      const std::bitset<kMetaRoceTagCount>& tagsWithAbandonedFrames);
+
   void reportAckReturningNoFrames(const AckHeader& ack);
 
   // Computes rate hints based on unsent POSN count vs qwnd.
