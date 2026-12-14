@@ -21,7 +21,11 @@
 #include <gflags/gflags.h>
 #include <glog/logging.h>
 
+#include <libsoftmetaroce/Constants.h>
 #include <libsoftmetaroce/MetaRoceVerbs.h>
+#include <libsoftmetaroce/Qp.h>
+#include <libsoftmetaroce/TxFlow.h>
+#include <libsoftmetaroce/WireChannelFactory.h>
 #include <libsoftmetaroce/test/MockUDPSocket.h>
 
 #include <algorithm>
@@ -30,14 +34,24 @@
 #include <cstring>
 #include <ctime>
 #include <memory>
+#include <set>
+#include <utility>
 #include <vector>
 
-DEFINE_uint32(qps, 16, "Queue pairs to bring up, one after another");
+DEFINE_uint32(qps, 24, "Queue pairs to bring up on IPv6 loopback in sequence");
 DEFINE_bool(
     mock_sockets,
     false,
     "Use mock UDP sockets, which never call bind(2)");
-DEFINE_bool(each, false, "Also print the RTR time of every queue pair");
+DEFINE_bool(
+    prestart_receiver,
+    false,
+    "Start the receive loops on IPv4 loopback before measuring IPv6 setup");
+DEFINE_bool(
+    time_receive_setup_separately,
+    false,
+    "Time IPv6 receive setup before bringing up the first queue pair");
+DEFINE_bool(each, false, "Also print both transitions for every queue pair");
 
 using libsoftmetaroce::MetaRoceVerbs;
 using libsoftmetaroce::Modifier;
@@ -48,8 +62,14 @@ namespace {
 constexpr int kCqEntries = 10;
 constexpr uint32_t kRemoteQpNum = 10;
 
+const folly::IPAddressV6 kMeasuredAddress("::1");
+
 enum Step { kCreate, kInit, kRtr, kRts, kSteps };
-constexpr const char* kStepNames[kSteps] = {"create", "INIT", "RTR", "RTS"};
+constexpr const char* kStepNames[kSteps] = {
+    "create",
+    "RESET->INIT",
+    "INIT->RTR",
+    "RTR->RTS"};
 
 struct Sample {
   double wallUs;
@@ -79,11 +99,23 @@ mockUDPSocketMaker(folly::EventBase* evb) {
       std::make_unique<NiceMock<libsoftmetaroce::MockUDPSocket>>(evb), nullptr);
 }
 
+ibv_gid_entry udpGid(const folly::IPAddressV6& address) {
+  ibv_gid_entry entry{};
+  std::memcpy(entry.gid.raw, address.bytes(), sizeof(entry.gid.raw));
+  entry.gid_type = libsoftmetaroce::kGidTypeMetaRoceUdp;
+  return entry;
+}
+
 std::unique_ptr<MetaRoceVerbs> makeVerbs() {
+  libsoftmetaroce::VerbsRuntime runtime{
+      .gidTable = std::vector{udpGid(kMeasuredAddress)}};
   if (FLAGS_mock_sockets) {
-    return std::make_unique<MetaRoceVerbs>(mockUDPSocketMaker);
+    runtime.socketMaker =
+        libsoftmetaroce::wrapUdpSocketMaker(mockUDPSocketMaker);
+  } else {
+    runtime.socketMaker = libsoftmetaroce::defaultUdpDatagramSocketMaker();
   }
-  return std::make_unique<MetaRoceVerbs>();
+  return std::make_unique<MetaRoceVerbs>(std::move(runtime));
 }
 
 struct Device {
@@ -140,18 +172,17 @@ std::array<Sample, kSteps> bringUpOne(Device& dev) {
   attr.dest_qp_num = MetaRoceVerbs::combineQpAndTag(kRemoteQpNum, 0);
   attr.ah_attr.is_global = 1;
   attr.ah_attr.grh.sgid_index = 0;
-  memcpy(
+  std::memcpy(
       attr.ah_attr.grh.dgid.raw,
-      folly::IPAddressV6("fc00::1").toBinary().data(),
+      kMeasuredAddress.bytes(),
       sizeof(attr.ah_attr.grh.dgid.raw));
   samples[kRtr] = timed([&] {
-    CHECK_EQ(
-        dev.verbs.ibv_modify_qp(
-            qp,
-            &attr,
-            IBV_QP_STATE | IBV_QP_AV | IBV_QP_PATH_MTU | IBV_QP_DEST_QPN |
-                IBV_QP_RQ_PSN),
-        0);
+    const int ret = dev.verbs.ibv_modify_qp(
+        qp,
+        &attr,
+        IBV_QP_STATE | IBV_QP_AV | IBV_QP_PATH_MTU | IBV_QP_DEST_QPN |
+            IBV_QP_RQ_PSN);
+    CHECK_EQ(ret, 0) << "INIT->RTR failed, errno " << errno;
   });
 
   attr = {};
@@ -165,41 +196,122 @@ std::array<Sample, kSteps> bringUpOne(Device& dev) {
 
 double median(std::vector<double> values) {
   std::sort(values.begin(), values.end());
-  return values[values.size() / 2];
+  return (values[(values.size() - 1) / 2] + values[values.size() / 2]) / 2;
 }
 
-void report(const std::vector<std::array<Sample, kSteps>>& runs) {
-  if (FLAGS_each) {
-    for (size_t i = 0; i < runs.size(); ++i) {
-      fmt::print(
-          "qp {:3} RTR {:10.1f} us wall {:10.1f} us cpu\n",
-          i,
-          runs[i][kRtr].wallUs,
-          runs[i][kRtr].cpuUs);
+struct FlowSummary {
+  uint32_t txFlows;
+  uint32_t rxFlows;
+  std::vector<uint32_t> channelsCreated;
+};
+
+FlowSummary inspectFlows(Device& dev) {
+  auto qpFor = [&dev](const ibv_qp& qp) -> libsoftmetaroce::Qp& {
+    return *CHECK_NOTNULL(
+        dev.verbs.getQpByNum(MetaRoceVerbs::qpAndTagToQp(qp.qp_num)));
+  };
+  const auto& first = qpFor(*dev.qps.front());
+  FlowSummary flows{first.getNumTxFlows(), first.getNumRxFlows(), {}};
+  // The pool starts empty and no traffic triggers repathing. The first
+  // appearance of a channel ID marks its creation.
+  std::set<uint16_t> seenChannels;
+  for (const auto* handle : dev.qps) {
+    auto& qp = qpFor(*handle);
+    CHECK_EQ(qp.getNumTxFlows(), flows.txFlows);
+    CHECK_EQ(qp.getNumRxFlows(), flows.rxFlows);
+    uint32_t created = 0;
+    for (uint16_t id = 0; id < flows.txFlows; ++id) {
+      const auto& flow = *CHECK_NOTNULL(qp.getTxFlowById(id));
+      created += seenChannels.insert(flow.getSocketId()).second;
     }
+    flows.channelsCreated.push_back(created);
   }
+  return flows;
+}
+
+void reportSamples(const std::vector<Sample>& samples) {
+  std::vector<double> wall;
+  std::vector<double> cpu;
+  for (const auto& sample : samples) {
+    wall.push_back(sample.wallUs);
+    cpu.push_back(sample.cpuUs);
+  }
+  fmt::print(
+      "n={}: median {:.1f} us wall, {:.1f} us caller CPU; max {:.1f} us wall\n",
+      samples.size(),
+      median(wall),
+      median(cpu),
+      *std::max_element(wall.begin(), wall.end()));
+}
+
+void report(
+    const std::vector<std::array<Sample, kSteps>>& runs,
+    const FlowSummary& flows) {
+  fmt::print(
+      "{} TX flows, {} RX flows per QP; first QP creates {} send channel pairs\n",
+      flows.txFlows,
+      flows.rxFlows,
+      flows.channelsCreated.front());
   for (int step = 0; step < kSteps; ++step) {
     const Sample& first = runs.front()[step];
     fmt::print(
-        "{:6} first {:10.1f} us wall {:10.1f} us cpu",
+        "{:<11} first {:8.1f} us wall {:8.1f} us caller CPU\n",
         kStepNames[step],
         first.wallUs,
         first.cpuUs);
-    std::vector<double> wall;
-    std::vector<double> cpu;
+    std::vector<Sample> later;
     for (size_t i = 1; i < runs.size(); ++i) {
-      wall.push_back(runs[i][step].wallUs);
-      cpu.push_back(runs[i][step].cpuUs);
+      later.push_back(runs[i][step]);
     }
-    if (!wall.empty()) {
-      fmt::print(
-          " | later median {:8.1f} us wall {:8.1f} us cpu, max {:8.1f} us wall",
-          median(wall),
-          median(cpu),
-          *std::max_element(wall.begin(), wall.end()));
+    if (!later.empty()) {
+      fmt::print("{:<11} later ", kStepNames[step]);
+      reportSamples(later);
     }
-    fmt::print("\n");
   }
+  std::vector<Sample> creation;
+  std::vector<Sample> mixed;
+  std::vector<Sample> reuse;
+  for (size_t i = 1; i < runs.size(); ++i) {
+    const auto created = flows.channelsCreated[i];
+    auto& group = created == 0     ? reuse
+        : created == flows.txFlows ? creation
+                                   : mixed;
+    group.push_back(runs[i][kRtr]);
+  }
+  if (!creation.empty()) {
+    fmt::print("INIT->RTR later (all send channel pairs created) ");
+    reportSamples(creation);
+  }
+  if (!mixed.empty()) {
+    fmt::print("INIT->RTR later (created and reused send channel pairs) ");
+    reportSamples(mixed);
+  }
+  if (!reuse.empty()) {
+    fmt::print("INIT->RTR later (all send channel pairs reused) ");
+    reportSamples(reuse);
+  }
+  if (FLAGS_each) {
+    for (size_t i = 0; i < runs.size(); ++i) {
+      const auto& rtr = runs[i][kRtr];
+      const auto& rts = runs[i][kRts];
+      fmt::print(
+          "QP {:3} INIT->RTR {:.1f} us wall {:.1f} us caller CPU; "
+          "RTR->RTS {:.1f} us wall {:.1f} us caller CPU; "
+          "send channel assignments: {} created, {} reused\n",
+          i,
+          rtr.wallUs,
+          rtr.cpuUs,
+          rts.wallUs,
+          rts.cpuUs,
+          flows.channelsCreated[i],
+          flows.txFlows - flows.channelsCreated[i]);
+    }
+  }
+}
+
+void startReceiver(MetaRoceVerbs& verbs, const folly::IPAddressV6& address) {
+  const auto entry = udpGid(address);
+  (void)verbs.getReceiveLoop(MetaRoceVerbs::gidEntryToIPAddress(entry), entry);
 }
 
 } // namespace
@@ -207,20 +319,42 @@ void report(const std::vector<std::array<Sample, kSteps>>& runs) {
 int main(int argc, char** argv) {
   folly::Init init(&argc, &argv);
   CHECK_GT(FLAGS_qps, 0);
+  FLAGS_libsoftmetaroce_bind_to_port = 0;
   // Owned here, so its sender and receiver threads stop before folly's
   // singletons shut down.
   std::unique_ptr<MetaRoceVerbs> verbs;
   const Sample construction = timed([&] { verbs = makeVerbs(); });
   Device dev(*verbs);
+  fmt::print(
+      "{} UDP sockets on ::1; ephemeral primary and fixed alternate receiver "
+      "port; no work requests posted\n",
+      FLAGS_mock_sockets ? "Mock" : "Real");
+  fmt::print(
+      "Verbs construction: {:.1f} us wall {:.1f} us caller CPU; "
+      "device, CQ and PD ready before QP creation\n",
+      construction.wallUs,
+      construction.cpuUs);
+  if (FLAGS_prestart_receiver) {
+    startReceiver(*verbs, folly::IPAddressV6("::ffff:127.0.0.1"));
+    fmt::print(
+        "Receive loops prestarted on 127.0.0.1; send pool still empty\n");
+  }
+  if (FLAGS_time_receive_setup_separately) {
+    const auto sample = timed([&] { startReceiver(*verbs, kMeasuredAddress); });
+    fmt::print(
+        "Receive setup on ::1 before QP creation: {:.1f} us wall "
+        "{:.1f} us caller CPU\n",
+        sample.wallUs,
+        sample.cpuUs);
+  } else {
+    fmt::print("First INIT->RTR includes receive setup on ::1\n");
+  }
   std::vector<std::array<Sample, kSteps>> runs;
   runs.reserve(FLAGS_qps);
+  dev.qps.reserve(FLAGS_qps);
   for (uint32_t i = 0; i < FLAGS_qps; ++i) {
     runs.push_back(bringUpOne(dev));
   }
-  fmt::print(
-      "verbs  construct {:6.1f} us wall {:10.1f} us cpu\n",
-      construction.wallUs,
-      construction.cpuUs);
-  report(runs);
+  report(runs, inspectFlows(dev));
   return 0;
 }
