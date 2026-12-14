@@ -217,14 +217,14 @@ TEST_F(FastStartTest, AnAckWithNothingToSendLeavesFastStartRunning) {
  */
 TEST_F(FastStartTest, AFlowAtItsMaximumFwndKeepsSendingAsAcksReturn) {
   gflags::FlagSaver flagSaver;
-  constexpr uint16_t kMaxFwnd = 4;
+  constexpr uint16_t kTestMaxFwnd = 4;
   gflags::SetCommandLineOption(
-      "libsoftmetaroce_max_fwnd", std::to_string(kMaxFwnd).c_str());
+      "libsoftmetaroce_max_fwnd", std::to_string(kTestMaxFwnd).c_str());
   FastStart cc;
   cc.onFlowAdded(0);
   cc.onFlowAdded(1);
 
-  for (int message = 0; message < 3 * kMaxFwnd; ++message) {
+  for (int message = 0; message < 3 * kTestMaxFwnd; ++message) {
     ASSERT_GT(cc.getAvailableWindowSize(0), 0)
         << "every earlier packet is acked, so message " << message
         << " must find window, or the queue pair stalls with no error; fwnd is "
@@ -239,7 +239,7 @@ TEST_F(FastStartTest, AFlowAtItsMaximumFwndKeepsSendingAsAcksReturn) {
   ASSERT_TRUE(cc.flowForNextSend().has_value())
       << "precondition: flow 1 stays below its maximum fwnd, so acks that "
          "arrive with no unsent work leave fast start running";
-  EXPECT_EQ(cc.getFwnd(0), kMaxFwnd)
+  EXPECT_EQ(cc.getFwnd(0), kTestMaxFwnd)
       << "fast start must not grow a flow past its maximum fwnd";
 }
 
@@ -554,9 +554,9 @@ class QpFastStartTest : public QpTestBase {
 // acknowledging the previous frame.
 TEST_F(QpFastStartTest, ASenderWithOneMessageInFlightUsesBothFlowsAtMaxFwnd) {
   gflags::FlagSaver flagSaver;
-  constexpr uint16_t kMaxFwnd = 4;
+  constexpr uint16_t kTestMaxFwnd = 4;
   gflags::SetCommandLineOption(
-      "libsoftmetaroce_max_fwnd", std::to_string(kMaxFwnd).c_str());
+      "libsoftmetaroce_max_fwnd", std::to_string(kTestMaxFwnd).c_str());
   ScopedSuppressedTxTimers suppressTimers;
   auto controller =
       CongestionControllerFactory{}.makeCongestionController("baseline_rcn");
@@ -567,20 +567,20 @@ TEST_F(QpFastStartTest, ASenderWithOneMessageInFlightUsesBothFlowsAtMaxFwnd) {
   LimitedTestSender sender(arbiter, mockUDPSocketMaker);
   qp.setupFlows(2, 2, sender);
 
-  for (int message = 0; message < 2 * kMaxFwnd; ++message) {
+  for (int message = 0; message < 2 * kTestMaxFwnd; ++message) {
     ASSERT_TRUE(sendOneFrameMessage().has_value())
         << "the queue pair stalls at message " << message
         << " while the flows fill; fwnds are " << cc.getFwnd(0) << " and "
         << cc.getFwnd(1);
   }
   for (uint16_t flow = 0; flow < 2; ++flow) {
-    ASSERT_EQ(cc.getFwnd(flow), kMaxFwnd)
+    ASSERT_EQ(cc.getFwnd(flow), kTestMaxFwnd)
         << "precondition: flow " << flow
         << " holds its maximum fwnd before the packets counted below";
   }
 
   std::array<int, 2> sendsAtMaxFwnd{};
-  for (int message = 0; message < 4 * kMaxFwnd; ++message) {
+  for (int message = 0; message < 4 * kTestMaxFwnd; ++message) {
     const auto flow = sendOneFrameMessage();
     ASSERT_TRUE(flow.has_value())
         << "the queue pair stalls at message " << message
