@@ -36,6 +36,7 @@
 #include <libsoftmetaroce/RenamedFlag.h>
 #include <libsoftmetaroce/SequenceNumbers.h>
 #include <libsoftmetaroce/SgeList.h>
+#include <libsoftmetaroce/SourcePortCounter.h>
 #include <libsoftmetaroce/UdpDatagramSocket.h>
 #include <libsoftmetaroce/WatchdogTimer.h>
 #include <libsoftmetaroce/WireChannelFactory.h>
@@ -190,7 +191,17 @@ DEFINE_int32(
 DEFINE_int32(
     libsoftmetaroce_bind_to_port,
     0xace,
-    "Port the receiver binds to (default: 0xace = 2766)");
+    "Primary UDP receive port in 0-49151 (default 2766; 0 lets the kernel "
+    "choose).");
+
+static bool validateBindToPort(const char* flagName, int32_t port) {
+  if (port >= 0 && port < libsoftmetaroce::SourcePortCounter::kFirstPort) {
+    return true;
+  }
+  LOG(ERROR) << flagName << " must be in 0-49151, got " << port;
+  return false;
+}
+DEFINE_validator(libsoftmetaroce_bind_to_port, &validateBindToPort);
 
 namespace libsoftmetaroce {
 

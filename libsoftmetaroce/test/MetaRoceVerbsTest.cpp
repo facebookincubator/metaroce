@@ -376,6 +376,26 @@ TEST(MetaRoceVerbsTest, ConstructionGrowsTheDescriptorTableForTheSendSockets) {
          "the open descriptors.";
 }
 
+TEST(MetaRoceVerbsTest, PrimaryReceivePortFlagRejectsInvalidPorts) {
+  gflags::FlagSaver flagSaver;
+  for (const char* port : {"0", "49151"}) {
+    EXPECT_FALSE(
+        gflags::SetCommandLineOption("libsoftmetaroce_bind_to_port", port)
+            .empty())
+        << "the flag must allow kernel-selected ports and the highest fixed "
+           "service port: "
+        << port;
+  }
+  for (const char* port : {"-1", "49152", "64206", "65535", "68302"}) {
+    EXPECT_TRUE(
+        gflags::SetCommandLineOption("libsoftmetaroce_bind_to_port", port)
+            .empty())
+        << "flag validation must reject values outside the primary port "
+           "range: "
+        << port;
+  }
+}
+
 TEST(MetaRoceVerbsTest, ANullCountStillReturnsTheDeviceList) {
   libsoftmetaroce::MetaRoceVerbs verbs(mockUDPSocketMaker);
 
