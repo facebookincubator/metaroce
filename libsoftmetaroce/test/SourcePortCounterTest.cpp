@@ -60,6 +60,24 @@ TEST_F(SourcePortCounterTest, APortAlreadyInUseIsSkipped) {
          "counter moves past it";
 }
 
+TEST_F(SourcePortCounterTest, SkipsTheAlternateReceivePortBetweenBinds) {
+  SourcePortCounter counter{64205};
+  bindSockets(counter, 2);
+
+  EXPECT_EQ(ports_.bound, (std::vector<uint16_t>{64205, 64207}))
+      << "the next bind must skip the alternate RX port and keep using higher "
+         "dynamic ports";
+}
+
+TEST_F(SourcePortCounterTest, SkipsTheAlternateReceivePortAtStartup) {
+  SourcePortCounter counter{64206};
+  bindSockets(counter, 1);
+
+  EXPECT_EQ(ports_.bound, (std::vector<uint16_t>{64207}))
+      << "the allocator must not try the alternate RX port even when its "
+         "initial candidate is that port";
+}
+
 TEST_F(SourcePortCounterTest, PortsWrapToTheStartOfTheRange) {
   SourcePortCounter counter{65535};
   bindSockets(counter, 2);

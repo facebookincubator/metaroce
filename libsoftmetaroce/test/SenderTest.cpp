@@ -486,12 +486,11 @@ TEST_F(SenderTest, SendSocketsTakeSuccessivePortsInTheSpecRange) {
       << "precondition: one socket id binds a data and an ACK socket";
   EXPECT_GE(ports.bound[0], SourcePortCounter::kFirstPort)
       << "source ports come from the range 49152-65535";
-  EXPECT_EQ(
-      ports.bound[1],
-      ports.bound[0] == 65535 ? SourcePortCounter::kFirstPort
-                              : ports.bound[0] + 1)
+  const auto nextPort = ports.bound[0] == 65535 ? SourcePortCounter::kFirstPort
+                                                : ports.bound[0] + 1;
+  EXPECT_EQ(ports.bound[1], nextPort == 64206 ? 64207 : nextPort)
       << "the sender's sockets share one counter, so the ACK socket takes the "
-         "port after the data socket's";
+         "next port available to TX";
 }
 
 /*

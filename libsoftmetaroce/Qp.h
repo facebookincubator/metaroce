@@ -74,10 +74,6 @@ DECLARE_uint32(libsoftmetaroce_port_ready_debounce_us);
 
 namespace libsoftmetaroce {
 
-// For validation, we bind to the port configured by
-// libsoftmetaroce_bind_to_port but also listen on kMetaRoceBindToPortAlternate.
-inline constexpr uint16_t kMetaRoceBindToPortAlternate = 64206;
-
 inline constexpr uint8_t kBrnrBackoffTimeExp = kDefaultRnrBackoffTimeExp;
 
 // The first Tag on a QP, which is required for a QP to be useful, will use this

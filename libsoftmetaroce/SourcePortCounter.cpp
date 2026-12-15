@@ -19,6 +19,7 @@
 #include <folly/Random.h>
 #include <folly/SocketAddress.h>
 #include <folly/io/async/AsyncSocketException.h>
+#include <libsoftmetaroce/Constants.h>
 #include <libsoftmetaroce/NextFreeId.h>
 #include <cerrno>
 
@@ -40,6 +41,9 @@ void SourcePortCounter::bindNext(
       kFirstPort,
       std::numeric_limits<uint16_t>::max(),
       [&socket, &localAddr](uint32_t port) {
+        if (port == kMetaRoceBindToPortAlternate) {
+          return true;
+        }
         try {
           socket.bind(
               folly::SocketAddress(localAddr, static_cast<uint16_t>(port)));
@@ -54,7 +58,7 @@ void SourcePortCounter::bindNext(
   if (!bound.has_value()) {
     throw folly::AsyncSocketException(
         folly::AsyncSocketException::NOT_OPEN,
-        "every source port from 49152 to 65535 is in use on " + localAddr.str(),
+        "no available TX source port from 49152 to 65535 on " + localAddr.str(),
         EADDRINUSE);
   }
 }
