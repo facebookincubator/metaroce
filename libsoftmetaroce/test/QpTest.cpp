@@ -39,6 +39,7 @@
 #include <libsoftmetaroce/test/TxTimerSuppressor.h>
 #include <atomic>
 #include <chrono>
+#include <map>
 #include <random>
 #include <thread>
 
@@ -115,6 +116,21 @@ void blockTagAfterProbes(Tag& tag, uint16_t msn, int probes) {
     tag.brnr().blockAt(msn);
   }
 }
+
+// Records the delay each callback is armed with, and fires none of them.
+struct RnrBackoffRecordingTimer final : Timer {
+  void scheduleTimeout(
+      const std::chrono::microseconds& newTimeoutUs,
+      Callback* callback) override {
+    armedDelaysUs[callback] = newTimeoutUs.count();
+  }
+  void cancelCallback(Callback* callback) override {
+    armedDelaysUs.erase(callback);
+  }
+  void fenceCallbacks() override {}
+
+  std::map<Callback*, int64_t> armedDelaysUs;
+};
 
 } // namespace
 
@@ -6514,6 +6530,89 @@ TEST_F(QpTest, AnHrnrIsReportedWithoutItsReservedRateHint) {
       << "an HRNR acknowledges none of the frames sent";
   EXPECT_EQ(reported.rcnDesiredRateGbps, 0)
       << "an HRNR's rate hint field is reserved, so it carries no rate";
+}
+
+// Fixture for the RNR backoff cases: a sender whose timer records each armed
+// interval, with the first frame of a send on the wire for the peer to refuse.
+// A nonzero RNR backoff field n sets a backoff of 5 microseconds shifted left
+// by n; each case checks the sender arms its timer for that interval.
+class QpRnrBackoffTest : public QpTest {
+ protected:
+  static constexpr uint8_t kBackoffExp = 15;
+  static constexpr int64_t kRequestedBackoffUs = int64_t{5} << kBackoffExp;
+  static constexpr uint16_t kRefusedFsn = 0;
+
+  void SetUp() override {
+    QpTest::SetUp();
+    sender_.setMtu(mtu);
+    sender_.addPortPair(
+        folly::IPAddress("fc00::1"), folly::IPAddress("fc00::101"));
+    createAlwaysSendingMockCongestionController(sender_);
+    sender_.setupFlows(1, 0, mockSender_);
+    sendPayload_ = std::make_unique<char[]>(mtu);
+    const WqeData oneFrameSend{
+        .workType = Wqe::WorkType::kSend,
+        .msgSizeBytes = mtu,
+        .address = sendPayload_.get()};
+    sentWqe_ = postWqeHelper(&sender_, oneFrameSend);
+    ASSERT_NE(sentWqe_, nullptr);
+    ASSERT_TRUE(sender_.getNextPacketToSend())
+        << "precondition: the first frame of the send goes out, for the peer "
+           "to refuse";
+  }
+
+  RnrBackoffRecordingTimer timer_;
+  LimitedTestSender mockSender_{arbiter, mockUDPSocketMaker};
+  std::unique_ptr<char[]> sendPayload_;
+  Qp sender_{
+      kSecondQpNum,
+      timer_,
+      arbiter,
+      executor,
+      mrs,
+      &cq,
+      &otherIbvQpStorage};
+  const Wqe* sentWqe_{nullptr};
+};
+
+TEST_F(QpRnrBackoffTest, SenderArmsThePeersHrnrBackoff) {
+  const AckHeader hrnr =
+      AckHeader::AckHeaderBuilder()
+          .setAckStatus(AckStatus::HRNR)
+          .setRnrBackoffTimeExp(kBackoffExp)
+          .setCumulativeFsn(kRefusedFsn)
+          .setMaxRcvdFsn(kRefusedFsn)
+          .setCumulRespDeliveredMsn(sentWqe_->getMsn().value())
+          .setTimestamp(0)
+          .build();
+  sender_.getTxFlowById(0)->processAckPacket(hrnr, simulatedProcessedAtNs(0));
+
+  EXPECT_THAT(
+      timer_.armedDelaysUs,
+      Contains(Pair(sender_.getHrnrTimerCallback(), kRequestedBackoffUs)))
+      << "the sender must arm its HRNR backoff timer for the interval the "
+         "peer's RNR backoff field encodes";
+}
+
+TEST_F(QpRnrBackoffTest, SenderArmsThePeersBrnrBackoff) {
+  BitVector<AckHeader::kAckTrackerBits> refusedFirstFrame;
+  refusedFirstFrame.setBit(0);
+  const AckHeader brnr =
+      AckHeader::AckHeaderBuilder()
+          .setAckStatus(AckStatus::BRNR)
+          .setRnrBackoffTimeExp(kBackoffExp)
+          .setCumulativeFsn(static_cast<uint16_t>(kRefusedFsn - 1))
+          .setMaxRcvdFsn(kRefusedFsn)
+          .setRnrBitVector(refusedFirstFrame)
+          .setTimestamp(0)
+          .build();
+  sender_.getTxFlowById(0)->processAckPacket(brnr, simulatedProcessedAtNs(0));
+
+  EXPECT_THAT(
+      timer_.armedDelaysUs,
+      Contains(Pair(sender_.getBrnrTimerCallback(), kRequestedBackoffUs)))
+      << "the sender must arm its BRNR backoff timer for the interval the "
+         "peer's RNR backoff field encodes";
 }
 
 // Fixture for the HRNR probe cycle, whose tests all need a QP holding unacked
