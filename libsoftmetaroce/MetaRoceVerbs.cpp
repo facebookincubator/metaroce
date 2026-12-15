@@ -55,6 +55,7 @@
 #include <libsoftmetaroce/modifier/WriteHeaderEditModifier.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <algorithm>
 #include <bit>
@@ -469,6 +470,37 @@ DatagramSocketMaker MetaRoceVerbs::makeSocketMakerFromConfigFile(
 
 namespace {
 
+constexpr char kFdDirectory[] = "/proc/self/fd";
+
+std::optional<uint64_t> countOpenDescriptorsFromProcfs() {
+  if (const int directoryFd =
+          ::open(kFdDirectory, O_PATH | O_DIRECTORY | O_CLOEXEC);
+      directoryFd >= 0) {
+    SCOPE_EXIT {
+      ::close(directoryFd);
+    };
+
+    // Linux kernels without descriptor counts report a directory size of zero.
+    struct stat fdDirectory{};
+    if (::fstat(directoryFd, &fdDirectory) == 0 && fdDirectory.st_size > 0) {
+      // The count includes the descriptor used to query the directory.
+      return static_cast<uint64_t>(fdDirectory.st_size) - 1;
+    }
+  }
+
+  std::error_code error;
+  uint64_t openCount = 0;
+  for (std::filesystem::directory_iterator entry(kFdDirectory, error), end;
+       !error && entry != end;
+       entry.increment(error)) {
+    ++openCount;
+  }
+  if (error) {
+    return std::nullopt;
+  }
+  return openCount;
+}
+
 // Each growth of a multithreaded process's descriptor table waits for an RCU
 // grace period.
 void growDescriptorTableForSockets(size_t localAddressCount) {
@@ -476,21 +508,15 @@ void growDescriptorTableForSockets(size_t localAddressCount) {
   // address for the main and alternate receivers, and a margin.
   const uint64_t sockets = 2 * uint64_t{Sender::kMaxNumSockets} +
       2 * uint64_t{FLAGS_libsoftmetaroce_recv_threads} * localAddressCount + 64;
-  std::error_code error;
-  uint64_t openCount = 0;
-  for (std::filesystem::directory_iterator entry("/proc/self/fd", error), end;
-       !error && entry != end;
-       entry.increment(error)) {
-    ++openCount;
-  }
+  const auto openCount = countOpenDescriptorsFromProcfs();
   struct rlimit limit{};
-  if (error || ::getrlimit(RLIMIT_NOFILE, &limit) != 0) {
+  if (!openCount || ::getrlimit(RLIMIT_NOFILE, &limit) != 0) {
     return;
   }
   // New descriptors take the lowest free slots, so they stay below this
   // however the open ones are scattered.
   const uint64_t top = std::min<uint64_t>(
-      {openCount + sockets,
+      {*openCount + sockets,
        limit.rlim_cur - 1,
        static_cast<uint64_t>(std::numeric_limits<int>::max())});
   const int temporary = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
