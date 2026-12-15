@@ -550,9 +550,42 @@ TEST_F(QpTest, ReceiveOnlyFlowsTakeTheSendSocketsInTurn) {
       receiveOnlySockets,
       (std::vector<uint16_t>{
           firstSendSocket, secondSendSocket, firstSendSocket}))
-      << "a flow with no send side shares its address's send sockets in turn, "
+      << "a flow with no send side shares its local port's send sockets in turn, "
          "so the acks it sends spread across them rather than all leaving on "
          "one socket";
+}
+
+TEST_F(QpTest, ReceiveOnlyFlowsShareAckChannelsByLocalPort) {
+  createAlwaysSendingMockCongestionController(qp);
+  qp.addPortPair(
+      folly::IPAddress("fc00::1"),
+      ibv_gid_entry{.gid_type = kGidTypeMetaRoceUdp, .ndev_ifindex = 1},
+      folly::IPAddress("fc00::102"));
+  LimitedTestSender sender(arbiter, mockUDPSocketMaker);
+  sender.setLimitNumSockets(2);
+
+  qp.setupFlows(1, 3, sender);
+
+  const auto* tx = qp.getTxFlowById(0);
+  const auto* rxOtherPort = qp.getRxFlowById(1);
+  const auto* rxSamePort = qp.getRxFlowById(2);
+  ASSERT_NE(tx, nullptr);
+  ASSERT_NE(rxOtherPort, nullptr);
+  ASSERT_NE(rxSamePort, nullptr);
+  ASSERT_NE(rxOtherPort->getLocalPortIdx(), tx->getLocalPortIdx())
+      << "precondition: the receive-only flow uses the other local port";
+  ASSERT_EQ(
+      qp.getLocalPortAddr(rxOtherPort->getLocalPortIdx()),
+      qp.getLocalPortAddr(tx->getLocalPortIdx()))
+      << "precondition: distinct IP addresses would also separate the flows "
+         "with IP-based sharing";
+  ASSERT_EQ(rxSamePort->getLocalPortIdx(), tx->getLocalPortIdx())
+      << "precondition: this receive-only flow can share with the send flow";
+  EXPECT_NE(rxOtherPort->getSocketId(), tx->getSocketId())
+      << "with room in the pool, a receive-only flow on the other local port "
+         "gets a separate ACK channel even at the same IP";
+  EXPECT_EQ(rxSamePort->getSocketId(), tx->getSocketId())
+      << "receive-only flows on the send flow's port can share its ACK channel";
 }
 
 TEST_F(QpTest, RtoWithQueuedPacketsKeepsTimerArmed) {

@@ -710,44 +710,36 @@ void Qp::setupFlows(
         gsoEnabled_ ? 1 : static_cast<uint16_t>(portPairs_.size()));
   }
 
-  struct AddrSockets {
-    folly::IPAddress addr;
+  struct PortSockets {
     std::vector<uint16_t> socketIds;
     size_t nextShared{0};
   };
-  std::vector<AddrSockets> socketsByAddr;
-  auto socketsOf =
-      [&socketsByAddr](const folly::IPAddress& addr) -> AddrSockets& {
-    for (auto& sockets : socketsByAddr) {
-      if (sockets.addr == addr) {
-        return sockets;
-      }
-    }
-    return socketsByAddr.emplace_back(AddrSockets{.addr = addr});
-  };
-  auto localPortOf = [&](uint32_t flowId) -> const auto& {
-    return localPorts_.at(portPairs_.at(portMap[flowId]).localPortIdx);
+  std::vector<PortSockets> socketsByPort(localPorts_.size());
+  auto localPortIdxOf = [&](uint32_t flowId) {
+    return portPairs_.at(portMap[flowId]).localPortIdx;
   };
 
   // Every socket is taken before any flow is built, so a failure to take one
   // leaves the queue pair without flows.
   std::vector<uint16_t> txSocketIds(txFlowCount);
   for (uint32_t flowId = 0; flowId < txFlowCount; flowId++) {
-    const auto& localPort = localPortOf(flowId);
+    const auto localPortIdx = localPortIdxOf(flowId);
+    const auto& localPort = localPorts_.at(localPortIdx);
     txSocketIds[flowId] =
         sender_->getSocketIdFromAddress(localPort.addr, localPort.gid);
-    socketsOf(localPort.addr).socketIds.push_back(txSocketIds[flowId]);
+    socketsByPort.at(localPortIdx).socketIds.push_back(txSocketIds[flowId]);
   }
   // An RX flow sends its ACKs through a TX flow's socket pair: its own TX
-  // flow's, or else the next of its address's pairs in turn.
+  // flow's, or else the next of its local port's pairs in turn.
   std::vector<uint16_t> ackSocketIds(rxFlowCount);
   for (uint32_t flowId = 0; flowId < rxFlowCount; flowId++) {
     if (flowId < txFlowCount) {
       ackSocketIds[flowId] = txSocketIds[flowId];
     } else {
-      const auto& localPort = localPortOf(flowId);
-      AddrSockets& sockets = socketsOf(localPort.addr);
+      const auto localPortIdx = localPortIdxOf(flowId);
+      PortSockets& sockets = socketsByPort.at(localPortIdx);
       if (sockets.socketIds.empty()) {
+        const auto& localPort = localPorts_.at(localPortIdx);
         sockets.socketIds.push_back(
             sender_->getSocketIdFromAddress(localPort.addr, localPort.gid));
       }
