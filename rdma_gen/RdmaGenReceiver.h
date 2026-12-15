@@ -19,6 +19,7 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <optional>
 #include <thread>
 
 #include "rdma_gen/RdmaGenPoolManager.h"
@@ -35,6 +36,11 @@ namespace facebook::neteng::ai::rdma_gen {
 //     // Process received data in b.
 //     // b.token must not change.
 //     receiver.returnBuffer(b);
+//     ...
+//     receiver.stop();
+//     while (auto ready = receiver.takeReadyBuffer()) {
+//       // Process a receive that completed but was not fetched.
+//     }
 class RdmaGenReceiver : public RdmaGenResponder {
  public:
   explicit RdmaGenReceiver(
@@ -49,11 +55,13 @@ class RdmaGenReceiver : public RdmaGenResponder {
   RdmaGenReceiver(RdmaGenReceiver&&) = delete;
   RdmaGenReceiver& operator=(RdmaGenReceiver&&) = delete;
 
+  // Stops the poll thread, then processes the completions left on the CQ.
   void stop() override {
     RdmaGenResponder::stop();
     if (pollingThread_.joinable()) {
       pollingThread_.join();
     }
+    drainCompletions();
   }
 
   // Should be called exactly once at start before any other methods.
@@ -64,7 +72,16 @@ class RdmaGenReceiver : public RdmaGenResponder {
 
   // Fetches a RcBuffer that is filled with received control data. Blocking call
   // if no data is available. RcBuffer's token field should not be modified.
+  // Returns a buffer with len 0 once the receiver stops.
   RcBuffer fetchDataReadyBuffer();
+
+  // Like fetchDataReadyBuffer(), but returns nullopt once the receiver stops,
+  // so a zero-length receive is told apart from the stop.
+  std::optional<RcBuffer> waitForReadyBuffer();
+
+  // Returns a buffer whose receive has completed without waiting, or nullopt
+  // when none is ready. It keeps returning buffers after stop().
+  std::optional<RcBuffer> takeReadyBuffer();
 
   // Returns RcBuffer back to the receiver's pool for RC recv WR.
   void returnBuffer(const RcBuffer& rcBuf);
@@ -76,7 +93,7 @@ class RdmaGenReceiver : public RdmaGenResponder {
   int getNumRrOutstanding() const;
 
   // Returns the number of delivered completions.
-  int getNumCompletionsDelivered() const;
+  int64_t getNumCompletionsDelivered() const;
 
   // Returns the number of messages left to receive
   int getNumCompletionsExpected() const;
@@ -92,8 +109,7 @@ class RdmaGenReceiver : public RdmaGenResponder {
   // (unbounded case).
   bool rxAccountingComplete() const {
     return numCompletionsExpectedTotal_ >= 0
-        ? (static_cast<int64_t>(numCompletionsDelivered_.load()) >=
-           numCompletionsExpectedTotal_)
+        ? (numCompletionsDelivered_.load() >= numCompletionsExpectedTotal_)
         : (numRROutstanding_.load() == 0);
   }
 
@@ -109,7 +125,28 @@ class RdmaGenReceiver : public RdmaGenResponder {
   // Runs CQ polling in a separate thread.
   void runServerRcCqPollingInThread(int64_t maxCompletions);
 
+  // Processes the completions on the CQ without waiting for an event.
+  void drainCompletions();
+
+  // Whether a CQ poll failed while drainCompletions() ran, leaving completions
+  // on the CQ unprocessed.
+  bool drainFailed() const {
+    return drainFailed_;
+  }
+
+  // Whether a completion carried immediate data other than the value expected
+  // for its QP.
+  bool immediateDataMismatched() const {
+    return immediateDataMismatched_.load();
+  }
+
  private:
+  // Polls one batch of up to wc.size() completions and processes it. Returns
+  // the poll result: the number processed, or negative on a poll failure.
+  int pollCompletions(
+      std::vector<WorkCompletionAdapter>& wc,
+      int64_t maxCompletions);
+
   virtual void launchPollingThread() {
     pollingThread_ = std::thread(
         &RdmaGenReceiver::runServerRcCqPollingInThread, this, LLONG_MAX);
@@ -127,7 +164,7 @@ class RdmaGenReceiver : public RdmaGenResponder {
   std::unique_ptr<RdmaGenPoolManager> poolManager_;
   std::atomic<int> numRROutstanding_ = 0;
   // Polling thread writes; main thread and completion barrier read.
-  std::atomic<int> numCompletionsDelivered_ = 0;
+  std::atomic<int64_t> numCompletionsDelivered_ = 0;
   int numCompletionsExpected_ = -1;
   // Fixed total of RX completions expected for the whole test (does not count
   // down). Negative means unbounded. Used by the completion barrier to decide
@@ -141,6 +178,9 @@ class RdmaGenReceiver : public RdmaGenResponder {
   std::vector<uint16_t> nextRecvSeqNumPerQp_;
   std::vector<uint16_t> lastCompletedSeqNumPerQp_;
   std::atomic<uint64_t> numSeqGaps_ = 0;
+  bool drainFailed_ = false;
+  // Polling thread or drain writes; main thread reads.
+  std::atomic<bool> immediateDataMismatched_ = false;
 };
 
 } // namespace facebook::neteng::ai::rdma_gen

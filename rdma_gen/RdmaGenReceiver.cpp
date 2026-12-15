@@ -84,6 +84,10 @@ void RdmaGenReceiver::init(
 }
 
 RcBuffer RdmaGenReceiver::fetchDataReadyBuffer() {
+  return waitForReadyBuffer().value_or(RcBuffer());
+}
+
+std::optional<RcBuffer> RdmaGenReceiver::waitForReadyBuffer() {
   const auto eqp = params().effectiveQpCap();
   std::vector<uint32_t> qpIds(eqp);
   std::iota(qpIds.begin(), qpIds.end(), 0);
@@ -95,7 +99,16 @@ RcBuffer RdmaGenReceiver::fetchDataReadyBuffer() {
     }
     poolManager_->waitForAvailable(qpIds, &getContinueFlag());
   }
-  return RcBuffer();
+  return std::nullopt;
+}
+
+std::optional<RcBuffer> RdmaGenReceiver::takeReadyBuffer() {
+  for (uint32_t i = 0; i < params().effectiveQpCap(); i++) {
+    if (!poolManager_->freePoolEmpty(i)) {
+      return poolManager_->moveFromFreeToPending(i);
+    }
+  }
+  return std::nullopt;
 }
 
 void RdmaGenReceiver::returnBuffer(const RcBuffer& rcBuf) {
@@ -118,85 +131,112 @@ void RdmaGenReceiver::runServerRcCqPollingInThread(int64_t maxCompletions) {
     }
 
     do {
-      ne = ctx()->cq_adapter->poll(std::data(wc), batch_size);
-      if (ne < 0) {
-        LOG(ERROR) << fmt::format("poll RC CQ failed: {}", ne);
-        setContinueFlag(false);
-      }
-      if (ne <= 0) {
-        break;
-      }
-      auto timestamp = getCurrentTimestampUs();
-      for (int i = 0; i < ne; ++i) {
-        if (wc[i].status != IBV_WC_SUCCESS) {
-          LOG(ERROR) << fmt::format(
-              "server RC  wc failed: {} {}",
-              wc[i].status_str != nullptr ? wc[i].status_str : "unknown",
-              wc[i].status);
-          setFirstWqeError(wc[i].status);
-          continue;
-        }
-
-        --numRROutstanding_;
-        ++numCompletionsDelivered_;
-
-        const auto wrId = parseWrIdWithSeq(wc[i].wr_id);
-
-        // Check for out-of-order or gap in completions (handles 16-bit
-        // wraparound)
-        uint16_t expectedSeqNum =
-            static_cast<uint16_t>(lastCompletedSeqNumPerQp_[wrId.qpIdx] + 1);
-        if (wrId.seqNum != expectedSeqNum) {
-          ++numSeqGaps_;
-          LOG_FIRST_N(ERROR, 10) << fmt::format(
-              "Completion sequence gap/reorder: qpIdx={}, expected seqNum={}, got seqNum={}, "
-              "bufferIdx={}, wr_id=0x{:x}",
-              wrId.qpIdx,
-              expectedSeqNum,
-              wrId.seqNum,
-              wrId.bufferIdx,
-              wc[i].wr_id);
-        }
-        lastCompletedSeqNumPerQp_[wrId.qpIdx] = wrId.seqNum;
-
-        std::optional<uint32_t> maybeImmData = wc[i].imm_data;
-        if (maybeImmData.has_value()) {
-          if (!expectedImmediateForQp_.empty()) {
-            if (expectedImmediateForQp_[wrId.qpIdx] != maybeImmData.value()) {
-              setContinueFlag(false);
-              LOG(ERROR) << fmt::format(
-                  "Immediate data mismatch. Expected: {}, Received: {}, wr_id: 0x{:x}",
-                  expectedImmediateForQp_[wrId.qpIdx],
-                  maybeImmData.value(),
-                  wc[i].wr_id);
-            } else {
-              LOG_FIRST_N(INFO, 5) << fmt::format(
-                  "Immediate data verified. Expected: {}, Received: {}, wr_id: 0x{:x}",
-                  expectedImmediateForQp_[wrId.qpIdx],
-                  maybeImmData.value(),
-                  wc[i].wr_id);
-              ++expectedImmediateForQp_[wrId.qpIdx];
-            }
-          }
-        }
-
-        storeCqeWithTimestamp(wc[i], timestamp, maybeImmData);
-
-        poolManager_->moveFromWaitingToFree(
-            endpoint_->getBuffers(),
-            wc[i].byte_len,
-            wrId.qpIdx,
-            wrId.bufferIdx,
-            maybeImmData);
-
-        if (numCompletionsDelivered_.load() >= maxCompletions) {
-          setContinueFlag(false);
-        }
-      }
-    } while (ne == batch_size);
+      ne = pollCompletions(wc, maxCompletions);
+    } while (ne > 0 && static_cast<uint32_t>(ne) == batch_size);
   }
 
   LOG(INFO) << "Exiting runServerRcCqPollingInThread().";
+}
+
+int RdmaGenReceiver::pollCompletions(
+    std::vector<WorkCompletionAdapter>& wc,
+    int64_t maxCompletions) {
+  if (wc.empty()) {
+    return 0;
+  }
+  const int ne =
+      ctx()->cq_adapter->poll(std::data(wc), static_cast<int>(wc.size()));
+  if (ne < 0) {
+    LOG(ERROR) << fmt::format("poll RC CQ failed: {}", ne);
+    setContinueFlag(false);
+  }
+  if (ne <= 0) {
+    return ne;
+  }
+  auto timestamp = getCurrentTimestampUs();
+  for (int i = 0; i < ne; ++i) {
+    if (wc[i].status != IBV_WC_SUCCESS) {
+      LOG(ERROR) << fmt::format(
+          "server RC  wc failed: {} {}",
+          wc[i].status_str != nullptr ? wc[i].status_str : "unknown",
+          wc[i].status);
+      setFirstWqeError(wc[i].status);
+      continue;
+    }
+
+    --numRROutstanding_;
+    ++numCompletionsDelivered_;
+
+    const auto wrId = parseWrIdWithSeq(wc[i].wr_id);
+
+    // Check for out-of-order or gap in completions (handles 16-bit
+    // wraparound)
+    uint16_t expectedSeqNum =
+        static_cast<uint16_t>(lastCompletedSeqNumPerQp_[wrId.qpIdx] + 1);
+    if (wrId.seqNum != expectedSeqNum) {
+      ++numSeqGaps_;
+      LOG_FIRST_N(ERROR, 10) << fmt::format(
+          "Completion sequence gap/reorder: qpIdx={}, expected seqNum={}, got seqNum={}, "
+          "bufferIdx={}, wr_id=0x{:x}",
+          wrId.qpIdx,
+          expectedSeqNum,
+          wrId.seqNum,
+          wrId.bufferIdx,
+          wc[i].wr_id);
+    }
+    lastCompletedSeqNumPerQp_[wrId.qpIdx] = wrId.seqNum;
+
+    std::optional<uint32_t> maybeImmData = wc[i].imm_data;
+    if (maybeImmData.has_value()) {
+      if (!expectedImmediateForQp_.empty()) {
+        if (expectedImmediateForQp_[wrId.qpIdx] != maybeImmData.value()) {
+          immediateDataMismatched_ = true;
+          setContinueFlag(false);
+          LOG(ERROR) << fmt::format(
+              "Immediate data mismatch. Expected: {}, Received: {}, wr_id: 0x{:x}",
+              expectedImmediateForQp_[wrId.qpIdx],
+              maybeImmData.value(),
+              wc[i].wr_id);
+        } else {
+          LOG_FIRST_N(INFO, 5) << fmt::format(
+              "Immediate data verified. Expected: {}, Received: {}, wr_id: 0x{:x}",
+              expectedImmediateForQp_[wrId.qpIdx],
+              maybeImmData.value(),
+              wc[i].wr_id);
+          ++expectedImmediateForQp_[wrId.qpIdx];
+        }
+      }
+    }
+
+    storeCqeWithTimestamp(wc[i], timestamp, maybeImmData);
+
+    poolManager_->moveFromWaitingToFree(
+        endpoint_->getBuffers(),
+        wc[i].byte_len,
+        wrId.qpIdx,
+        wrId.bufferIdx,
+        maybeImmData);
+
+    if (numCompletionsDelivered_.load() >= maxCompletions) {
+      setContinueFlag(false);
+    }
+  }
+  return ne;
+}
+
+void RdmaGenReceiver::drainCompletions() {
+  // stop() can run before init() created the CQ, or after init() failed.
+  if (ctx() == nullptr || ctx()->cq_adapter == nullptr) {
+    return;
+  }
+  std::vector<WorkCompletionAdapter> wc(params().batch_size);
+  int ne = 0;
+  do {
+    ne = pollCompletions(wc, LLONG_MAX);
+  } while (ne > 0);
+  if (ne < 0) {
+    drainFailed_ = true;
+  }
 }
 
 void RdmaGenReceiver::postRecv(uint32_t buffer_idx, uint32_t qp_idx) {
@@ -237,7 +277,7 @@ int RdmaGenReceiver::getNumRrOutstanding() const {
 }
 
 // Returns the number of completions delivered.
-int RdmaGenReceiver::getNumCompletionsDelivered() const {
+int64_t RdmaGenReceiver::getNumCompletionsDelivered() const {
   return numCompletionsDelivered_.load();
 }
 

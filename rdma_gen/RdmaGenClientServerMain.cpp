@@ -588,6 +588,27 @@ int serverMain(
   }
   const bool verifyPayload = FLAGS_verify_payload_exchange;
   const uint32_t mtuBytes = verifyPayload ? ibvMtuToBytes(params.mtu) : 0;
+  // A write with immediate lands in a buffer other than the one whose
+  // completion is fetched, so only sends map every payload to its buffer.
+  const bool verifiesEverySend = verifyPayload &&
+      (opType == OperationType::SendReceive ||
+       opType == OperationType::SendImmediate);
+  int64_t numVerified = 0;
+  const auto verifyReceivedPayload = [&](const RcBuffer& rcBuf) {
+    if (!verifyPayload || rcBuf.buf == nullptr) {
+      return;
+    }
+    if (!fileData.empty()) {
+      size_t fo = 0;
+      CHECK(verifyBufferFromFilePattern(rcBuf.buf, rcBuf.len, fileData, fo))
+          << "Data verification failed for recv buffer";
+    } else {
+      size_t ci = 0;
+      CHECK(verifyBufferPattern(rcBuf.buf, rcBuf.len, mtuBytes, ci))
+          << "Data verification failed for recv buffer";
+    }
+    ++numVerified;
+  };
 
   switch (opType) {
     case OperationType::SendReceive:
@@ -597,8 +618,8 @@ int serverMain(
       LOG(INFO) << "Number of expected completions (total across QPs): "
                 << serverDerived->getNumCompletionsExpectedTotal();
       while (true) {
-        auto rcBuf = serverDerived->fetchDataReadyBuffer();
-        if (rcBuf.len == 0) {
+        auto rcBuf = serverDerived->waitForReadyBuffer();
+        if (!rcBuf.has_value()) {
           // Fast-path completeness sampled before stop(); if it already holds
           // we are done. Otherwise re-check after stop() below: stop() joins
           // the RX poll thread and drains completions that were still in
@@ -607,6 +628,38 @@ int serverMain(
           const bool rxComplete = serverDerived->rxAccountingComplete();
           server->stop();
           server->writeJsonReport(opType);
+          if (serverDerived->drainFailed()) {
+            LOG(ERROR)
+                << "Polling the CQ failed while processing the completions "
+                   "left after stop(), so some receives were not counted";
+            return 1;
+          }
+          if (serverDerived->immediateDataMismatched()) {
+            LOG(ERROR) << "A received immediate value did not match the "
+                          "expected value for its QP";
+            return 1;
+          }
+          if (verifiesEverySend) {
+            // The client's terminate ends this loop, which can leave completed
+            // receives unfetched.
+            for (auto ready = serverDerived->takeReadyBuffer();
+                 ready.has_value();
+                 ready = serverDerived->takeReadyBuffer()) {
+              verifyReceivedPayload(*ready);
+            }
+            // Every delivered receive must have been verified. Whether enough
+            // arrived is the completion check below, which treats
+            // --num_completions_expected as a lower bound on the total.
+            const int64_t numDelivered =
+                serverDerived->getNumCompletionsDelivered();
+            if (numVerified != numDelivered) {
+              LOG(ERROR) << fmt::format(
+                  "Verified {} received payloads, delivered {}",
+                  numVerified,
+                  numDelivered);
+              return 1;
+            }
+          }
           if (serverDerived->getNumCompletionsExpectedTotal() < 0 ||
               rxComplete) {
             // We have received all the messages we need to receive
@@ -634,19 +687,8 @@ int serverMain(
               serverDerived->getNumCompletionsExpectedTotal());
           return 1;
         }
-        if (verifyPayload && rcBuf.buf != nullptr) {
-          if (!fileData.empty()) {
-            size_t fo = 0;
-            CHECK(
-                verifyBufferFromFilePattern(rcBuf.buf, rcBuf.len, fileData, fo))
-                << "Data verification failed for recv buffer";
-          } else {
-            size_t ci = 0;
-            CHECK(verifyBufferPattern(rcBuf.buf, rcBuf.len, mtuBytes, ci))
-                << "Data verification failed for recv buffer";
-          }
-        }
-        serverDerived->returnBuffer(rcBuf);
+        verifyReceivedPayload(*rcBuf);
+        serverDerived->returnBuffer(*rcBuf);
       }
     }
     case OperationType::Write: {
