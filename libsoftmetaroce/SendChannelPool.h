@@ -119,6 +119,8 @@ class SendChannelPool : public folly::NonCopyableNonMovable {
  private:
   struct AddressChannels {
     folly::IPAddress localAddr;
+    // The first pair's GID is used to create an alternate while it is alone.
+    ibv_gid_entry firstGid;
     std::unordered_set<uint16_t> channelIds;
   };
 

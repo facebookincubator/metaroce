@@ -26,6 +26,7 @@
 #include <libsoftmetaroce/ClockSource.h>
 #include <libsoftmetaroce/CompletionQueue.h>
 #include <libsoftmetaroce/ConcurrentQpArbiter.h>
+#include <libsoftmetaroce/EgressProfile.h>
 #include <libsoftmetaroce/HighResTimer.h>
 #include <libsoftmetaroce/MemoryRegions.h>
 #include <libsoftmetaroce/Qp.h>
@@ -2772,6 +2773,43 @@ TEST(SendChannelPoolTest, AlternateChannelCreatesThenRotates) {
          "creating past capacity";
   EXPECT_THROW(pool.getSocketByIdForTest(2), std::out_of_range)
       << "an unallocated channel id must throw out_of_range";
+}
+
+TEST(SendChannelPoolTest, LazyAlternateKeepsTheOriginalUdpProfile) {
+  constexpr uint32_t kTestGidType = 0xFFFF'FF00;
+  static std::vector<uint32_t> interfaces;
+  static const bool registered = [] {
+    auto profile = defaultEgressRegistry().getProfile(kGidTypeMetaRoceUdp);
+    profile.makeEncapsulation =
+        [makeEncapsulation =
+             std::move(profile.makeEncapsulation)](const ibv_gid_entry& entry) {
+          interfaces.push_back(entry.ndev_ifindex);
+          return makeEncapsulation(entry);
+        };
+    return defaultEgressRegistry().registerProfile(
+        kTestGidType, std::move(profile));
+  }();
+  ASSERT_TRUE(registered)
+      << "precondition: a distinct UDP profile can observe the GID entry";
+  interfaces.clear();
+
+  SourcePortRecorder ports;
+  SendChannelPool pool(ports.socketMaker());
+  pool.setMaxChannels(2);
+  const folly::IPAddress addr("fc00::1");
+  const ibv_gid_entry gid{.gid_type = kTestGidType, .ndev_ifindex = 7};
+  const auto first = pool.getChannelIdFromAddress(addr, gid);
+  ASSERT_THAT(interfaces, ElementsAre(7u, 7u))
+      << "precondition: the initial DATA and ACK channels use the test profile";
+  interfaces.clear();
+
+  const auto alternate = pool.getAlternateAckChannel(first);
+
+  EXPECT_NE(alternate, first)
+      << "the single-pair group has room to create an alternate";
+  EXPECT_THAT(interfaces, ElementsAre(7u, 7u))
+      << "repath must build both alternate channels with the original profile "
+         "and interface";
 }
 
 TEST(SendChannelPoolTest, SetMaxChannelsCapsSubsequentAllocations) {

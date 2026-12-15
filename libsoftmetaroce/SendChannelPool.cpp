@@ -110,8 +110,8 @@ uint16_t SendChannelPool::getAlternateChannelImpl(
   if (!hasRoomForChannel(assignment)) {
     return channelId;
   }
-  return createChannelWithLocalAddr(
-      assignment, byAddress.localAddr, ibv_gid_entry{});
+  const auto gid = byAddress.firstGid;
+  return createChannelWithLocalAddr(assignment, byAddress.localAddr, gid);
 }
 
 const SendChannelPool::AddressChannels&
@@ -174,7 +174,7 @@ uint16_t SendChannelPool::createChannelWithLocalAddr(
       });
   if (it == assignment->addressChannels.end()) {
     assignment->addressChannels.push_back(
-        AddressChannels{localAddr, {channelId}});
+        AddressChannels{localAddr, entry, {channelId}});
   } else {
     it->channelIds.insert(channelId);
   }
