@@ -3058,13 +3058,13 @@ int MetaRoceVerbs::sendPing(
   const auto& entry = gid_table_[sgidIndex];
   auto localAddr = gidEntryToIPAddress(entry);
 
-  // Ensure a receive loop exists for this local address so we can receive
-  // the PING_RESPONSE from the remote side.
-  if (receiveLoops_ == ReceiveLoops::RUN) {
-    (void)getReceiveLoop(localAddr, entry);
-  }
-
   try {
+    // Ensure a receive loop exists for this local address so we can receive
+    // the PING_RESPONSE from the remote side.
+    if (receiveLoops_ == ReceiveLoops::RUN) {
+      (void)getReceiveLoop(localAddr, entry);
+    }
+
     auto result = folly::coro::blockingWait(pingController_->co_sendPing(
         localAddr,
         remoteAddr,

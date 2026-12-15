@@ -4202,6 +4202,25 @@ TEST_F(
          "the peer once the port is free";
 }
 
+TEST_F(RefusedBindVerbsTest, PingReturnsFailureWhenReceiverCannotBind) {
+  bindErrno_ = EADDRINUSE;
+  EXPECT_EQ(
+      verbs_.sendPing(
+          /*sgidIndex=*/0,
+          folly::IPAddressV6("fc00::1"),
+          MetaRoceVerbs::qpAndTagToQp(qp_->qp_num),
+          kRemoteQpNum,
+          kMetaRoceInitialTag,
+          /*flowId=*/0,
+          /*supportedFlowCount=*/1,
+          /*timeout_ms=*/10),
+      -1)
+      << "the ping caller must get a failure return when receiver setup fails";
+  EXPECT_LT(bindsBeforeRefusal_.load(), 0)
+      << "receiver setup must reach the refused bind rather than reject the "
+         "ping arguments";
+}
+
 TEST_F(
     RefusedBindVerbsTest,
     ASendSocketThatCannotBindFailsRtrAndLeavesNoFlowForARetry) {

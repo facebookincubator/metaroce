@@ -26,8 +26,7 @@
 
 namespace libsoftmetaroce {
 
-// Raw AF_PACKET socket filtered to a caller-selected EtherType.
-// Integrates with an EventBase for async read via EventHandler.
+// Raw AF_PACKET socket with EtherType filtering for async reads.
 class RawEthernetSocket : public folly::EventHandler {
  public:
   class ReadCallback {
@@ -56,7 +55,7 @@ class RawEthernetSocket : public folly::EventHandler {
   // EventBase thread.
   void startReading(ReadCallback* cb);
 
-  // Stop delivering frames.
+  // Stop delivering frames without unsubscribing the socket.
   void stopReading();
 
   // Send a raw Ethernet frame. The buffer must contain the complete
@@ -74,12 +73,19 @@ class RawEthernetSocket : public folly::EventHandler {
   }
 
  private:
+  int bindProtocol(uint16_t ethertype);
   void handlerReady(uint16_t events) noexcept override;
 
-  int fd_{-1};
+  // Injected dependencies.
+  ReadCallback* readCallback_{nullptr};
+
+  // Configuration.
+  const uint16_t ethertype_;
   int ifIndex_{0};
   int ifMtu_{1500};
-  ReadCallback* readCallback_{nullptr};
+
+  // Runtime state.
+  int fd_{-1};
 };
 
 } // namespace libsoftmetaroce

@@ -18,6 +18,7 @@
 
 #include <fmt/core.h>
 #include <folly/String.h>
+#include <folly/io/async/AsyncSocketException.h>
 #include <glog/logging.h>
 #include <net/if.h>
 #include <sys/ioctl.h>
@@ -30,8 +31,9 @@ RawEthernetSocket::RawEthernetSocket(
     folly::EventBase* evb,
     const std::string& ifName,
     uint16_t ethertype)
-    : folly::EventHandler(evb) {
-  fd_ = ::socket(AF_PACKET, SOCK_RAW, htons(ethertype));
+    : folly::EventHandler(evb), ethertype_{ethertype} {
+  // A packet socket opened with protocol zero has no receive hook.
+  fd_ = ::socket(AF_PACKET, SOCK_RAW, 0);
   if (fd_ < 0) {
     throw std::runtime_error(
         fmt::format(
@@ -46,14 +48,7 @@ RawEthernetSocket::RawEthernetSocket(
     throw std::runtime_error(fmt::format("unknown interface: {}", ifName));
   }
 
-  struct sockaddr_ll sll = {};
-  sll.sll_family = AF_PACKET;
-  sll.sll_protocol = htons(ethertype);
-  sll.sll_ifindex = ifIndex_;
-
-  int ret =
-      ::bind(fd_, reinterpret_cast<const struct sockaddr*>(&sll), sizeof(sll));
-  if (ret < 0) {
+  if (bindProtocol(0) < 0) {
     auto err = errno;
     ::close(fd_);
     fd_ = -1;
@@ -87,10 +82,36 @@ RawEthernetSocket::~RawEthernetSocket() {
   }
 }
 
+int RawEthernetSocket::bindProtocol(uint16_t ethertype) {
+  struct sockaddr_ll sll = {};
+  sll.sll_family = AF_PACKET;
+  sll.sll_protocol = htons(ethertype);
+  sll.sll_ifindex = ifIndex_;
+  return ::bind(
+      fd_, reinterpret_cast<const struct sockaddr*>(&sll), sizeof(sll));
+}
+
 void RawEthernetSocket::startReading(ReadCallback* cb) {
   CHECK(cb);
+  if (!readCallback_) {
+    if (!registerHandler(
+            folly::EventHandler::READ | folly::EventHandler::PERSIST)) {
+      throw folly::AsyncSocketException(
+          folly::AsyncSocketException::INTERNAL_ERROR,
+          "failed to register AF_PACKET read handler",
+          EIO);
+    }
+    if (bindProtocol(ethertype_) < 0) {
+      const auto err = errno;
+      unregisterHandler();
+      throw folly::AsyncSocketException(
+          folly::AsyncSocketException::COULD_NOT_BIND,
+          fmt::format(
+              "failed to enable AF_PACKET reception on ifindex {}", ifIndex_),
+          err);
+    }
+  }
   readCallback_ = cb;
-  registerHandler(folly::EventHandler::READ | folly::EventHandler::PERSIST);
 }
 
 void RawEthernetSocket::stopReading() {
