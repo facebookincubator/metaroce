@@ -1783,7 +1783,7 @@ void TxFlow::tryMoveToFailoverPortPair(uint32_t priorMoves) {
   if (newPair.localPortIdx != oldPair.localPortIdx) {
     const auto& newLocalPort = qp_.localPorts_.at(newPair.localPortIdx);
     try {
-      socketId_ = qp_.getSender().getSocketIdFromAddress(
+      socketId_ = qp_.getSender().selectSendChannelId(
           newLocalPort.addr, newLocalPort.gid);
     } catch (const std::exception& ex) {
       LOG_FIRST_N(WARNING, 10)
@@ -1923,7 +1923,7 @@ void TxFlow::maybeFailoverPort() {
   if (newPair.localPortIdx != pair.localPortIdx) {
     const auto& newLocalPort = qp_.localPorts_.at(newPair.localPortIdx);
     try {
-      socketId_ = qp_.getSender().getSocketIdFromAddress(
+      socketId_ = qp_.getSender().selectSendChannelId(
           newLocalPort.addr, newLocalPort.gid);
     } catch (const std::exception& ex) {
       VLOG(2) << "QP " << qp_.getLocalQpNum() << " flow " << flowId_

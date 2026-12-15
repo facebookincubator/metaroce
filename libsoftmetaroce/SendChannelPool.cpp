@@ -46,7 +46,7 @@ SendChannelPool::~SendChannelPool() {
   }
 }
 
-uint16_t SendChannelPool::getChannelIdFromAddress(
+uint16_t SendChannelPool::selectChannelId(
     const folly::IPAddress& localAddr,
     const ibv_gid_entry& entry) {
   // Channel creation/selection can run concurrently (verbs-thread setup vs

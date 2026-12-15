@@ -114,7 +114,7 @@ class SenderTest : public Test {
 
   // Helper function to get the mock socket from a sender
   MockUDPSocket* getTestSocket(LimitedTestSender* sender) {
-    auto socketId = sender->getSocketIdFromAddress(localAddr);
+    auto socketId = sender->selectSendChannelId(localAddr, ibv_gid_entry{});
     return dynamic_cast<MockUDPSocket*>(sender->getSocketById(socketId));
   }
 
@@ -192,13 +192,13 @@ TEST_F(SenderTest, InitAndGetNextSocketId) {
       LimitedTestSender::kEnableSendLoop);
   sender.setLimitNumSockets(LimitedTestSender::kMaxSocketsNoLimit);
   for (auto i = 0; i < Sender::kMaxNumSockets; i++) {
-    auto socketId = sender.getSocketIdFromAddress(localAddr);
+    auto socketId = sender.selectSendChannelId(localAddr, ibv_gid_entry{});
     EXPECT_FALSE(assignedSocketIds.contains(socketId));
     assignedSocketIds.insert(socketId);
   }
   EXPECT_EQ(assignedSocketIds.size(), Sender::kMaxNumSockets);
-  EXPECT_TRUE(
-      assignedSocketIds.contains(sender.getSocketIdFromAddress(localAddr)));
+  EXPECT_TRUE(assignedSocketIds.contains(
+      sender.selectSendChannelId(localAddr, ibv_gid_entry{})));
 }
 
 TEST_F(SenderTest, ConcurrentSocketCreationAndSelectionAreRaceFree) {
@@ -215,7 +215,7 @@ TEST_F(SenderTest, ConcurrentSocketCreationAndSelectionAreRaceFree) {
   sender.setLimitNumSockets(kSocketLimit);
   std::array<uint16_t, 2> seeded{};
   for (size_t i = 0; i < localAddrs.size(); ++i) {
-    seeded[i] = sender.getSocketIdFromAddress(localAddrs[i]);
+    seeded[i] = sender.selectSendChannelId(localAddrs[i], ibv_gid_entry{});
   }
 
   folly::MPMCQueue<uint16_t> handedOff(kAssigners * kAssignmentsEach);
@@ -236,9 +236,9 @@ TEST_F(SenderTest, ConcurrentSocketCreationAndSelectionAreRaceFree) {
     assigners.emplace_back([&, a] {
       uint16_t socketId = seeded[a % seeded.size()];
       for (int i = 0; i < kAssignmentsEach; ++i) {
-        socketId = (i % 2 == 0)
-            ? sender.getSocketIdFromAddress(localAddrs[(a + i) % 2])
-            : sender.getAlternateSocket(socketId);
+        socketId = (i % 2 == 0) ? sender.selectSendChannelId(
+                                      localAddrs[(a + i) % 2], ibv_gid_entry{})
+                                : sender.getAlternateSocket(socketId);
         handedOff.blockingWrite(socketId);
       }
     });
@@ -256,7 +256,8 @@ TEST_F(SenderTest, RepathAtTheSocketLimitKeepsItsSocket) {
       kMetaRoceSendToPort,
       LimitedTestSender::kDisableSendLoop);
   sender.setLimitNumSockets(1);
-  const uint16_t socketId = sender.getSocketIdFromAddress(localAddr);
+  const uint16_t socketId =
+      sender.selectSendChannelId(localAddr, ibv_gid_entry{});
 
   EXPECT_EQ(sender.getAlternateSocket(socketId), socketId)
       << "with one socket allowed, a repath has no other socket to move to";
@@ -270,8 +271,9 @@ TEST_F(SenderTest, RepathStaysOnItsLocalAddress) {
   const folly::IPAddress otherAddr{"fc00::2"};
   std::set<uint16_t> localSockets;
   for (int i = 0; i < 3; ++i) {
-    localSockets.insert(sender->getSocketIdFromAddress(localAddr));
-    std::ignore = sender->getSocketIdFromAddress(otherAddr);
+    localSockets.insert(
+        sender->selectSendChannelId(localAddr, ibv_gid_entry{}));
+    sender->selectSendChannelId(otherAddr, ibv_gid_entry{});
   }
   const uint16_t first = *localSockets.begin();
   uint16_t current = first;
@@ -295,12 +297,12 @@ TEST_F(SenderTest, RepathStaysOnItsLocalAddress) {
 
 TEST_F(SenderTest, RepathCreatesOnItsAddressWhenAlone) {
   auto sender = createUnlimitedTestSender();
-  const uint16_t only = sender->getSocketIdFromAddress(localAddr);
+  const uint16_t only = sender->selectSendChannelId(localAddr, ibv_gid_entry{});
   const folly::IPAddress otherAddr{"fc00::2"};
   const std::set<uint16_t> existing{
       only,
-      sender->getSocketIdFromAddress(otherAddr),
-      sender->getSocketIdFromAddress(otherAddr)};
+      sender->selectSendChannelId(otherAddr, ibv_gid_entry{}),
+      sender->selectSendChannelId(otherAddr, ibv_gid_entry{})};
 
   const uint16_t created = sender->getAlternateSocket(only);
   EXPECT_FALSE(existing.contains(created))
@@ -312,10 +314,10 @@ TEST_F(SenderTest, RepathCreatesOnItsAddressWhenAlone) {
 TEST_F(SenderTest, RepathAtLimitKeepsItsLocalAddress) {
   auto sender = createUnlimitedTestSender();
   sender->setLimitNumSockets(3);
-  const uint16_t only = sender->getSocketIdFromAddress(localAddr);
+  const uint16_t only = sender->selectSendChannelId(localAddr, ibv_gid_entry{});
   const folly::IPAddress otherAddr{"fc00::2"};
-  std::ignore = sender->getSocketIdFromAddress(otherAddr);
-  std::ignore = sender->getSocketIdFromAddress(otherAddr);
+  sender->selectSendChannelId(otherAddr, ibv_gid_entry{});
+  sender->selectSendChannelId(otherAddr, ibv_gid_entry{});
 
   EXPECT_EQ(sender->getAlternateSocket(only), only)
       << "when no same-address alternative can be created, the flow must keep "
@@ -385,7 +387,7 @@ TEST_F(SenderTest, RtoMovesTheWholePairAfterEntropy) {
     sender = nullptr;
   };
   qp->setupFlows(2, 2, *sender);
-  std::ignore = sender->getSocketIdFromAddress(localAddr);
+  sender->selectSendChannelId(localAddr, ibv_gid_entry{});
   auto* flow = qp->getTxFlowById(0);
   ASSERT_NE(flow, nullptr);
   ASSERT_EQ(flow->getLocalPortIdx(), 0)
@@ -430,9 +432,10 @@ TEST_F(SenderTest, RtoMovesTheWholePairAfterEntropy) {
 
 TEST_F(SenderTest, AckSocketCyclesThroughSameAddressSockets) {
   auto sender = createUnlimitedTestSender();
-  const uint16_t first = sender->getSocketIdFromAddress(localAddr);
-  std::ignore = sender->getSocketIdFromAddress(localAddr);
-  std::ignore = sender->getSocketIdFromAddress(localAddr);
+  const uint16_t first =
+      sender->selectSendChannelId(localAddr, ibv_gid_entry{});
+  sender->selectSendChannelId(localAddr, ibv_gid_entry{});
+  sender->selectSendChannelId(localAddr, ibv_gid_entry{});
 
   const uint16_t next = sender->getAlternateAckSocket(first);
   const uint16_t after = sender->getAlternateAckSocket(next);
@@ -445,8 +448,8 @@ TEST_F(SenderTest, AckSocketCyclesThroughSameAddressSockets) {
 
 TEST_F(SenderTest, AckSocketCreatesOnItsAddressWhenAlone) {
   auto sender = createUnlimitedTestSender();
-  const uint16_t only = sender->getSocketIdFromAddress(localAddr);
-  std::ignore = sender->getSocketIdFromAddress(folly::IPAddress{"fc00::2"});
+  const uint16_t only = sender->selectSendChannelId(localAddr, ibv_gid_entry{});
+  sender->selectSendChannelId(folly::IPAddress{"fc00::2"}, ibv_gid_entry{});
 
   const uint16_t created = sender->getAlternateAckSocket(only);
   EXPECT_NE(created, only)
@@ -462,7 +465,8 @@ TEST_F(SenderTest, AckSocketAtLimitKeepsCurrent) {
       kMetaRoceSendToPort,
       LimitedTestSender::kDisableSendLoop);
   sender.setLimitNumSockets(1);
-  const uint16_t socketId = sender.getSocketIdFromAddress(localAddr);
+  const uint16_t socketId =
+      sender.selectSendChannelId(localAddr, ibv_gid_entry{});
 
   EXPECT_EQ(sender.getAlternateAckSocket(socketId), socketId)
       << "with one socket allowed and no alternative, the ACK keeps its "
@@ -476,7 +480,7 @@ TEST_F(SenderTest, SendSocketsTakeSuccessivePortsInTheSpecRange) {
       ports.socketMaker(),
       kMetaRoceSendToPort,
       LimitedTestSender::kDisableSendLoop);
-  std::ignore = sender.getSocketIdFromAddress(localAddr);
+  sender.selectSendChannelId(localAddr, ibv_gid_entry{});
 
   ASSERT_EQ(ports.bound.size(), 2u)
       << "precondition: one socket id binds a data and an ACK socket";
@@ -1726,8 +1730,8 @@ TEST_F(SenderTest, MultipleAddressesRoundRobinSocketCreation) {
   // Create several sockets
   std::vector<uint16_t> socketIds;
   for (int i = 0; i < 2 * Sender::kMaxNumSockets; i++) {
-    auto socketId =
-        sender.getSocketIdFromAddress(localAddrs[i % localAddrs.size()]);
+    auto socketId = sender.selectSendChannelId(
+        localAddrs[i % localAddrs.size()], ibv_gid_entry{});
     socketIds.push_back(socketId);
   }
 
@@ -1760,8 +1764,8 @@ TEST_F(SenderTest, SocketLimitReturnsBoundAddress) {
   // First, create enough sockets to reach the limit using addr1, addr2, addr3
   std::vector<uint16_t> initialSocketIds;
   for (int i = 0; i < Sender::kMaxNumSockets; i++) {
-    auto socketId =
-        sender.getSocketIdFromAddress(initialAddrs[i % initialAddrs.size()]);
+    auto socketId = sender.selectSendChannelId(
+        initialAddrs[i % initialAddrs.size()], ibv_gid_entry{});
     initialSocketIds.push_back(socketId);
   }
 
@@ -1773,7 +1777,8 @@ TEST_F(SenderTest, SocketLimitReturnsBoundAddress) {
   // Now when we request a socket with newAddrs (containing addr2 and addr4),
   // it should return a socket bound to addr2 (since addr2 was used in initial
   // creation)
-  auto socketIdForNewAddrs0 = sender.getSocketIdFromAddress(newAddrs[0]);
+  auto socketIdForNewAddrs0 =
+      sender.selectSendChannelId(newAddrs[0], ibv_gid_entry{});
 
   // The returned socket ID should be one of the existing sockets (<
   // kMaxNumSockets)
@@ -1781,7 +1786,9 @@ TEST_F(SenderTest, SocketLimitReturnsBoundAddress) {
 
   // Attempting to create another socket with a new address should throw an
   // exception
-  EXPECT_THROW(sender.getSocketIdFromAddress(newAddrs[1]), std::length_error)
+  EXPECT_THROW(
+      sender.selectSendChannelId(newAddrs[1], ibv_gid_entry{}),
+      std::length_error)
       << "a full socket table with no socket on the address cannot serve that "
          "address, and the length error lets a verbs caller report ENOSPC";
 }
@@ -2460,7 +2467,7 @@ TEST_F(SenderTest, SendPathShift) {
  */
 TEST_F(SenderTest, PerCosSocketsAreDistinct) {
   auto sender = createTestSenderWithFlows();
-  const auto socketId = sender->getSocketIdFromAddress(localAddr);
+  const auto socketId = sender->selectSendChannelId(localAddr, ibv_gid_entry{});
   const auto* const dataSock =
       sender->getSocketById(socketId, EgressPacket::Kind::Data);
   const auto* const ackSock =
@@ -2521,7 +2528,7 @@ TEST_F(SenderTest, AckPacketRoutesToAckSocket) {
       kMetaRoceSendToPort,
       LimitedTestSender::kEnableSendLoop);
   sender->setLimitNumSockets(LimitedTestSender::kMaxSocketsNoLimit);
-  const auto socketId = sender->getSocketIdFromAddress(localAddr);
+  const auto socketId = sender->selectSendChannelId(localAddr, ibv_gid_entry{});
 
   auto* const dataSock = dynamic_cast<MockUDPSocket*>(
       sender->getSocketById(socketId, EgressPacket::Kind::Data));
@@ -2701,16 +2708,16 @@ TEST(SendChannelPoolTest, SelectsLeastUsedPairForTheAddressAtCapacity) {
   const folly::IPAddress addrA("fc00::1");
   const folly::IPAddress addrB("fc00::2");
   const ibv_gid_entry gid{};
-  const auto firstA = pool.getChannelIdFromAddress(addrA, gid);
-  const auto secondA = pool.getChannelIdFromAddress(addrA, gid);
-  const auto onlyB = pool.getChannelIdFromAddress(addrB, gid);
+  const auto firstA = pool.selectChannelId(addrA, gid);
+  const auto secondA = pool.selectChannelId(addrA, gid);
+  const auto onlyB = pool.selectChannelId(addrB, gid);
   ASSERT_NE(firstA, secondA)
       << "precondition: two distinct pairs are available on the first address";
 
-  EXPECT_EQ(pool.getChannelIdFromAddress(addrB, gid), onlyB)
+  EXPECT_EQ(pool.selectChannelId(addrB, gid), onlyB)
       << "at capacity, selection must reuse a pair on the requested address";
-  const auto firstSelection = pool.getChannelIdFromAddress(addrA, gid);
-  const auto secondSelection = pool.getChannelIdFromAddress(addrA, gid);
+  const auto firstSelection = pool.selectChannelId(addrA, gid);
+  const auto secondSelection = pool.selectChannelId(addrA, gid);
   EXPECT_THAT(
       (std::array{firstSelection, secondSelection}),
       UnorderedElementsAre(firstA, secondA))
@@ -2725,8 +2732,8 @@ TEST(SendChannelPoolTest, AllocatesPerCosPairsAndReusesAtCapacity) {
   const folly::IPAddress addrA("fc00::1");
   const folly::IPAddress addrB("fc00::2");
 
-  const uint16_t idA = pool.getChannelIdFromAddress(addrA);
-  const uint16_t idB = pool.getChannelIdFromAddress(addrB);
+  const uint16_t idA = pool.selectChannelId(addrA, ibv_gid_entry{});
+  const uint16_t idB = pool.selectChannelId(addrB, ibv_gid_entry{});
   EXPECT_NE(idA, idB)
       << "distinct allocations under capacity must receive distinct ids";
   EXPECT_EQ(pool.getAddressFromChannelId(idA), addrA)
@@ -2739,11 +2746,11 @@ TEST(SendChannelPoolTest, AllocatesPerCosPairsAndReusesAtCapacity) {
       pool.getChannel(idA, EgressPacket::Kind::Ack))
       << "each channel id must own separate data and ACK wire channels";
 
-  EXPECT_EQ(pool.getChannelIdFromAddress(addrA), idA)
+  EXPECT_EQ(pool.selectChannelId(addrA, ibv_gid_entry{}), idA)
       << "at capacity, a lookup for an existing address must reuse its "
          "channel";
   EXPECT_THROW(
-      pool.getChannelIdFromAddress(folly::IPAddress("fc00::3")),
+      pool.selectChannelId(folly::IPAddress("fc00::3"), ibv_gid_entry{}),
       std::length_error)
       << "at capacity, an address with no bound channel must fail cleanly";
   EXPECT_EQ(ports.bound.size(), 4u)
@@ -2760,7 +2767,7 @@ TEST(SendChannelPoolTest, AlternateChannelCreatesThenRotates) {
   pool.setMaxChannels(2);
   const folly::IPAddress addr("fc00::1");
 
-  const uint16_t first = pool.getChannelIdFromAddress(addr);
+  const uint16_t first = pool.selectChannelId(addr, ibv_gid_entry{});
   const uint16_t second = pool.getAlternateAckChannel(first);
   ASSERT_NE(second, first)
       << "when capacity remains and one channel exists on the address, "
@@ -2798,7 +2805,7 @@ TEST(SendChannelPoolTest, LazyAlternateKeepsTheOriginalUdpProfile) {
   pool.setMaxChannels(2);
   const folly::IPAddress addr("fc00::1");
   const ibv_gid_entry gid{.gid_type = kTestGidType, .ndev_ifindex = 7};
-  const auto first = pool.getChannelIdFromAddress(addr, gid);
+  const auto first = pool.selectChannelId(addr, gid);
   ASSERT_THAT(interfaces, ElementsAre(7u, 7u))
       << "precondition: the initial DATA and ACK channels use the test profile";
   interfaces.clear();
@@ -2818,7 +2825,7 @@ TEST(SendChannelPoolTest, SetMaxChannelsCapsSubsequentAllocations) {
   pool.setMaxChannels(1);
 
   const folly::IPAddress addr("fc00::1");
-  const uint16_t id = pool.getChannelIdFromAddress(addr);
+  const uint16_t id = pool.selectChannelId(addr, ibv_gid_entry{});
   EXPECT_EQ(pool.getAlternateChannel(id), id)
       << "with maxChannels set to 1, alternate lookup must keep the single "
          "channel";
@@ -2857,7 +2864,7 @@ TEST(SendChannelPoolTest, AlternateChannelRotatesOnFdFreeUdpBackend) {
   pool.setMaxChannels(2);
 
   const folly::IPAddress addr("fc00::1");
-  const uint16_t first = pool.getChannelIdFromAddress(addr);
+  const uint16_t first = pool.selectChannelId(addr, ibv_gid_entry{});
   ASSERT_EQ(pool.getSocketByIdForTest(first), nullptr)
       << "precondition: fd-free backend has no AsyncUDPSocket";
 
@@ -2921,7 +2928,8 @@ TEST(SenderSendWaiterTest, WaitsBeforeClaimingAndTimestampingFrame) {
 
   const folly::IPAddress localAddr("fc00::1");
   const folly::IPAddress remoteAddr("fc00::2");
-  const uint16_t socketId = sender.getSocketIdFromAddress(localAddr);
+  const uint16_t socketId =
+      sender.selectSendChannelId(localAddr, ibv_gid_entry{});
   WireChannel* channel =
       sender.getSendSocket(socketId, EgressPacket::Kind::Data);
   ASSERT_NE(channel, nullptr);
@@ -3087,7 +3095,8 @@ TEST(SenderSendWaiterTest, ParallelSenderDrainsDataAndAckArbiters) {
       /*sendBatch=*/1u);
 
   const folly::IPAddress localAddr("fc00::1");
-  const uint16_t socketId = sender.getSocketIdFromAddress(localAddr);
+  const uint16_t socketId =
+      sender.selectSendChannelId(localAddr, ibv_gid_entry{});
   dataChannel = sender.getSendSocket(socketId, EgressPacket::Kind::Data);
   ackChannel = sender.getSendSocket(socketId, EgressPacket::Kind::Ack);
   ASSERT_NE(dataChannel, nullptr);

@@ -92,7 +92,7 @@ class NakTest : public Test {
   // Helper function to get the mock socket from a sender
   MockUDPSocket& getTestSocket(LimitedTestSender* sender) {
     auto& testSender = *CHECK_NOTNULL(sender);
-    auto socketId = testSender.getSocketIdFromAddress(localAddr);
+    auto socketId = testSender.selectSendChannelId(localAddr, ibv_gid_entry{});
     return *CHECK_NOTNULL(
         dynamic_cast<MockUDPSocket*>(testSender.getSocketById(socketId)));
   }

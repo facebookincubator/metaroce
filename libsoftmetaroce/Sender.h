@@ -88,19 +88,10 @@ class Sender : public folly::NonCopyableNonMovable {
 
   virtual ~Sender();
 
-  /*
-   * Creates up to kMaxNumSockets sockets and binds them. Returns the next
-   * socket Id, in a round robin fashion, to be used by a flow.
-   */
-  // Non-virtual convenience overload for callers that do not have an entry.
-  uint16_t getSocketIdFromAddress(const folly::IPAddress& localAddr) {
-    return channelPool_.getChannelIdFromAddress(localAddr);
-  }
-
-  uint16_t getSocketIdFromAddress(
+  uint16_t selectSendChannelId(
       const folly::IPAddress& localAddr,
       const ibv_gid_entry& entry) {
-    return channelPool_.getChannelIdFromAddress(localAddr, entry);
+    return channelPool_.selectChannelId(localAddr, entry);
   }
 
   // Lock-free hot path: delegates to SendChannelPool::getChannel().

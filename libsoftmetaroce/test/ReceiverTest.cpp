@@ -5416,8 +5416,8 @@ class AckSourcePortTest : public ReceiverTest {
     mockSender_.reset();
     buildQp(nullptr, ports_.socketMaker(), socketLimit, rxFlowCount);
     for (unsigned i = 0; i < extraSockets; ++i) {
-      std::ignore =
-          mockSender_->getSocketIdFromAddress(folly::IPAddress("fc00::1"));
+      mockSender_->selectSendChannelId(
+          folly::IPAddress("fc00::1"), ibv_gid_entry{});
     }
     for (uint32_t i = 0; i < rxFlowCount; ++i) {
       postReceiveWqe(recvBuffers_[i].data(), kBufferSize);

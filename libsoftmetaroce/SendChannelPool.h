@@ -41,7 +41,7 @@ namespace libsoftmetaroce {
 
 /*
  * Manages the pool of send channels assigned to QPs via
- * getChannelIdFromAddress().
+ * selectChannelId().
  *
  * Each logical channelId backs two physical sender channels: one for data
  * packets and one for ACK / control packets. Each channel has its IP TOS /
@@ -67,16 +67,9 @@ class SendChannelPool : public folly::NonCopyableNonMovable {
   // [1, kMaxChannels]). Takes effect for subsequent allocations.
   void setMaxChannels(size_t maxChannels);
 
-  /*
-   * Creates up to kMaxChannels channels and binds them. Returns the next
-   * channel Id, in a round robin fashion, to be used by a flow.
-   */
-  // Non-virtual convenience overload for callers that do not have an entry.
-  uint16_t getChannelIdFromAddress(const folly::IPAddress& localAddr) {
-    return getChannelIdFromAddress(localAddr, ibv_gid_entry{});
-  }
-
-  uint16_t getChannelIdFromAddress(
+  // Creates a pair while capacity allows; otherwise reuses the least-used
+  // pair on localAddr.
+  uint16_t selectChannelId(
       const folly::IPAddress& localAddr,
       const ibv_gid_entry& entry);
 

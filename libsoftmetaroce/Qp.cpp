@@ -726,7 +726,7 @@ void Qp::setupFlows(
     const auto localPortIdx = localPortIdxOf(flowId);
     const auto& localPort = localPorts_.at(localPortIdx);
     txSocketIds[flowId] =
-        sender_->getSocketIdFromAddress(localPort.addr, localPort.gid);
+        sender_->selectSendChannelId(localPort.addr, localPort.gid);
     socketsByPort.at(localPortIdx).socketIds.push_back(txSocketIds[flowId]);
   }
   // An RX flow sends its ACKs through a TX flow's socket pair: its own TX
@@ -741,7 +741,7 @@ void Qp::setupFlows(
       if (sockets.socketIds.empty()) {
         const auto& localPort = localPorts_.at(localPortIdx);
         sockets.socketIds.push_back(
-            sender_->getSocketIdFromAddress(localPort.addr, localPort.gid));
+            sender_->selectSendChannelId(localPort.addr, localPort.gid));
       }
       ackSocketIds[flowId] =
           sockets.socketIds[sockets.nextShared++ % sockets.socketIds.size()];

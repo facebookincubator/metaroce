@@ -103,7 +103,7 @@ class WatchdogTest : public Test {
   }
 
   MockUDPSocket* getTestSocket(LimitedTestSender* sender) {
-    auto socketId = sender->getSocketIdFromAddress(localAddr_);
+    auto socketId = sender->selectSendChannelId(localAddr_, ibv_gid_entry{});
     return dynamic_cast<MockUDPSocket*>(sender->getSocketById(socketId));
   }
 
