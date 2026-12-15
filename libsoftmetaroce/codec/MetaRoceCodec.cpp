@@ -18,6 +18,7 @@
 
 #include <glog/logging.h>
 #include <libsoftmetaroce/Encapsulation.h>
+#include <libsoftmetaroce/WrappingCompare.h>
 #include <libsoftmetaroce/codec/Packet.h>
 #include <cstring>
 
@@ -141,6 +142,9 @@ std::unique_ptr<Packet> MetaRoceCodec::parse(
       return nullptr;
     }
     DataHeader dataHeader(cursor);
+    if (after(dataHeader.getUna(), dataHeader.getFsn())) {
+      return nullptr;
+    }
     if (opcode.hasRwHdr()) {
       if (!hasBytes(cursor, ReadWriteHeader::kReadWriteHeaderSizeBytes)) {
         return nullptr;

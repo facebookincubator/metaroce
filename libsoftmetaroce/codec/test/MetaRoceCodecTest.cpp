@@ -64,7 +64,7 @@ BaseHeader makeBaseHeader(
 DataHeader makeDataHeader() {
   return DataHeader::DataHeaderBuilder()
       .setFsn(5)
-      .setUna(6)
+      .setUna(4)
       .setAckRequest(true)
       .setPosn(7)
       .setMsn(8)
@@ -76,7 +76,7 @@ DataHeader makeDataHeader() {
 DataHeader makeDataHeaderWithPadding(uint8_t padding) {
   return DataHeader::DataHeaderBuilder()
       .setFsn(5)
-      .setUna(6)
+      .setUna(4)
       .setAckRequest(true)
       .setPadding(padding)
       .setPosn(7)
@@ -91,6 +91,38 @@ std::unique_ptr<folly::IOBuf> serializePacket(const Packet& packet) {
   folly::io::QueueAppender appender(&queue, packet.getSizeBytes());
   packet.serialize(appender);
   return queue.move();
+}
+
+TEST(MetaRoceCodecTest, ParseEnforcesUnaFsnOrder) {
+  struct TestCase {
+    uint16_t fsn;
+    uint16_t una;
+    bool accepted;
+  };
+  constexpr TestCase kCases[] = {
+      {5, 4, true},
+      {5, 5, true},
+      {5, 6, false},
+      {0, 0xffff, true},
+      {0xffff, 0, false},
+  };
+  const PayloadOnlyEncapsulation encapsulation;
+  const MetaRoceCodec codec;
+  const std::array<uint8_t, 4> payload = {1, 2, 3, 4};
+  for (const auto& [fsn, una, accepted] : kCases) {
+    SCOPED_TRACE(::testing::Message() << "fsn=" << fsn << " una=" << una);
+    auto header = makeDataHeader();
+    header.setFsn(fsn);
+    header.setUna(una);
+    const DataPacket packet(
+        makeBaseHeader(), header, payload.data(), payload.size());
+    auto buffer = serializePacket(packet);
+    EXPECT_EQ(
+        codec.parse(folly::io::Cursor(buffer.get()), encapsulation) != nullptr,
+        accepted)
+        << "only a packet whose una is at or before its fsn may reach the "
+           "responder";
+  }
 }
 
 TEST(MetaRoceCodecTest, ParseRemovesDisclosedPayloadPadding) {
