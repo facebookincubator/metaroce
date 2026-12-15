@@ -1908,6 +1908,100 @@ TEST_F(ReceiverTest, OutOfOrderSendLastWaitsForPrecedingPosns) {
 }
 
 /*
+ * A frame above rcv.nxt arrives twice before the gap below it fills. The
+ * second arrival is a duplicate even though rcv.nxt has not passed it.
+ */
+TEST_F(ReceiverTest, ARepeatedOutOfOrderFrameIsDeliveredOnce) {
+  constexpr uint32_t kMtu = 4096;
+  constexpr uint32_t kFinalPayloadSize = 128;
+  char recvBuffer[2 * kMtu] = {};
+  char firstPayload[kMtu];
+  char finalPayload[kFinalPayloadSize];
+  // The receiver dedups on flow and fsn alone, so a repeat with other bytes
+  // is still the same frame, and writing it shows in the buffer.
+  char repeatPayload[kFinalPayloadSize];
+  std::memset(firstPayload, 'A', sizeof(firstPayload));
+  std::memset(finalPayload, 'B', sizeof(finalPayload));
+  std::memset(repeatPayload, 'C', sizeof(repeatPayload));
+  postReceiveWqe(recvBuffer, sizeof(recvBuffer));
+
+  // An una of `fsn` keeps rcv.nxt at `fsn`, leaving the gap open.
+  auto finalPacket = [&](const char* payload) {
+    return buildTestDataPacket(
+        srcQp,
+        dstQp,
+        flowId,
+        static_cast<uint16_t>(fsn + 1),
+        msn,
+        /*tag=*/0,
+        /*posn=*/1,
+        payload,
+        kFinalPayloadSize,
+        BaseHeader::Opcode::OperationType::SEND_LAST,
+        /*maybeImmData=*/std::nullopt,
+        /*padding=*/0,
+        kFixtureRxCsn,
+        /*una=*/fsn);
+  };
+  auto ackAfter =
+      [this](std::unique_ptr<Packet> packet) -> std::optional<AckHeader> {
+    mockReceiver_->simulateReceivePacket(std::move(packet), kEcnECT0);
+    const auto egressPacket = qpNumToQp_.rlock()
+                                  ->at(dstQp)
+                                  ->getRxFlowById(flowId)
+                                  ->getNextAckToSend();
+    const auto* ackPacket = egressPacket == nullptr
+        ? nullptr
+        : dynamic_cast<AckPacket*>(egressPacket->packet.get());
+    return ackPacket == nullptr
+        ? std::nullopt
+        : std::optional<AckHeader>(ackPacket->getAckHeader());
+  };
+
+  ASSERT_TRUE(ackAfter(finalPacket(finalPayload)).has_value())
+      << "precondition: the receiver acks the out-of-order frame";
+  const auto duplicateAck = ackAfter(finalPacket(repeatPayload));
+
+  EXPECT_NE(ibvQpStorage.state, IBV_QPS_ERR)
+      << "the receiver must re-ack a repeated frame without failing the QP";
+  EXPECT_EQ(cq->getNumCompletedWqes(), 0)
+      << "the repeated frame must not stand in for the missing posn";
+  ASSERT_TRUE(duplicateAck.has_value())
+      << "the receiver must answer the repeated frame, because its sender "
+         "retransmits until an ack arrives";
+  BitVector<AckHeader::kAckTrackerBits> receivedAboveGap;
+  receivedAboveGap.setBit(1);
+  EXPECT_EQ(duplicateAck->getAckStatus(), AckStatus::ACK_OUT_OF_ORDER)
+      << "the ack must report the gap that remains";
+  EXPECT_EQ(duplicateAck->getCumulativeFsn(), static_cast<uint16_t>(fsn - 1))
+      << "the repeated frame must not advance the cumulative fsn past the gap";
+  EXPECT_EQ(duplicateAck->getFsnBitVector(), receivedAboveGap)
+      << "the ack must still report the frame above the gap as received, or "
+         "its sender retransmits the frame again";
+
+  mockReceiver_->simulateReceivePacket(
+      buildTestDataPacket(
+          srcQp,
+          dstQp,
+          flowId,
+          fsn,
+          msn,
+          /*tag=*/0,
+          /*posn=*/0,
+          firstPayload,
+          kMtu),
+      kEcnECT0);
+
+  ASSERT_EQ(cq->getNumCompletedWqes(), 1)
+      << "filling the gap must complete the message exactly once";
+  EXPECT_EQ(folly::coro::blockingWait(cq->pollCq()).status, kSuccess)
+      << "the message must complete as if its final frame arrived once";
+  EXPECT_EQ(std::memcmp(recvBuffer + kMtu, finalPayload, kFinalPayloadSize), 0)
+      << "the receiver must deliver the frame once, so the repeat must not "
+         "overwrite the bytes its first copy placed";
+}
+
+/*
  * Tests that when an atomic request arrives with a misaligned target address
  * (not 8-byte aligned), the receiver generates NAK_INVALID_REQUEST per
  * spec 5.5 ("Invalid Atomic Request") and transitions the QP to error state.
