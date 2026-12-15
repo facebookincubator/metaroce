@@ -33,9 +33,9 @@
 #include <memory>
 #include <mutex>
 #include <stdexcept>
-#include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 namespace libsoftmetaroce {
 
@@ -117,12 +117,16 @@ class SendChannelPool : public folly::NonCopyableNonMovable {
   }
 
  private:
+  struct AddressChannels {
+    folly::IPAddress localAddr;
+    std::unordered_set<uint16_t> channelIds;
+  };
+
   // What decides which channel a flow is given, or whether a new one is made.
   struct ChannelAssignment {
     // Indexed by channel id.
     std::array<uint32_t, kMaxChannels> flowsPerChannel{};
-    std::unordered_map<folly::IPAddress, std::unordered_set<uint16_t>>
-        localAddrToChannelIds;
+    std::vector<AddressChannels> addressChannels;
     SourcePortCounter sourcePorts;
     // How many entries of channels_ are built.
     uint16_t channelCount{0};
@@ -148,9 +152,9 @@ class SendChannelPool : public folly::NonCopyableNonMovable {
       uint16_t channelId,
       EgressPacket::Kind kind);
 
-  static const folly::IPAddress& getAddressFromChannelId(
+  static const AddressChannels& getAddressChannelsFromChannelId(
       const LockedChannelAssignment& assignment,
-      const uint16_t channelId);
+      uint16_t channelId);
 
   static uint16_t getLeastUsedChannelId(
       LockedChannelAssignment& assignment,

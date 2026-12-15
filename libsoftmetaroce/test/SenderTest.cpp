@@ -2693,6 +2693,29 @@ TEST_F(SenderTest, SingleOwnerTxEnqueuedAckIsAppliedBySenderDrain) {
   sender = nullptr;
 }
 
+TEST(SendChannelPoolTest, SelectsLeastUsedPairForTheAddressAtCapacity) {
+  SourcePortRecorder ports;
+  SendChannelPool pool(ports.socketMaker());
+  pool.setMaxChannels(3);
+  const folly::IPAddress addrA("fc00::1");
+  const folly::IPAddress addrB("fc00::2");
+  const ibv_gid_entry gid{};
+  const auto firstA = pool.getChannelIdFromAddress(addrA, gid);
+  const auto secondA = pool.getChannelIdFromAddress(addrA, gid);
+  const auto onlyB = pool.getChannelIdFromAddress(addrB, gid);
+  ASSERT_NE(firstA, secondA)
+      << "precondition: two distinct pairs are available on the first address";
+
+  EXPECT_EQ(pool.getChannelIdFromAddress(addrB, gid), onlyB)
+      << "at capacity, selection must reuse a pair on the requested address";
+  const auto firstSelection = pool.getChannelIdFromAddress(addrA, gid);
+  const auto secondSelection = pool.getChannelIdFromAddress(addrA, gid);
+  EXPECT_THAT(
+      (std::array{firstSelection, secondSelection}),
+      UnorderedElementsAre(firstA, secondA))
+      << "charging the first selection must make the other pair least used";
+}
+
 TEST(SendChannelPoolTest, AllocatesPerCosPairsAndReusesAtCapacity) {
   SourcePortRecorder ports;
   SendChannelPool pool(ports.socketMaker(), /*parallelSend=*/false);

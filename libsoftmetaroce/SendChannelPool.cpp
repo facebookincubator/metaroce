@@ -73,7 +73,7 @@ bool SendChannelPool::hasRoomForChannel(
 folly::IPAddress SendChannelPool::getAddressFromChannelId(
     const uint16_t channelId) {
   const auto assignment = channelAssignment_.lock();
-  return getAddressFromChannelId(assignment, channelId);
+  return getAddressChannelsFromChannelId(assignment, channelId).localAddr;
 }
 
 uint16_t SendChannelPool::getAlternateChannel(const uint16_t channelId) {
@@ -95,16 +95,14 @@ uint16_t SendChannelPool::getAlternateChannelImpl(
   if (channel.isRaw()) {
     return channelId;
   }
-  const folly::IPAddress& localAddr =
-      getAddressFromChannelId(assignment, channelId);
-  const auto it = assignment->localAddrToChannelIds.find(localAddr);
-  CHECK(it != assignment->localAddrToChannelIds.end())
-      << "channel has no registered address";
-  const auto& ids = it->second;
-  auto next = ids.find(channelId);
-  CHECK(next != ids.end()) << "channel id not registered under its address";
-  if (++next == ids.end()) {
-    next = ids.begin();
+  const auto& byAddress =
+      getAddressChannelsFromChannelId(assignment, channelId);
+  const auto& channelIds = byAddress.channelIds;
+  auto next = channelIds.find(channelId);
+  CHECK(next != channelIds.end())
+      << "channel id not registered under its address";
+  if (++next == channelIds.end()) {
+    next = channelIds.begin();
   }
   if (*next != channelId) {
     return *next;
@@ -112,34 +110,39 @@ uint16_t SendChannelPool::getAlternateChannelImpl(
   if (!hasRoomForChannel(assignment)) {
     return channelId;
   }
-  return createChannelWithLocalAddr(assignment, localAddr, ibv_gid_entry{});
+  return createChannelWithLocalAddr(
+      assignment, byAddress.localAddr, ibv_gid_entry{});
 }
 
-const folly::IPAddress& SendChannelPool::getAddressFromChannelId(
+const SendChannelPool::AddressChannels&
+SendChannelPool::getAddressChannelsFromChannelId(
     const LockedChannelAssignment& assignment,
-    const uint16_t channelId) {
-  for (const auto& [addr, channelIds] : assignment->localAddrToChannelIds) {
-    if (channelIds.find(channelId) != channelIds.end()) {
-      return addr;
+    uint16_t channelId) {
+  for (const auto& byAddress : assignment->addressChannels) {
+    if (byAddress.channelIds.contains(channelId)) {
+      return byAddress;
     }
   }
-  LOG(FATAL) << "getAddressFromChannelId: no address found for channel ID "
-             << channelId;
+  LOG(FATAL) << "No address found for channel ID " << channelId;
 }
 
 uint16_t SendChannelPool::getLeastUsedChannelId(
     LockedChannelAssignment& assignment,
     const folly::IPAddress& localAddr) {
-  auto it = assignment->localAddrToChannelIds.find(localAddr);
-  if (it == assignment->localAddrToChannelIds.end()) {
+  const auto it = std::ranges::find_if(
+      assignment->addressChannels,
+      [&localAddr](const AddressChannels& byAddress) {
+        return byAddress.localAddr == localAddr;
+      });
+  if (it == assignment->addressChannels.end()) {
     throw std::length_error(
         "No sockets available for address " + localAddr.str() +
         " and no more sockets can be created.");
   }
   // Iterate over the set of channel ids for the given address and find the
   // one with the lowest frequency
-  uint16_t leastUsedChannelId = *it->second.begin();
-  for (auto channelId : it->second) {
+  uint16_t leastUsedChannelId = *it->channelIds.begin();
+  for (auto channelId : it->channelIds) {
     if (assignment->flowsPerChannel[channelId] <
         assignment->flowsPerChannel[leastUsedChannelId]) {
       leastUsedChannelId = channelId;
@@ -164,7 +167,17 @@ uint16_t SendChannelPool::createChannelWithLocalAddr(
       makeChannelPair(assignment->sourcePorts, localAddr, entry);
   ++assignment->channelCount;
   assignment->flowsPerChannel[channelId] = 1;
-  assignment->localAddrToChannelIds[localAddr].insert(channelId);
+  const auto it = std::ranges::find_if(
+      assignment->addressChannels,
+      [&localAddr](const AddressChannels& byAddress) {
+        return byAddress.localAddr == localAddr;
+      });
+  if (it == assignment->addressChannels.end()) {
+    assignment->addressChannels.push_back(
+        AddressChannels{localAddr, {channelId}});
+  } else {
+    it->channelIds.insert(channelId);
+  }
   return channelId;
 }
 

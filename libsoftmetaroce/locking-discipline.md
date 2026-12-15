@@ -28,7 +28,7 @@ around `Tag`, `TagSet`, `TxFlow`, or QP teardown.
 | `Qp::pacer_` | `folly::Synchronized` with a plain mutex | the send clock (`nextSendTimeNs_`) and the configured rate | per-QP |
 | `Qp::pacingInputs_` | `folly::Synchronized` with a plain mutex | the verbs-installed limit the pacer's rate derives from | per-QP |
 | `SharedReceiveQueue::references_` | `folly::Synchronized` with a plain mutex | the queue pairs holding the queue and the async events it has yet to see acked, which a destroy waits on | per-SharedReceiveQueue |
-| `SendChannelPool::channelAssignment_` | `folly::Synchronized` with a plain mutex | leaf: channel selection/creation (`flowsPerChannel`, `localAddrToChannelIds`, `sourcePorts`, `channelCount`, `maxChannels`) and initializing new `channels_` entries; `getChannel()` reads initialized entries unlocked | per-SendChannelPool |
+| `SendChannelPool::channelAssignment_` | `folly::Synchronized` with a plain mutex | leaf: channel selection/creation (`flowsPerChannel`, `addressChannels`, `sourcePorts`, `channelCount`, `maxChannels`) and initializing new `channels_` entries; `getChannel()` reads initialized entries unlocked | per-SendChannelPool |
 | `QpArbiter::arbiterMutex_` | coroutine mutex (`co_scoped_lock`) | the ready set (`readyQpNums_`), the callback map, and the round-robin cursor -- and it is **held across the QP's build callback** | process-wide (one arbiter serves every QP) |
 
 ## The order
