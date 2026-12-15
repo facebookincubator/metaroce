@@ -10952,9 +10952,9 @@ TEST_F(SackRetransmissionTest, CountBasedAboveThreshold) {
   EXPECT_EQ(f.flow->getNumPendingRetxPackets(), 1)
       << "COUNT_BASED above threshold should retransmit packets outside "
          "the reordering tolerance window";
-  EXPECT_EQ(*(f.txState->sndCur.rlock()), 16)
-      << "sndCur should advance to count-based cursorLimit "
-         "(1 ACKED entry from end, +1 for exclusive boundary)";
+  EXPECT_EQ(*(f.txState->sndCur.rlock()), 14)
+      << "sndCur should stop at the (window + 1)-th ACKed entry from "
+         "maxAckdFsn so frames inside the reordering window stay eligible";
 }
 
 TEST_F(SackRetransmissionTest, DistanceBasedBelowThreshold) {
@@ -10994,8 +10994,9 @@ TEST_F(SackRetransmissionTest, DistanceBasedAboveThreshold) {
   EXPECT_EQ(f.flow->getNumPendingRetxPackets(), 1)
       << "DISTANCE_BASED above threshold should retransmit packets outside "
          "the reordering tolerance window";
-  EXPECT_EQ(*(f.txState->sndCur.rlock()), 15)
-      << "sndCur should advance to cursorLimit (maxAckdFsn - window + 1)";
+  EXPECT_EQ(*(f.txState->sndCur.rlock()), 14)
+      << "sndCur should advance to maxAckdFsn - window so the boundary frame "
+         "at distance == window remains inside the reordering tolerance window";
 }
 
 TEST_F(SackRetransmissionTest, FractionParameter) {
@@ -11375,9 +11376,8 @@ TEST_F(SackRetransmissionTest, CursorLimitedToMaxAckdFsn) {
 }
 
 // Same cursor-limit test but with DISTANCE_BASED_PWND mode.
-// The cursor limit is maxAckdFsn - window + 1, which is even more
-// conservative than IMMEDIATE, so in-flight packets beyond maxAckdFsn
-// should never be retransmitted.
+// The cursor limit is maxAckdFsn - window, which is more conservative than
+// IMMEDIATE, so in-flight packets beyond maxAckdFsn are never retransmitted.
 TEST_F(SackRetransmissionTest, DistanceBasedCursorLimitedToMaxAckdFsn) {
   SackRetxTestFixture f(
       arbiter,
@@ -11425,6 +11425,188 @@ TEST_F(SackRetransmissionTest, DistanceBasedCursorLimitedToMaxAckdFsn) {
   EXPECT_LE(totalRetx, 37u)
       << "total retransmissions should not include in-flight packets"
          " beyond maxAckdFsn";
+}
+
+TEST_F(
+    SackRetransmissionTest,
+    DistanceBasedLeavesBoundaryHoleInsideToleranceWindow) {
+  SackRetxTestFixture f(
+      arbiter,
+      qp,
+      mtu,
+      initialTag,
+      {.mode = SackRetransmissionMode::DISTANCE_BASED_PWND, .fraction = 1.0});
+  setupLargeTracker(f, mtu, initialTag);
+  ON_CALL(*f.rawCC, getAvailableWindowSize(0)).WillByDefault(Return(1000));
+  ON_CALL(*f.rawCC, getFwnd(0)).WillByDefault(Return(3));
+
+  // FSN 5 is SACKed with window=3: FSNs 0 (distance 5) and 1 (distance 4)
+  // exceed window, while FSN 2 (distance 3) sits inside the tolerance window.
+  auto ack = buildSackAck(f.txState->sndUna, {5});
+  f.expectLoss(2);
+  EXPECT_CALL(*f.rawCC, onPacketAck(_, _)).Times(1);
+  f.flow->processAckPacket(ack, simulatedProcessedAtNs(ack.getTimestamp()));
+
+  EXPECT_EQ(f.flow->getNumPendingRetxPackets(), 2u)
+      << "only holes with distance strictly greater than fwnd * fraction may "
+         "retransmit; FSN 2 at distance == 3 stays inside the tolerance window";
+  EXPECT_EQ(*(f.txState->sndCur.rlock()), 2u)
+      << "sndCur must stop at maxAckdFsn - window so FSN 2 is not skipped";
+
+  // A later SACK for FSN 6 pushes FSN 2 to distance 4 (> 3) while sndCur >
+  // sndUna, so the held boundary hole must now retransmit.
+  auto followUp = buildSackAck(f.txState->sndUna, {5, 6});
+  f.expectLoss(1);
+  EXPECT_CALL(*f.rawCC, onPacketAck(_, _)).Times(1);
+  f.flow->processAckPacket(
+      followUp, simulatedProcessedAtNs(followUp.getTimestamp()));
+
+  EXPECT_EQ(f.flow->getNumPendingRetxPackets(), 3u)
+      << "once a later SACK pushes FSN 2 outside the tolerance window, the "
+         "held hole must retransmit";
+  EXPECT_EQ(*(f.txState->sndCur.rlock()), 3u)
+      << "sndCur must advance to the new distance limit (6 - 3 = 3)";
+}
+
+TEST_F(SackRetransmissionTest, DistanceBasedZeroFractionStopsAtMaxAckdFsn) {
+  SackRetxTestFixture f(
+      arbiter,
+      qp,
+      mtu,
+      initialTag,
+      {.mode = SackRetransmissionMode::DISTANCE_BASED_PWND, .fraction = 0.0});
+  setupLargeTracker(f, mtu, initialTag);
+  ON_CALL(*f.rawCC, getAvailableWindowSize(0)).WillByDefault(Return(1000));
+  ON_CALL(*f.rawCC, getFwnd(0)).WillByDefault(Return(4));
+
+  auto ack = buildSackAck(f.txState->sndUna, {5});
+  f.expectLoss(5);
+  EXPECT_CALL(*f.rawCC, onPacketAck(_, _)).Times(1);
+  f.flow->processAckPacket(ack, simulatedProcessedAtNs(ack.getTimestamp()));
+
+  EXPECT_EQ(f.flow->getNumPendingRetxPackets(), 5u)
+      << "with fraction 0 every hole before maxAckdFsn (FSNs 0..4) exceeds the "
+         "zero-packet tolerance window";
+  EXPECT_EQ(*(f.txState->sndCur.rlock()), 5u)
+      << "SACK retransmission must not advance sndCur past maxAckdFsn";
+}
+
+TEST_F(
+    SackRetransmissionTest,
+    CountBasedLeavesBoundaryHoleInsideToleranceWindow) {
+  SackRetxTestFixture f(
+      arbiter,
+      qp,
+      mtu,
+      initialTag,
+      {.mode = SackRetransmissionMode::COUNT_BASED_PWND, .fraction = 1.0});
+  setupLargeTracker(f, mtu, initialTag);
+  ON_CALL(*f.rawCC, getAvailableWindowSize(0)).WillByDefault(Return(1000));
+  ON_CALL(*f.rawCC, getFwnd(0)).WillByDefault(Return(2));
+
+  // SACKed {2, 4, 5} with window=2: FSNs 0 and 1 have 3 SACKed frames after
+  // them (> 2), while FSN 3 has only 2 ({4, 5}) and stays inside the window.
+  auto ack = buildSackAck(f.txState->sndUna, {2, 4, 5});
+  f.expectLoss(2);
+  EXPECT_CALL(*f.rawCC, onPacketAck(_, _)).Times(1);
+  f.flow->processAckPacket(ack, simulatedProcessedAtNs(ack.getTimestamp()));
+
+  EXPECT_EQ(f.flow->getNumPendingRetxPackets(), 2u)
+      << "only holes with strictly more than fwnd * fraction SACKed frames "
+         "after them may retransmit; FSN 3 has only 2 SACKed frames after it";
+  EXPECT_EQ(*(f.txState->sndCur.rlock()), 2u)
+      << "sndCur must stop at the (window + 1)-th ACKed entry from maxAckdFsn "
+         "(which equals maxAckdFsn when window is zero)";
+
+  // A later SACK adding FSN 6 puts 3 SACKed frames ({4, 5, 6}) after FSN 3
+  // while sndCur > sndUna, so the held boundary hole must now retransmit.
+  auto followUp = buildSackAck(f.txState->sndUna, {2, 4, 5, 6});
+  f.expectLoss(1);
+  EXPECT_CALL(*f.rawCC, onPacketAck(_, _)).Times(1);
+  f.flow->processAckPacket(
+      followUp, simulatedProcessedAtNs(followUp.getTimestamp()));
+
+  EXPECT_EQ(f.flow->getNumPendingRetxPackets(), 3u)
+      << "once a later SACK puts more than window ACKed frames after FSN 3, "
+         "the held hole must retransmit";
+  EXPECT_EQ(*(f.txState->sndCur.rlock()), 4u)
+      << "sndCur must advance to the new (window + 1)-th ACKed entry (FSN 4)";
+}
+
+TEST_F(
+    SackRetransmissionTest,
+    BrnrWithoutSackHolesSkipsDistanceBasedCursorScan) {
+  SackRetxTestFixture f(
+      arbiter,
+      qp,
+      mtu,
+      initialTag,
+      {.mode = SackRetransmissionMode::DISTANCE_BASED_PWND, .fraction = 0.0});
+  setupLargeTracker(f, mtu, initialTag);
+  ON_CALL(*f.rawCC, getAvailableWindowSize(0)).WillByDefault(Return(1000));
+  ON_CALL(*f.rawCC, getFwnd(0)).WillByDefault(Return(4));
+
+  BitVector<AckHeader::kAckTrackerBits> rnrBitVector;
+  rnrBitVector.setBit(0);
+  const auto brnrAck = AckHeader::AckHeaderBuilder()
+                           .setCumulativeFsn(65535)
+                           .setMaxRcvdFsn(0)
+                           .setAckStatus(AckStatus::BRNR)
+                           .setRnrBitVector(rnrBitVector)
+                           .setRnrBackoffTimeExp(0)
+                           .setTimestamp(0)
+                           .build();
+
+  f.expectNoLoss();
+  EXPECT_CALL(*f.rawCC, onPacketAck(_, _)).Times(1);
+  f.flow->processAckPacket(brnrAck, simulatedProcessedAtNs(0));
+
+  EXPECT_EQ(f.txState->sndUna, 1u)
+      << "contiguous BRNR on FSN 0 advances sndUna to 1";
+  EXPECT_EQ(f.txState->maxAckdFsn, 0u)
+      << "a contiguous BRNR without SACK holes must leave maxAckdFsn trailing "
+         "sndUna";
+  EXPECT_EQ(f.flow->getNumPendingRetxPackets(), 0u)
+      << "BRNR without SACK holes must not treat returned capacity as loss";
+  EXPECT_EQ(*(f.txState->sndCur.rlock()), 1u)
+      << "BRNR without SACK holes must leave sndCur at sndUna";
+}
+
+TEST_F(SackRetransmissionTest, BrnrWithoutSackHolesSkipsCountBasedCursorScan) {
+  SackRetxTestFixture f(
+      arbiter,
+      qp,
+      mtu,
+      initialTag,
+      {.mode = SackRetransmissionMode::COUNT_BASED_PWND, .fraction = 1.0});
+  setupLargeTracker(f, mtu, initialTag);
+  ON_CALL(*f.rawCC, getAvailableWindowSize(0)).WillByDefault(Return(1000));
+  ON_CALL(*f.rawCC, getFwnd(0)).WillByDefault(Return(4));
+
+  BitVector<AckHeader::kAckTrackerBits> rnrBitVector;
+  rnrBitVector.setBit(0);
+  const auto brnrAck = AckHeader::AckHeaderBuilder()
+                           .setCumulativeFsn(65535)
+                           .setMaxRcvdFsn(0)
+                           .setAckStatus(AckStatus::BRNR)
+                           .setRnrBitVector(rnrBitVector)
+                           .setRnrBackoffTimeExp(0)
+                           .setTimestamp(0)
+                           .build();
+
+  f.expectNoLoss();
+  EXPECT_CALL(*f.rawCC, onPacketAck(_, _)).Times(1);
+  f.flow->processAckPacket(brnrAck, simulatedProcessedAtNs(0));
+
+  EXPECT_EQ(f.txState->sndUna, 1u)
+      << "contiguous BRNR on FSN 0 advances sndUna to 1";
+  EXPECT_EQ(f.txState->maxAckdFsn, 0u)
+      << "a contiguous BRNR without SACK holes must leave maxAckdFsn trailing "
+         "sndUna";
+  EXPECT_EQ(f.flow->getNumPendingRetxPackets(), 0u)
+      << "BRNR without SACK holes must not treat returned capacity as loss";
+  EXPECT_EQ(*(f.txState->sndCur.rlock()), 1u)
+      << "BRNR without SACK holes must leave sndCur at sndUna";
 }
 
 TEST_F(QpTest, RtoRetransmissionAllPackets) {

@@ -1621,10 +1621,27 @@ bool TxFlow::isAllowedToFastRetransmit(
              << static_cast<int>(sackRetxConfig_.mode);
 }
 
-uint16_t TxFlow::sackRetxCursorLimit(
-    const SndCurWriteLock& /*sndCurHeld*/) const {
-  auto fwnd = getQp().congestionController_->getFwnd(flowId_);
-  auto window = static_cast<uint16_t>(fwnd * sackRetxConfig_.fraction);
+uint16_t TxFlow::sackRetxCursorLimit(const SndCurWriteLock& sndCurHeld) const {
+  if (sackRetxConfig_.mode == SackRetransmissionMode::NEVER ||
+      !after(txState_.maxAckdFsn, *sndCurHeld)) {
+    // A contiguous ACK or BRNR advances sndUna (and sndCur) to maxAckdFsn + 1
+    // when no SACK holes follow; return sndUna (there is no frame to
+    // retransmit by SACK).
+    return txState_.sndUna;
+  }
+  if (sackRetxConfig_.mode == SackRetransmissionMode::IMMEDIATE) {
+    return txState_.maxAckdFsn;
+  }
+
+  const auto fwnd = getQp().congestionController_->getFwnd(flowId_);
+  DCHECK_LE(fwnd, kMaxFwnd)
+      << "flow window exceeds kMaxFwnd (" << kMaxFwnd << ")";
+  DCHECK(
+      sackRetxConfig_.fraction >= 0.0 &&
+      sackRetxConfig_.fraction <= kMaxSackRetxFraction)
+      << "SACK retransmission fraction " << sackRetxConfig_.fraction
+      << " must be in [0, " << kMaxSackRetxFraction << "]";
+  const auto window = static_cast<uint16_t>(fwnd * sackRetxConfig_.fraction);
   LOG_FIRST_N(INFO, 50) << "sackRetxCursorLimit flowId=" << flowId_
                         << " fwnd=" << fwnd << " window=" << window
                         << " maxAckdFsn=" << txState_.maxAckdFsn
@@ -1632,25 +1649,29 @@ uint16_t TxFlow::sackRetxCursorLimit(
 
   switch (sackRetxConfig_.mode) {
     case SackRetransmissionMode::IMMEDIATE:
-      return txState_.maxAckdFsn;
     case SackRetransmissionMode::NEVER:
-      return txState_.sndUna;
+      break;
     case SackRetransmissionMode::DISTANCE_BASED_PWND: {
-      auto limit = static_cast<uint16_t>(txState_.maxAckdFsn - window + 1);
-      return before(limit, txState_.sndUna) ? txState_.sndUna : limit;
+      const uint16_t span =
+          static_cast<uint16_t>(txState_.maxAckdFsn - txState_.sndUna);
+      if (span <= window) {
+        return txState_.sndUna;
+      }
+      return static_cast<uint16_t>(txState_.maxAckdFsn - window);
     }
     case SackRetransmissionMode::COUNT_BASED_PWND: {
-      // Walk backwards from maxAckdFsn, skip `window` ACKED entries.
-      // Everything before the cursor is clearly lost (enough SACKed evidence);
-      // everything at/after the cursor is within the tolerance window.
+      // Walk backwards from maxAckdFsn past the `window` ACKed entries inside
+      // the reordering tolerance window. Everything before the cursor has
+      // enough SACKed evidence to be considered lost; everything at or after it
+      // may still be in flight.
       uint16_t ackedSeen = 0;
       // Equivalent to NEVER: cursor at sndUna means no retransmission.
       uint16_t cursorLimit = txState_.sndUna;
       uint16_t endOffset = txState_.maxAckdFsn - txState_.sndUna;
       for (uint16_t i = endOffset; i > 0; --i) {
         if (txState_.tracker.at(i).isAcked()) {
-          if (++ackedSeen >= window) {
-            cursorLimit = static_cast<uint16_t>(txState_.sndUna + i + 1);
+          if (++ackedSeen > window) {
+            cursorLimit = static_cast<uint16_t>(txState_.sndUna + i);
             break;
           }
         }
