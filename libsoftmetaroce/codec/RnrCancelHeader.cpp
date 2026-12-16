@@ -22,7 +22,8 @@ RnrCancelHeader::RnrCancelHeader(folly::io::Cursor& cursor) {
   flowsAvailable_ = cursor.read<uint8_t>();
   tag_ = cursor.read<uint8_t>();
   postedCsn_ = cursor.readBE<uint16_t>();
-  rateHints_ = cursor.readBE<uint32_t>();
+  cursor.skip(sizeof(uint16_t)); // reserved
+  rateHints_ = cursor.readBE<uint16_t>();
 }
 
 RnrCancelHeader::RnrCancelHeaderBuilder&&
@@ -58,7 +59,8 @@ void RnrCancelHeader::write(folly::io::QueueAppender& appender) const {
   appender.write<uint8_t>(flowsAvailable_);
   appender.write<uint8_t>(tag_);
   appender.writeBE<uint16_t>(postedCsn_);
-  appender.writeBE<uint32_t>(rateHints_);
+  appender.writeBE<uint16_t>(0); // reserved
+  appender.writeBE<uint16_t>(rateHints_);
 }
 
 } // namespace libsoftmetaroce

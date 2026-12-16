@@ -1736,7 +1736,7 @@ void TxFlow::reportAckReturningNoFrames(const AckHeader& ack) {
           .numAckedPacketsWithCE = 0,
           .measuredRttNs = 0,
           .smoothedQpRttNs = getQp().getEstQpRttNs(),
-          .rcnDesiredRateGbps = carriesRateHint ? ack.getRateHints() : 0,
+          .rcnDesiredRateGbps = carriesRateHint ? ack.getRateHints() : 0u,
           .sendPending = qp_.getUnsentPosnCount() > 0,
       });
 }

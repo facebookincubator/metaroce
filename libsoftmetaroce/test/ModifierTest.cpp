@@ -733,6 +733,87 @@ TEST(HeaderEditModifierTest, FlowsAvailableAnswersToTheFormerPathSpellings) {
   }
 }
 
+TEST(HeaderEditModifierTest, AckAndRnrCancelRateHintEditsKeepValuesInRange) {
+  using Filter = ModifierConfig::ModifierFilter;
+  using HeaderType = HeaderEditModifierConfig::HeaderType;
+  using Opcode = BaseHeader::Opcode::OperationType;
+  constexpr uint16_t kOriginalRate = 10;
+  constexpr uint16_t kMaximumRate = std::numeric_limits<uint16_t>::max();
+  struct Edit {
+    std::optional<uint64_t> valueToSet;
+    std::optional<uint64_t> valueToSubtract;
+    uint16_t expectedRate{};
+  };
+  constexpr Edit kEdits[] = {
+      {kMaximumRate, std::nullopt, kMaximumRate},
+      {kMaximumRate + 1u, std::nullopt, kOriginalRate},
+      {uint64_t{1} << 32, std::nullopt, kOriginalRate},
+      {std::nullopt, kOriginalRate, 0},
+      {std::nullopt, kOriginalRate + 1, kOriginalRate},
+      {std::nullopt, std::numeric_limits<uint64_t>::max(), kOriginalRate},
+  };
+  for (const auto& edit : kEdits) {
+    SCOPED_TRACE(
+        testing::Message() << "set=" << edit.valueToSet.value_or(0)
+                           << ", subtract="
+                           << edit.valueToSubtract.value_or(0));
+    const auto checkEdit =
+        [&edit](auto original, HeaderType type, auto getRateHint) {
+          SCOPED_TRACE(static_cast<int>(type));
+          using PacketType = typename decltype(original)::element_type;
+          auto config = std::make_unique<HeaderEditModifierConfig>(
+              Filter(Filter::Direction::Tx, Filter::PacketType::Ack, {}),
+              1,
+              type,
+              "rate_hints",
+              edit.valueToSet,
+              std::nullopt,
+              edit.valueToSubtract);
+          HeaderEditModifier modifier(std::move(config));
+          std::optional<uint32_t> seen;
+          SendPacketFn send = [&seen, getRateHint](
+                                  const folly::SocketAddress&,
+                                  std::unique_ptr<Packet> packet,
+                                  std::optional<uint32_t>) {
+            const auto* typed = dynamic_cast<const PacketType*>(packet.get());
+            if (typed != nullptr) {
+              seen = getRateHint(*typed);
+            }
+            return 1L;
+          };
+          modifier.modifyTxPacket(
+              send,
+              std::make_unique<Modifier::TxPacketWithMetadata>(
+                  kDefaultRemoteAddr, std::move(original)));
+          EXPECT_EQ(seen, edit.expectedRate)
+              << "the modifier must apply representable edits and pass the "
+                 "original packet through when it rejects an edit";
+        };
+    checkEdit(
+        std::make_unique<AckPacket>(
+            createBaseHeader(Opcode::SEL_ACK),
+            AckHeader::AckHeaderBuilder()
+                .setCumulativeFsn(0)
+                .setMaxRcvdFsn(0)
+                .setTimestamp(0)
+                .setAckStatus(AckStatus::ACK)
+                .setRateHints(kOriginalRate)
+                .build()),
+        HeaderType::Ack,
+        [](const AckPacket& packet) {
+          return packet.getAckHeader().getRateHints();
+        });
+    checkEdit(
+        std::make_unique<RnrCancelPacket>(
+            createBaseHeader(Opcode::RNR_CANCEL),
+            RnrCancelHeader(0, 0, 0, kOriginalRate)),
+        HeaderType::RnrCancel,
+        [](const RnrCancelPacket& packet) {
+          return packet.getRnrCancelHeader().getRateHints();
+        });
+  }
+}
+
 TEST(ModifierConfigTest, FlowIdFilterSelectsTheSamePacketsAsPathId) {
   for (const auto& spelling : {"flow_id", "path_id"}) {
     auto filter = createDataPacketFilter(

@@ -34,7 +34,7 @@ class RnrCancelHeader : public Header {
       : flowsAvailable_(flowsAvailable),
         tag_(tag),
         postedCsn_(postedCsn),
-        rateHints_(rateHints) {}
+        rateHints_(detail::checkedRateHint(rateHints)) {}
 
   bool operator==(const RnrCancelHeader& other) const {
     return flowsAvailable_ == other.flowsAvailable_ && tag_ == other.tag_ &&
@@ -50,7 +50,7 @@ class RnrCancelHeader : public Header {
   [[nodiscard]] uint16_t getPostedCsn() const {
     return postedCsn_;
   }
-  [[nodiscard]] uint32_t getRateHints() const {
+  [[nodiscard]] uint16_t getRateHints() const {
     return rateHints_;
   }
 
@@ -64,8 +64,9 @@ class RnrCancelHeader : public Header {
   void setPostedCsn(uint16_t postedCsn) {
     postedCsn_ = postedCsn;
   }
-  void setRateHints(uint32_t rateHints) {
-    rateHints_ = rateHints;
+  // Returns false and preserves the hint if the new value does not fit.
+  [[nodiscard]] bool setRateHints(uint64_t rateHints) noexcept {
+    return detail::tryAssignRateHint(rateHints_, rateHints);
   }
 
   void write(folly::io::QueueAppender& appender) const override;
@@ -90,7 +91,7 @@ class RnrCancelHeader : public Header {
   uint8_t flowsAvailable_{0};
   uint8_t tag_{0};
   uint16_t postedCsn_{0};
-  uint32_t rateHints_{kDefaultRateHintGbps};
+  uint16_t rateHints_{kDefaultRateHintGbps};
 };
 
 } // namespace libsoftmetaroce

@@ -53,7 +53,8 @@ AckHeader::AckHeader(folly::io::Cursor& cursor) {
   reserved2_ = cursor.read<uint8_t>();
   cumulRespDeliveredMsn_ = cursor.readBE<uint16_t>();
   activePortSet_ = cursor.readBE<uint16_t>();
-  rateHints_ = cursor.readBE<uint32_t>();
+  cursor.skip(sizeof(uint16_t)); // reserved
+  rateHints_ = cursor.readBE<uint16_t>();
   timestamp_ = cursor.readBE<uint32_t>();
 
   AckStatus ackStatus = uint8_tToAckStatus(ackStatus_);
@@ -248,7 +249,8 @@ void AckHeader::write(folly::io::QueueAppender& appender) const {
   appender.write<uint8_t>(0); // reserved
   appender.writeBE<uint16_t>(cumulRespDeliveredMsn_);
   appender.writeBE<uint16_t>(activePortSet_);
-  appender.writeBE<uint32_t>(rateHints_);
+  appender.writeBE<uint16_t>(0); // reserved
+  appender.writeBE<uint16_t>(rateHints_);
   appender.writeBE<uint32_t>(timestamp_);
   if (uint8_tToAckStatus(ackStatus_) == AckStatus::ACK_OUT_OF_ORDER ||
       uint8_tToAckStatus(ackStatus_) == AckStatus::BRNR) {

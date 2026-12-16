@@ -25,6 +25,7 @@
 #include <libsoftmetaroce/codec/ReadWriteHeader.h>
 #include <libsoftmetaroce/codec/RnrCancelHeader.h>
 #include <stdexcept>
+#include <string_view>
 
 namespace libsoftmetaroce {
 
@@ -36,6 +37,25 @@ const HeaderEditModifierConfig& asHeaderEditConfig(ModifierConfig& config) {
         "HeaderEditModifier: config is not a HeaderEditModifierConfig");
   }
   return *conf;
+}
+
+template <typename HeaderType>
+bool editRateHint(
+    HeaderType& header,
+    const HeaderEditModifierConfig& config,
+    std::string_view headerName,
+    std::string& description) {
+  const auto before = header.getRateHints();
+  if (config.valueToSubtract.value_or(0) > before ||
+      !header.setRateHints(config.editedValue(before))) {
+    return false;
+  }
+  description = fmt::format(
+      "{}.rateHints: 0x{:08X} -> 0x{:08X}",
+      headerName,
+      before,
+      header.getRateHints());
+  return true;
 }
 } // namespace
 
@@ -453,13 +473,7 @@ bool HeaderEditModifier::editAckHeader(
     return true;
 
   } else if (fieldName == "rate_hints" || fieldName == "rateHints") {
-    uint32_t before = ackHeader.getRateHints();
-    uint32_t after = static_cast<uint32_t>(conf_.editedValue(before));
-
-    ackHeader.setRateHints(after);
-    editDescription =
-        fmt::format("AckHeader.rateHints: 0x{:08X} -> 0x{:08X}", before, after);
-    return true;
+    return editRateHint(ackHeader, conf_, "AckHeader", editDescription);
 
   } else if (fieldName == "timestamp") {
     uint32_t before = ackHeader.getTimestamp();
@@ -522,13 +536,8 @@ bool HeaderEditModifier::editRnrCancelHeader(
     return true;
 
   } else if (fieldName == "rate_hints" || fieldName == "rateHints") {
-    uint32_t before = rnrCancelHeader.getRateHints();
-    uint32_t after = static_cast<uint32_t>(conf_.editedValue(before));
-
-    rnrCancelHeader.setRateHints(after);
-    editDescription = fmt::format(
-        "RnrCancelHeader.rateHints: 0x{:08X} -> 0x{:08X}", before, after);
-    return true;
+    return editRateHint(
+        rnrCancelHeader, conf_, "RnrCancelHeader", editDescription);
 
   } else {
     LOG(ERROR) << fmt::format(

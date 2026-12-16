@@ -65,7 +65,7 @@ class AckHeader : public Header {
         ackStatus_{ackStatus},
         cumulRespDeliveredMsn_{cumulRespDeliveredMsn},
         activePortSet_{activePortSet},
-        rateHints_{rateHints},
+        rateHints_{detail::checkedRateHint(rateHints)},
         timestamp_{timestamp},
         fsnBitVector_{std::move(fsnBitVector)},
         rnrBitVector_{std::move(rnrBitVector)} {}
@@ -115,7 +115,7 @@ class AckHeader : public Header {
   [[nodiscard]] uint16_t getActivePortSet() const {
     return activePortSet_;
   }
-  [[nodiscard]] uint32_t getRateHints() const {
+  [[nodiscard]] uint16_t getRateHints() const {
     return rateHints_;
   }
   [[nodiscard]] uint32_t getTimestamp() const {
@@ -175,8 +175,9 @@ class AckHeader : public Header {
   void setActivePortSet(uint16_t activePortSet) {
     activePortSet_ = activePortSet;
   }
-  void setRateHints(uint32_t rateHints) {
-    rateHints_ = rateHints;
+  // Returns false and preserves the hint if the new value does not fit.
+  [[nodiscard]] bool setRateHints(uint64_t rateHints) noexcept {
+    return detail::tryAssignRateHint(rateHints_, rateHints);
   }
   void setTimestamp(uint32_t timestamp) {
     timestamp_ = timestamp;
@@ -236,7 +237,7 @@ class AckHeader : public Header {
   // Cumulative Responder Delivered MSN
   uint16_t cumulRespDeliveredMsn_;
   uint16_t activePortSet_{0};
-  uint32_t rateHints_{kDefaultRateHintGbps};
+  uint16_t rateHints_{kDefaultRateHintGbps};
   uint32_t timestamp_{0};
   BitVector<kAckTrackerBits> fsnBitVector_;
   BitVector<kAckTrackerBits> rnrBitVector_;

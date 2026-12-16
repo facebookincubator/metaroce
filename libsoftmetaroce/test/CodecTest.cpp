@@ -27,6 +27,7 @@
 #include <libsoftmetaroce/codec/RnrCancelHeader.h>
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
 
 using namespace testing;
 namespace libsoftmetaroce {
@@ -654,7 +655,7 @@ TEST(CodecTest, TestReadWriteRnrCancelHeader) {
             .setPostedCsn(
                 folly::Random::rand32(std::numeric_limits<uint16_t>::max()))
             .setRateHints(
-                folly::Random::rand32(std::numeric_limits<uint32_t>::max()))
+                folly::Random::rand32(std::numeric_limits<uint16_t>::max()))
             .build();
 
     auto buf = folly::IOBuf::create(RnrCancelHeader::kRnrCancelHeaderSizeBytes);
@@ -804,6 +805,15 @@ std::unique_ptr<folly::IOBuf> serializeAckKeepingVectorBytes(
   buffer->trimEnd(buffer->length() - kFixedAckHeaderBytes - vectorBytes);
   return buffer;
 }
+
+// Returns the encoded reserved half before setting all of its bits.
+uint16_t setRateHintsReservedHalf(folly::IOBuf& buffer, size_t offset) {
+  uint8_t* reserved = buffer.writableData() + offset;
+  const auto written = static_cast<uint16_t>((reserved[0] << 8) | reserved[1]);
+  reserved[0] = 0xFF;
+  reserved[1] = 0xFF;
+  return written;
+}
 } // namespace
 
 TEST(CodecTest, AnOutOfOrderAckWithAnAbbreviatedFsnVectorIsAccepted) {
@@ -910,6 +920,122 @@ TEST(CodecTest, AckHeaderIgnoresReservedBitsBesideCnpCeAndAckStatus) {
   EXPECT_EQ(parsed, header)
       << "the parser should read every field around the reserved bits "
          "unchanged, or the sender acts on field values the peer never sent";
+}
+
+TEST(CodecTest, AckAndRnrCancelRateHintsIgnoreTheReservedHalf) {
+  // The rate hints word and the echo timestamp end the main ack header.
+  constexpr size_t kAckRateHintsWordOffset =
+      AckHeader::kMainAckHeaderSizeBytes - 2 * sizeof(uint32_t);
+  constexpr size_t kRnrCancelRateHintsWordOffset =
+      RnrCancelHeader::kRnrCancelHeaderSizeBytes - sizeof(uint32_t);
+  for (const uint32_t rateHints :
+       {0u, kDefaultRateHintGbps, uint32_t{UINT16_MAX}}) {
+    SCOPED_TRACE(rateHints);
+    const AckHeader ack = AckHeader::AckHeaderBuilder()
+                              .setCumulativeFsn(100)
+                              .setMaxRcvdFsn(120)
+                              .setAckStatus(AckStatus::ACK)
+                              .setRateHints(rateHints)
+                              .setTimestamp(5678)
+                              .build();
+    auto ackBuffer = serializeAckKeepingVectorBytes(ack, /*vectorBytes=*/0);
+    EXPECT_EQ(setRateHintsReservedHalf(*ackBuffer, kAckRateHintsWordOffset), 0)
+        << "an ack must leave the reserved half of the word available for future use";
+    folly::io::Cursor ackCursor(ackBuffer.get());
+    EXPECT_EQ(AckHeader(ackCursor).getRateHints(), ack.getRateHints())
+        << "the reserved half must not change the rate the receiver advertises";
+
+    const RnrCancelHeader rnrCancel = RnrCancelHeader::RnrCancelHeaderBuilder()
+                                          .setPostedCsn(7)
+                                          .setRateHints(rateHints)
+                                          .build();
+    folly::IOBufQueue rnrCancelQueue{folly::IOBufQueue::cacheChainLength()};
+    folly::io::QueueAppender appender(
+        &rnrCancelQueue, RnrCancelHeader::kRnrCancelHeaderSizeBytes);
+    rnrCancel.write(appender);
+    auto rnrCancelBuffer = rnrCancelQueue.move();
+    rnrCancelBuffer->coalesce();
+    EXPECT_EQ(
+        setRateHintsReservedHalf(
+            *rnrCancelBuffer, kRnrCancelRateHintsWordOffset),
+        0)
+        << "an RNR-Cancel must leave the reserved half of the word available for future use";
+    folly::io::Cursor rnrCancelCursor(rnrCancelBuffer.get());
+    EXPECT_EQ(
+        RnrCancelHeader(rnrCancelCursor).getRateHints(),
+        rnrCancel.getRateHints())
+        << "a peer can populate the reserved half without changing the rate hint";
+  }
+}
+
+TEST(CodecTest, AckAndRnrCancelRejectWideRateHintsAtConstruction) {
+  const auto makeAck = [](uint32_t hint) {
+    return AckHeader(
+        0,
+        0,
+        100,
+        120,
+        static_cast<uint8_t>(AckStatus::ACK),
+        0,
+        hint,
+        0,
+        {},
+        {});
+  };
+  const auto buildAck = [](uint32_t hint) {
+    return AckHeader::AckHeaderBuilder()
+        .setCumulativeFsn(100)
+        .setMaxRcvdFsn(120)
+        .setAckStatus(AckStatus::ACK)
+        .setTimestamp(0)
+        .setRateHints(hint)
+        .build();
+  };
+  const auto buildRnrCancel = [](uint32_t hint) {
+    return RnrCancelHeader::RnrCancelHeaderBuilder()
+        .setPostedCsn(7)
+        .setRateHints(hint)
+        .build();
+  };
+  constexpr uint32_t kMaximum = UINT16_MAX;
+  constexpr uint32_t kOverflow = kMaximum + 1;
+  EXPECT_EQ(makeAck(kMaximum).getRateHints(), kMaximum)
+      << "an ack can advertise the largest representable rate";
+  EXPECT_EQ(buildAck(kMaximum).getRateHints(), kMaximum)
+      << "the ack builder accepts the same rate as direct construction";
+  EXPECT_EQ(RnrCancelHeader(0, 0, 7, kMaximum).getRateHints(), kMaximum)
+      << "an RNR-Cancel can advertise the largest representable rate";
+  EXPECT_EQ(buildRnrCancel(kMaximum).getRateHints(), kMaximum)
+      << "the RNR-Cancel builder accepts the same rate as direct construction";
+
+  EXPECT_THROW(makeAck(kOverflow), std::out_of_range)
+      << "an unrepresentable ack hint must not become zero after narrowing";
+  EXPECT_THROW(buildAck(kOverflow), std::out_of_range)
+      << "the ack builder must enforce the field width before serialization";
+  EXPECT_THROW(RnrCancelHeader(0, 0, 7, kOverflow), std::out_of_range)
+      << "an unrepresentable RNR-Cancel hint must not become zero after narrowing";
+  EXPECT_THROW(buildRnrCancel(kOverflow), std::out_of_range)
+      << "the RNR-Cancel builder must enforce the field width before serialization";
+}
+
+TEST(CodecTest, AckAndRnrCancelKeepTheirRateHintsAfterARejectedAssignment) {
+  const auto checkAssignment = [](auto header) {
+    constexpr uint32_t kMaximum = UINT16_MAX;
+    EXPECT_TRUE(header.setRateHints(kMaximum))
+        << "callers rely on success to report an applied edit";
+    EXPECT_EQ(header.getRateHints(), kMaximum)
+        << "a caller can assign the largest representable rate";
+    EXPECT_FALSE(header.setRateHints(kMaximum + 1))
+        << "callers rely on failure to distinguish a rejected edit";
+    EXPECT_EQ(header.getRateHints(), kMaximum)
+        << "a rejected assignment must preserve the stored hint";
+    EXPECT_TRUE(header.setRateHints(0))
+        << "callers can use zero to clear the hint";
+    EXPECT_EQ(header.getRateHints(), 0)
+        << "the header must retain zero instead of advertising the old hint";
+  };
+  checkAssignment(AckHeader{});
+  checkAssignment(RnrCancelHeader{});
 }
 
 TEST(CodecTest, ABrnrNakTooShortForItsVectorsStillCarriesItsCumulativeFsn) {

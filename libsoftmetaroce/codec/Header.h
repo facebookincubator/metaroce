@@ -17,6 +17,7 @@
 #pragma once
 #include <folly/io/Cursor.h>
 #include <cstdint>
+#include <stdexcept>
 
 namespace libsoftmetaroce {
 
@@ -24,6 +25,27 @@ namespace libsoftmetaroce {
 inline constexpr uint32_t kMinRateHintGbps = 1;
 // Default rate hint when creating packets
 inline constexpr uint32_t kDefaultRateHintGbps = 10;
+inline constexpr uint32_t kMax16BitRateHint = UINT16_MAX;
+
+namespace detail {
+
+inline bool tryAssignRateHint(uint16_t& stored, uint64_t hint) noexcept {
+  if (hint > kMax16BitRateHint) {
+    return false;
+  }
+  stored = static_cast<uint16_t>(hint);
+  return true;
+}
+
+inline uint16_t checkedRateHint(uint32_t hint) {
+  uint16_t stored = 0;
+  if (!tryAssignRateHint(stored, hint)) {
+    throw std::out_of_range("rate hint exceeds 16 bits");
+  }
+  return stored;
+}
+
+} // namespace detail
 
 class Header {
  public:
