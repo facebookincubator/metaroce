@@ -1004,21 +1004,12 @@ Wqe* FOLLY_NULLABLE Tag::getReceiveWqe(
       }
       return wqeIt->second.get();
     }
-    default: {
-      auto wqeIt = initiatorMsnToResponderWqes_.find(msn);
-      if (wqeIt == initiatorMsnToResponderWqes_.end()) {
-        LOG(INFO) << fmt::format(
-            "No Receive WQE found for msn={}: qp={}, tag={}, cdmsn={}, "
-            "map size={}",
-            msn,
-            qpNum_,
-            static_cast<unsigned>(tagNum_),
-            receiveSequence_.cumulativeDelivered(),
-            initiatorMsnToResponderWqes_.size());
-        return nullptr;
+    default:
+      if (const auto wqeIt = initiatorMsnToResponderWqes_.find(msn);
+          wqeIt != initiatorMsnToResponderWqes_.end()) {
+        return wqeIt->second.get();
       }
-      return wqeIt->second.get();
-    }
+      return nullptr;
   }
 }
 
