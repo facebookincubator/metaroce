@@ -21,9 +21,9 @@
 #include <set>
 #include <variant>
 
+#include <folly/AtomicLinkedList.h>
 #include <folly/Executor.h>
 #include <folly/IPAddress.h>
-#include <folly/ProducerConsumerQueue.h>
 #include <folly/Synchronized.h>
 #include <folly/coro/AsyncScope.h>
 #include <folly/coro/BlockingWait.h>
@@ -769,16 +769,18 @@ class Qp {
         ackReadySignal_ != nullptr ? *ackReadySignal_ : readySignal());
   }
 
-  // Received ACKs discarded because the ring was full, meaning the sender did
-  // not visit this QP before the receiver filled it. Reported at teardown.
+  // Received ACKs discarded because the receive inbox was full, meaning the
+  // sender did not visit this QP before the receiver filled it. Reported at
+  // teardown.
   [[nodiscard]] uint64_t getAcksDroppedOnFullRing() const {
     return soAcksDropped_.load(std::memory_order_relaxed);
   }
 
   // Apply the ACKs a receiver handed off for this QP, on the caller's thread.
   // Mutates transmit state and can retire WQEs, so it invalidates packets
-  // already built for this QP. Returns whether any ring entries were consumed,
-  // which is not the same as transmit state changing: a stale ACK is dropped.
+  // already built for this QP. Returns whether any inbox entries were
+  // consumed, which is not the same as transmit state changing: a stale ACK is
+  // dropped.
   bool applyHandedOffAcks();
 
   /*
@@ -791,7 +793,7 @@ class Qp {
   using ReceiveLock = std::lock_guard<std::mutex>;
 
   // Enqueue a received ACK or RNR-cancel for the sender to apply at its next
-  // arbiter visit. receiveLock_ keeps this QP's received-event ring
+  // arbiter visit. receiveLock_ keeps this QP's received-event inbox
   // single-producer.
   void enqueueReceivedAck(
       uint16_t flowId,
@@ -803,7 +805,7 @@ class Qp {
       const ReceiveLock& receiveLockHeld);
 
   [[nodiscard]] bool usesSingleOwnerRxRing() const {
-    return pendingRxEvents_ != nullptr;
+    return singleOwnerRxEnabled_;
   }
 
   // Checks if the msg corresponding to the incoming data packet is completed
@@ -962,10 +964,14 @@ class Qp {
   std::atomic<bool> rnrRetryExceededPending_{false};
   std::vector<TxFlow> txFlows_;
   std::vector<RxFlow> rxFlows_;
-  // SPSC ring of receive events for the sender to process on an arbiter visit.
-  // Allocated at setupFlows when --libsoftmetaroce_single_owner_tx is set.
-  std::unique_ptr<folly::ProducerConsumerQueue<PendingRxEvent>>
-      pendingRxEvents_;
+  // Lock-free inbox of received events for the sender to drain at its next
+  // arbiter visit; enabled at setupFlows when --libsoftmetaroce_single_owner_tx
+  // is set.
+  folly::AtomicLinkedList<PendingRxEvent> pendingRxEvents_;
+  // Events pushed under receiveLock_ since insertHead last observed an empty
+  // inbox, enforcing kPendingRxEventsCapacity.
+  uint32_t pendingRxEventsSinceEmpty_{0};
+  bool singleOwnerRxEnabled_{false};
   uint16_t nextFlowIdToSendOn_{0};
   // Consecutive sends already held on nextFlowIdToSendOn_; reset on advance.
   uint32_t sendsOnHeldFlow_{0};
@@ -1047,15 +1053,15 @@ class Qp {
   std::atomic<uint64_t> soAcksEnqueued_{0};
   std::atomic<uint64_t> soAcksDrained_{0};
   std::atomic<uint64_t> soDrainVisits_{0};
-  // ACKs shed because the ring was full: a host silently dropping ACKs shows up
-  // here.
+  // ACKs shed because the inbox was full: a host silently dropping ACKs shows
+  // up here.
   std::atomic<uint64_t> soAcksDropped_{0};
-  // RNR-cancels share the ring but are counted apart: they are rare, and
+  // RNR-cancels share the inbox but are counted apart: they are rare, and
   // folding them into the ACK counts would skew the per-ACK averages above.
   std::atomic<uint64_t> soRnrCancelsEnqueued_{0};
   std::atomic<uint64_t> soRnrCancelsDropped_{0};
   // Cumulative receipt->process delay over drained ACKs: how long each ACK
-  // waited in the ring before its RTT was measured. Over acksDrained this is
+  // waited in the inbox before its RTT was measured. Over acksDrained this is
   // the average queueing delay deliberately kept out of the RTT.
   std::atomic<uint64_t> soAckRecvToProcessNs_{0};
   // Send-thread time in the drain loop, timed only under

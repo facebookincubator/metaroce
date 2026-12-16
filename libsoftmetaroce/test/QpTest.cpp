@@ -6225,6 +6225,115 @@ TEST_F(QpTest, ReceivedAckRingCountsWhatItDrops) {
       << "overrunning the ring must be counted, not silently discarded";
 }
 
+TEST_F(QpTest, ReceivedEventInboxRestoresCapacityAfterDrain) {
+  ScopedSuppressedTxTimers suppressTimers;
+  createAlwaysSendingMockCongestionController(qp);
+  LimitedTestSender mockSender(
+      arbiter,
+      mockUDPSocketMaker,
+      Sender::kDefaultSendToPort,
+      LimitedTestSender::kDisableSendLoop);
+  qp.setupFlows(1, 1, mockSender);
+  ASSERT_TRUE(qp.usesSingleOwnerRxRing())
+      << "precondition: single-owner handoff must be enabled to exercise the "
+         "received-event inbox";
+
+  const AckHeader ack = AckHeader::AckHeaderBuilder()
+                            .setAckStatus(AckStatus::ACK)
+                            .setCumulativeFsn(0xffff)
+                            .setMaxRcvdFsn(0xffff)
+                            .setCumulRespDeliveredMsn(0xffff)
+                            .setTimestamp(0)
+                            .build();
+
+  {
+    const Qp::ReceiveLock recvGuard(qp.receiveLock());
+    for (uint32_t i = 0; i < kPendingRxEventsCapacity; ++i) {
+      qp.enqueueReceivedAck(0 /*flowId*/, ack, 0 /*recvNowNs*/, recvGuard);
+    }
+    EXPECT_EQ(qp.getAcksDroppedOnFullRing(), 0u)
+        << "the inbox must accept up to kPendingRxEventsCapacity events "
+           "without dropping";
+    qp.enqueueReceivedAck(0 /*flowId*/, ack, 0 /*recvNowNs*/, recvGuard);
+    EXPECT_EQ(qp.getAcksDroppedOnFullRing(), 1u)
+        << "the event past kPendingRxEventsCapacity must be dropped";
+  }
+
+  EXPECT_TRUE(qp.applyHandedOffAcks())
+      << "draining a populated inbox must report consumed events";
+  EXPECT_FALSE(qp.applyHandedOffAcks())
+      << "draining an already empty inbox must report no consumed events";
+
+  {
+    const Qp::ReceiveLock recvGuard(qp.receiveLock());
+    for (uint32_t i = 0; i < kPendingRxEventsCapacity; ++i) {
+      qp.enqueueReceivedAck(0 /*flowId*/, ack, 0 /*recvNowNs*/, recvGuard);
+    }
+    EXPECT_EQ(qp.getAcksDroppedOnFullRing(), 1u)
+        << "draining must restore the full kPendingRxEventsCapacity budget";
+    qp.enqueueReceivedAck(0 /*flowId*/, ack, 0 /*recvNowNs*/, recvGuard);
+    EXPECT_EQ(qp.getAcksDroppedOnFullRing(), 2u)
+        << "the capacity cap must still hold on a second fill cycle";
+  }
+}
+
+TEST_F(QpTest, ReceivedEventInboxConcurrentEnqueueAndDrain) {
+  ScopedSuppressedTxTimers suppressTimers;
+  createAlwaysSendingMockCongestionController(qp);
+  LimitedTestSender mockSender(
+      arbiter,
+      mockUDPSocketMaker,
+      Sender::kDefaultSendToPort,
+      LimitedTestSender::kDisableSendLoop);
+  qp.setupFlows(1, 1, mockSender);
+  ASSERT_TRUE(qp.usesSingleOwnerRxRing())
+      << "precondition: single-owner handoff must be enabled to exercise the "
+         "received-event inbox";
+
+  const AckHeader ack = AckHeader::AckHeaderBuilder()
+                            .setAckStatus(AckStatus::ACK)
+                            .setCumulativeFsn(0xffff)
+                            .setMaxRcvdFsn(0xffff)
+                            .setCumulRespDeliveredMsn(0xffff)
+                            .setTimestamp(0)
+                            .build();
+
+  folly::Baton<> producerStarted;
+  std::atomic<bool> producerDone{false};
+  constexpr uint32_t kTotalEnqueues = kPendingRxEventsCapacity * 4;
+  std::thread producer([&]() {
+    producerStarted.post();
+    for (uint32_t i = 0; i < kTotalEnqueues; ++i) {
+      const Qp::ReceiveLock recvGuard(qp.receiveLock());
+      qp.enqueueReceivedAck(0 /*flowId*/, ack, 0 /*recvNowNs*/, recvGuard);
+    }
+    producerDone.store(true, std::memory_order_release);
+  });
+
+  producerStarted.wait();
+  while (!producerDone.load(std::memory_order_acquire)) {
+    qp.applyHandedOffAcks();
+  }
+  producer.join();
+  // Drain any events pushed after the last loop check.
+  qp.applyHandedOffAcks();
+
+  const uint64_t dropsAfterConcurrent = qp.getAcksDroppedOnFullRing();
+  {
+    const Qp::ReceiveLock recvGuard(qp.receiveLock());
+    for (uint32_t i = 0; i < kPendingRxEventsCapacity; ++i) {
+      qp.enqueueReceivedAck(0 /*flowId*/, ack, 0 /*recvNowNs*/, recvGuard);
+    }
+    EXPECT_EQ(qp.getAcksDroppedOnFullRing(), dropsAfterConcurrent)
+        << "concurrent enqueue and drain must leave the inbox capacity count "
+           "at zero once drained";
+    qp.enqueueReceivedAck(0 /*flowId*/, ack, 0 /*recvNowNs*/, recvGuard);
+    EXPECT_EQ(qp.getAcksDroppedOnFullRing(), dropsAfterConcurrent + 1)
+        << "the capacity cap must remain exact after concurrent enqueue and "
+           "drain";
+  }
+}
+
 TEST_F(QpTest, RnrCancelIsAppliedAtTheSendersVisitNotOnReceipt) {
   ScopedSuppressedTxTimers suppressTimers;
   createAlwaysSendingMockCongestionController(qp);

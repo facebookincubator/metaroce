@@ -687,11 +687,10 @@ void Qp::setupFlows(
     throw std::runtime_error("No port pairs");
   }
   // Before any flow exists: the receiver applies no ACK for a flow it cannot
-  // find, so none is applied inline once the ring makes the sender the owner.
-  if (FLAGS_libsoftmetaroce_single_owner_tx && !pendingRxEvents_) {
-    pendingRxEvents_ =
-        std::make_unique<folly::ProducerConsumerQueue<PendingRxEvent>>(
-            kPendingRxEventsCapacity);
+  // find, so none is applied inline once single-owner handoff makes the sender
+  // the owner.
+  if (FLAGS_libsoftmetaroce_single_owner_tx && !singleOwnerRxEnabled_) {
+    singleOwnerRxEnabled_ = true;
   }
   txFlows_.reserve(txFlowCount);
   rxFlows_.reserve(rxFlowCount);
@@ -1072,12 +1071,22 @@ void Qp::scheduleRnrCancelPacket(uint8_t tag, uint16_t postedCsn) {
 bool Qp::enqueueRxEvent(
     PendingRxEvent&& event,
     const ReceiveLock& /*receiveLockHeld*/) {
-  DCHECK(pendingRxEvents_)
-      << "enqueueing a received event requires the single-owner ring; callers "
-         "gate on usesSingleOwnerRxRing()";
-  const bool written = pendingRxEvents_->write(std::move(event));
-  // Nudge the sender either way: the ring holds un-applied events, so it should
-  // drain them now rather than wait on a later enqueue or the retransmit timer.
+  DCHECK(singleOwnerRxEnabled_)
+      << "enqueueing a received event requires single-owner receive handoff; "
+         "callers gate on usesSingleOwnerRxRing()";
+  bool written = false;
+  // Each drain clears pendingRxEvents_ to empty, so insertHead returns true
+  // whenever the sender drained since the prior push. Under receiveLock_,
+  // pendingRxEventsSinceEmpty_ matches the live inbox depth.
+  if (pendingRxEventsSinceEmpty_ < kPendingRxEventsCapacity ||
+      pendingRxEvents_.empty()) {
+    const bool wasEmpty = pendingRxEvents_.insertHead(std::move(event));
+    pendingRxEventsSinceEmpty_ = wasEmpty ? 1 : pendingRxEventsSinceEmpty_ + 1;
+    written = true;
+  }
+  // Nudge the sender either way: the inbox holds un-applied events, so it
+  // should drain them now rather than wait on a later enqueue or the
+  // retransmit timer.
   signalReadyAsync();
   return written;
 }
@@ -1096,7 +1105,7 @@ void Qp::enqueueReceivedAck(
   }
   soAcksDropped_.fetch_add(1, std::memory_order_relaxed);
   LOG_FIRST_N(WARNING, 10)
-      << "received-event ring full on qp " << localQpNum_
+      << "received-event inbox full on qp " << localQpNum_
       << "; dropping an ACK -- a later ACK recovers cumulative progress, but "
          "non-cumulative NAK/HRNR/BRNR/SACK rely on the retransmit timer";
 }
@@ -1110,39 +1119,42 @@ void Qp::enqueueReceivedRnrCancel(
   }
   soRnrCancelsDropped_.fetch_add(1, std::memory_order_relaxed);
   LOG_FIRST_N(WARNING, 10)
-      << "received-event ring full on qp " << localQpNum_
+      << "received-event inbox full on qp " << localQpNum_
       << "; dropping an RNR-cancel -- the block it would have lifted now waits "
          "out its backoff, whose probe draws the ack that lifts it";
 }
 
 bool Qp::applyHandedOffAcks() {
   // A receiver that applies ACKs on its own thread hands none off, so this
-  // lock and the ring below are never both in use.
+  // lock and the inbox below are never both in use.
   auto inlineAckGuard = lockForInlineAckApply();
   // Single-owner-tx: apply any events the receiver handed off, on this (the
-  // sender's) thread, before deciding what to send. Drain iff the ring exists
-  // (allocated once, at setupFlows), so this stays consistent with enqueue
-  // even if the flag is flipped at runtime.
-  if (pendingRxEvents_) {
+  // sender's) thread, before deciding what to send. Drain iff single-owner
+  // handoff is enabled (set once, at setupFlows), so this stays consistent with
+  // enqueue even if the flag is flipped at runtime.
+  if (singleOwnerRxEnabled_) {
     static_assert(
         std::variant_size_v<PendingRxEvent> == 2,
-        "the loop below treats any event that is not an ACK as an "
+        "the sweep below treats any event that is not an ACK as an "
         "RNR-cancel; a third alternative would be applied as one");
+    if (pendingRxEvents_.empty()) {
+      return false;
+    }
     const bool profileApply = FLAGS_libsoftmetaroce_profile_send_egress;
     const uint64_t applyStartNs = profileApply ? steadyNowNs() : 0;
     uint64_t acksDrained = 0;
-    // Not acksDrained: the ring also holds RNR-cancels, which apply no ack,
+    // Not acksDrained: the inbox also holds RNR-cancels, which apply no ack,
     // and the documented return is whether any entry was consumed.
     uint64_t eventsConsumed = 0;
-    while (PendingRxEvent* rx = pendingRxEvents_->frontPtr()) {
+    pendingRxEvents_.sweepOnce([&](PendingRxEvent&& rx) {
       ++eventsConsumed;
-      if (auto* pending = std::get_if<PendingAck>(rx)) {
+      if (auto* pending = std::get_if<PendingAck>(&rx)) {
         ++acksDrained;
         // Only a known flowId updates TX state and the active-port set; an
         // unknown one is dropped below.
         if (auto* txFlow = getTxFlowById(pending->flowId)) {
           updateRemoteActivePortSet(pending->ackHeader.getActivePortSet());
-          // Measure RTT at processing time: an ACK can wait in the ring behind
+          // Measure RTT at processing time: an ACK can wait in the inbox behind
           // other work, and folding that delay into the RTT would loosen the
           // RTO. Track the receipt->process wait separately.
           const uint32_t processNowNs = getNowNs();
@@ -1159,12 +1171,11 @@ bool Qp::applyHandedOffAcks() {
         // The tag was checked at ingress, and Tags are not deleted from a live
         // datapath.
         applyRnrCancel(
-            std::get<RnrCancelHeader>(*rx).getTag(),
-            std::get<RnrCancelHeader>(*rx).getPostedCsn(),
+            std::get<RnrCancelHeader>(rx).getTag(),
+            std::get<RnrCancelHeader>(rx).getPostedCsn(),
             getNowNs());
       }
-      pendingRxEvents_->popFront();
-    }
+    });
     // Keyed on acksDrained, not events: the averages these feed are per-ACK, so
     // a cancel-only visit would count as one that batched none.
     if (acksDrained > 0) {
