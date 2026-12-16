@@ -13,8 +13,12 @@
 # limitations under the License.
 
 cmake_minimum_required(VERSION 3.18.4)
-project(rdma_gen LANGUAGES CXX)
-enable_language(CXX)
+if(CMAKE_CURRENT_LIST_FILE STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt")
+  project(rdma_gen LANGUAGES CXX)
+else()
+  enable_language(CXX)
+endif()
+option(RDMA_GEN_BUILD_EXECUTABLE "Build the standalone rdma_gen executable" ON)
 
 # Check that we're using GCC with version at least 13
 if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
@@ -299,6 +303,11 @@ target_link_libraries(rdma_gen_lib ${LIBS_COMMON} ${LIBS_COMMON_GPU}
 # Plain signature to match the call above: keyword and plain signatures
 # cannot mix on one target.
 target_link_libraries(rdma_gen_lib libsoftmetaroce::softmetaroce)
+
+if(NOT RDMA_GEN_BUILD_EXECUTABLE)
+  return()
+endif()
+
 add_executable(rdma_gen ${SRC_MAIN})
 set_target_properties(rdma_gen PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
