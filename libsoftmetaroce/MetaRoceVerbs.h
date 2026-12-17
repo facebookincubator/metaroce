@@ -485,9 +485,13 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
   const WatchdogClock watchdogClock_;
 
   // Transport settings shared across every QP on this instance, grouped by
-  // subsystem (congestion control, retransmission and timing). Captured at
-  // construction and verified once before publishing the first QP.
+  // subsystem (flow topology, congestion control, retransmission and timing).
+  // Captured at construction and verified once before publishing the first QP.
   struct TransportConfig {
+    // Flow topology.
+    uint32_t rxFlowCount{0};
+    uint32_t txFlowCount{0};
+
     // Congestion control.
     std::optional<CongestionControllerSpec> ccSpec;
 

@@ -275,18 +275,6 @@ bool isInterfaceUp(const std::string& ifname) {
   return (file >> state) && state == "up";
 }
 
-int32_t txFlows() {
-  static const int32_t value = LSMR_RESOLVE_RENAMED_FLAG(
-      libsoftmetaroce_txflows, libsoftmetaroce_txpaths);
-  return value;
-}
-
-int32_t rxFlows() {
-  static const int32_t value = LSMR_RESOLVE_RENAMED_FLAG(
-      libsoftmetaroce_rxflows, libsoftmetaroce_rxpaths);
-  return value;
-}
-
 const std::string& modifierConfigFilePath() {
   static const std::string value = LSMR_RESOLVE_RENAMED_FLAG(
       libsoftmetaroce_modifier_config, modifier_config);
@@ -544,6 +532,10 @@ MetaRoceVerbs::MetaRoceVerbs(DatagramSocketMaker socketMaker)
 
 MetaRoceVerbs::TransportConfig MetaRoceVerbs::TransportConfig::fromFlags() {
   return {
+      .rxFlowCount = static_cast<uint32_t>(LSMR_RESOLVE_RENAMED_FLAG(
+          libsoftmetaroce_rxflows, libsoftmetaroce_rxpaths)),
+      .txFlowCount = static_cast<uint32_t>(LSMR_RESOLVE_RENAMED_FLAG(
+          libsoftmetaroce_txflows, libsoftmetaroce_txpaths)),
       .ccSpec = CongestionControllerFactory::parseSpec(
           FLAGS_libsoftmetaroce_cc_algorithm),
       .initialMdevRttNs = resolveInitialMdevRttNs(),
@@ -2159,8 +2151,8 @@ int MetaRoceVerbs::ibv_modify_qp(
 
         try {
           qp->setupFlows(
-              txFlows(),
-              rxFlows(),
+              transportConfig_.txFlowCount,
+              transportConfig_.rxFlowCount,
               *sender_,
               transportConfig_.sackRetxConfig,
               transportConfig_.initialMdevRttNs);

@@ -7410,4 +7410,89 @@ TEST(MetaRoceVerbsTest, FirstQpRefreshesPostConstructionOverridesOnceAndWarns) {
   tearDown(verbs, firstQp);
 }
 
+TEST(MetaRoceVerbsTest, TwoVerbsInstancesResolveIndependentFlowCounts) {
+  gflags::FlagSaver flagSaver;
+  const auto makeSocket = [](folly::EventBase* evb) -> SocketWithModifier {
+    return {std::make_unique<NiceMock<MockUDPSocket>>(evb), nullptr};
+  };
+  struct LiveQp {
+    struct ibv_cq* cq{nullptr};
+    struct ibv_pd* pd{nullptr};
+    struct ibv_qp* ibvqp{nullptr};
+    Qp* qp{nullptr};
+  };
+  auto bringQpToRtr = [](MetaRoceVerbs& verbs) -> LiveQp {
+    LiveQp out;
+    struct ibv_context context{};
+    out.cq = verbs.ibv_create_cq(&context, 10, nullptr, nullptr, 0);
+    EXPECT_NE(out.cq, nullptr);
+    out.pd = verbs.ibv_alloc_pd(&context);
+    EXPECT_NE(out.pd, nullptr);
+    struct ibv_qp_init_attr initAttr{};
+    initAttr.send_cq = out.cq;
+    initAttr.recv_cq = out.cq;
+    out.ibvqp = verbs.ibv_create_qp(out.pd, &initAttr);
+    EXPECT_NE(out.ibvqp, nullptr);
+    struct ibv_qp_attr attr{};
+    const auto remote = folly::IPAddressV6("fc00::1");
+    std::memcpy(attr.ah_attr.grh.dgid.raw, remote.toBinary().data(), 16);
+    attr.dest_qp_num = MetaRoceVerbs::combineQpAndTag(10, kMetaRoceInitialTag);
+    attr.path_mtu = IBV_MTU_2048;
+    attr.qp_state = IBV_QPS_INIT;
+    EXPECT_EQ(
+        verbs.ibv_modify_qp(
+            out.ibvqp,
+            &attr,
+            IBV_QP_DEST_QPN | IBV_QP_AV | IBV_QP_PATH_MTU | IBV_QP_STATE),
+        0)
+        << "precondition: transitioning the QP to INIT must succeed";
+    attr.qp_state = IBV_QPS_RTR;
+    EXPECT_EQ(verbs.ibv_modify_qp(out.ibvqp, &attr, IBV_QP_STATE), 0)
+        << "precondition: transitioning the QP to RTR must succeed";
+    out.qp = verbs.getQpByNum(MetaRoceVerbs::qpAndTagToQp(out.ibvqp->qp_num));
+    return out;
+  };
+  auto tearDown = [](MetaRoceVerbs& verbs, const LiveQp& live) {
+    EXPECT_EQ(verbs.ibv_destroy_qp(live.ibvqp), 0);
+    EXPECT_EQ(verbs.ibv_dealloc_pd(live.pd), 0);
+    EXPECT_EQ(verbs.ibv_destroy_cq(live.cq), 0);
+  };
+
+  ASSERT_FALSE(
+      gflags::SetCommandLineOption("libsoftmetaroce_txflows", "2").empty())
+      << "precondition: txflows flag must accept 2";
+  ASSERT_FALSE(
+      gflags::SetCommandLineOption("libsoftmetaroce_rxflows", "4").empty())
+      << "precondition: rxflows flag must accept 4";
+  MetaRoceVerbs verbsA(makeSocket);
+  const LiveQp liveA = bringQpToRtr(verbsA);
+  ASSERT_NE(liveA.qp, nullptr);
+
+  ASSERT_FALSE(
+      gflags::SetCommandLineOption("libsoftmetaroce_txflows", "3").empty())
+      << "precondition: txflows flag must accept 3";
+  ASSERT_FALSE(
+      gflags::SetCommandLineOption("libsoftmetaroce_rxflows", "6").empty())
+      << "precondition: rxflows flag must accept 6";
+  MetaRoceVerbs verbsB(makeSocket);
+  const LiveQp liveB = bringQpToRtr(verbsB);
+  ASSERT_NE(liveB.qp, nullptr);
+
+  EXPECT_EQ(liveA.qp->getNumTxFlows(), 2u)
+      << "each MetaRoceVerbs instance must retain the txflows resolved at its "
+         "own construction";
+  EXPECT_EQ(liveA.qp->getNumRxFlows(), 4u)
+      << "each MetaRoceVerbs instance must retain the rxflows resolved at its "
+         "own construction";
+  EXPECT_EQ(liveB.qp->getNumTxFlows(), 3u)
+      << "a second MetaRoceVerbs instance must resolve the current txflows "
+         "flag at its own construction";
+  EXPECT_EQ(liveB.qp->getNumRxFlows(), 6u)
+      << "a second MetaRoceVerbs instance must resolve the current rxflows "
+         "flag at its own construction";
+
+  tearDown(verbsA, liveA);
+  tearDown(verbsB, liveB);
+}
+
 } // namespace libsoftmetaroce
