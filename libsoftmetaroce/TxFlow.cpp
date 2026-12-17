@@ -1422,6 +1422,15 @@ Wqe* FOLLY_NULLABLE TxFlow::liveRetxWqeOrAbandon(
   return &retxWqe;
 }
 
+bool TxFlow::retainPendingRetxOrAbandonFrame(
+    uint16_t fsn,
+    TxState::TrackerState& ts,
+    std::bitset<kMetaRoceTagCount>& tagsWithAbandonedFrames,
+    const SndCurWriteLock& sndCurHeld) {
+  auto tagGuard = qp_.existingTag(ts.id.tagNum).scopedLock();
+  return liveRetxWqeOrAbandon(
+             fsn, ts, tagsWithAbandonedFrames, tagGuard, sndCurHeld) != nullptr;
+}
 bool TxFlow::enqueueRetxOrAbandonFrame(
     uint16_t fsn,
     TxState::TrackerState& ts,
@@ -1495,14 +1504,6 @@ uint16_t TxFlow::prepareRetxPacketsIfAny(
   if (!hasUnackedData()) {
     return 0;
   }
-  if (isRtoEvent && !retxPktsToSend_.rlock()->empty()) {
-    // An RTO resets sndCur to sndUna, so scanning again would queue the whole
-    // window a second time. Signalled all the same: EAGAIN leaves the QP out
-    // of the ready set expecting the RTO to put it back, and this firing is
-    // the fallback that does not depend on an ack arriving to do it.
-    qp_.signalReadyAsync();
-    return 0;
-  }
   uint16_t retxCount = 0;
   const uint32_t maxRetxPackets = isRtoEvent
       ? FLAGS_libsoftmetaroce_rto_retransmission_count
@@ -1514,6 +1515,7 @@ uint16_t TxFlow::prepareRetxPacketsIfAny(
   std::bitset<kMetaRoceTagCount> tagsWithAbandonedFrames;
   {
     auto lockedSndCur = txState_.sndCur.wlock();
+    const bool hasPending = !retxPktsToSend_.rlock()->empty();
     if (isRtoEvent) {
       // reset sndCur to sndUna so that the unacked packets that were
       // retransmitted because of out-of-order can be retransmitted again.
@@ -1531,30 +1533,37 @@ uint16_t TxFlow::prepareRetxPacketsIfAny(
         : newlyAckedDuringRto > 0
         ? txState_.rtoRecoveryEnd.value_or(txState_.sndUna)
         : sackRetxCursorLimit(lockedSndCur);
+    uint32_t selectedInBurst = 0;
     for (; before(*lockedSndCur, cursorLimit); (*lockedSndCur)++) {
       // If sndCur is before cursorLimit and it is not acked, it can be
       // assumed lost.
       uint16_t offsetInTracker = *lockedSndCur - txState_.sndUna;
       DCHECK_LT(offsetInTracker, kMaxTrackerSize);
       auto& ts = txState_.tracker.at(offsetInTracker);
-      if (!enqueueRetxOrAbandonFrame(
-              *lockedSndCur,
-              ts,
-              retxRateHints,
-              /*isTimeout=*/isRtoEvent,
-              tagsWithAbandonedFrames,
-              lockedSndCur)) {
-        continue;
+      if (hasPending && retxPktsToSend_.rlock()->contains(*lockedSndCur)) {
+        if (!retainPendingRetxOrAbandonFrame(
+                *lockedSndCur, ts, tagsWithAbandonedFrames, lockedSndCur)) {
+          continue;
+        }
+      } else {
+        if (!enqueueRetxOrAbandonFrame(
+                *lockedSndCur,
+                ts,
+                retxRateHints,
+                /*isTimeout=*/isRtoEvent,
+                tagsWithAbandonedFrames,
+                lockedSndCur)) {
+          continue;
+        }
+        ++retxCount;
       }
-
-      ++retxCount;
       if (isRtoEvent && qp_.getHrnrState() == HrnrState::HRNR_PROBING) {
         // In HRNR_PROBING, queue only a single packet as the probe and wait for
         // the next backoff or a sign of life (ACK/RNR-cancel).
         VLOG(2) << "Queueing a single probe packet after RTO";
         break;
       }
-      if (maxRetxPackets > 0 && retxCount >= maxRetxPackets) {
+      if (maxRetxPackets > 0 && ++selectedInBurst >= maxRetxPackets) {
         ++(*lockedSndCur);
         break;
       }
@@ -1567,6 +1576,8 @@ uint16_t TxFlow::prepareRetxPacketsIfAny(
   }
   onFramesAbandoned(numRetiredAbandonedFrames, tagsWithAbandonedFrames);
 
+  // Signal even when retxCount == 0: EAGAIN leaves the QP out of the ready set
+  // expecting RTO to put it back, without depending on an ack arriving.
   qp_.signalReadyAsync();
   return retxCount;
 }

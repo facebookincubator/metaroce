@@ -733,6 +733,9 @@ TEST_F(QpTest, RtoRequeuesQpAfterEagain) {
          "this test is about";
   ASSERT_EQ(flow->getNumPendingRetxPackets(), 1u)
       << "a queued frame must remain, with nothing left to send it";
+  // Resolve FSN 0 so the RTO below has no new frame to queue and must wake the
+  // QP solely to drain already-queued FSN 1.
+  txState.tracker[0].state = Flow::FsnState::ACKED;
 
   // Bounded by ending the wait, and on its own timer, for the reasons given
   // in RtoWithQueuedPacketsKeepsTimerArmed.
@@ -12735,6 +12738,424 @@ TEST_F(QpTest, LocalActivePortSetFailoverSpreadsAcrossSurvivingPairs) {
         << "displaced flows from adjacent failed pairs must spread across both "
            "survivors even when each pair has only one flow";
   }
+}
+
+TEST_F(QpTest, FiniteCapRtoIgnoresStaleResolvedPendingRetry) {
+  gflags::FlagSaver flagSaver;
+  gflags::SetCommandLineOption("libsoftmetaroce_rto_retransmission_count", "1");
+  ScopedSuppressedTxTimers suppressTimers;
+  createAlwaysSendingMockCongestionController(qp);
+  LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
+  qp.setupFlows(1, 1, mockSender);
+  auto* const flow = qp.getTxFlowById(0);
+  ASSERT_NE(flow, nullptr);
+
+  auto payload = std::make_unique<char[]>(3 * mtu);
+  ASSERT_NE(
+      postWqeHelper(
+          &qp,
+          {.workType = Wqe::WorkType::kSend,
+           .msgSizeBytes = static_cast<uint32_t>(3 * mtu),
+           .address = payload.get()}),
+      nullptr);
+  std::vector<uint16_t> fsns;
+  uint32_t lastTs = 0;
+  for (int i = 0; i < 3; ++i) {
+    auto sent = flow->getNextPacketToSend();
+    ASSERT_TRUE(sent && sent->packet)
+        << "precondition: all three initial frames transmit";
+    auto* const data = dynamic_cast<DataPacket*>(sent->packet.get());
+    ASSERT_NE(data, nullptr);
+    fsns.push_back(data->getDataHeader().getFsn());
+    lastTs = data->getDataHeader().getTimestamp();
+  }
+
+  // SACK for FSN 1 queues FSN 0 (without arming rtoRecoveryEnd), then a
+  // cumulative ACK retires FSNs 0..1 before dequeue so stale resolved FSN 0
+  // stays in retxPktsToSend_ while FSN 2 remains unacknowledged.
+  BitVector<AckHeader::kAckTrackerBits> bits1;
+  bits1.setBit(1);
+  const AckHeader sack1 =
+      AckHeader::AckHeaderBuilder()
+          .setCumulativeFsn(static_cast<uint16_t>(fsns[0] - 1))
+          .setMaxRcvdFsn(fsns[1])
+          .setAckStatus(AckStatus::ACK_OUT_OF_ORDER)
+          .setFsnBitVector(bits1)
+          .setTimestamp(lastTs)
+          .build();
+  flow->processAckPacket(sack1, simulatedProcessedAtNs(lastTs));
+  const AckHeader ack1 = AckHeader::AckHeaderBuilder()
+                             .setCumulativeFsn(fsns[1])
+                             .setMaxRcvdFsn(fsns[1])
+                             .setAckStatus(AckStatus::ACK)
+                             .setTimestamp(lastTs)
+                             .build();
+  flow->processAckPacket(ack1, simulatedProcessedAtNs(lastTs));
+  ASSERT_EQ(flow->getNumPendingRetxPackets(), 1u)
+      << "precondition: stale resolved FSN 0 is still sitting in the retx queue";
+
+  // Under cap 1, the stale resolved entry must not block RTO from queueing the
+  // remaining unacknowledged FSN 2.
+  EXPECT_EQ(flow->prepareRetxPacketsIfAny(/*isRtoEvent=*/true), 1u)
+      << "a stale resolved entry in the retx queue must not consume the cap-1 "
+         "RTO slot for live FSN 2";
+  auto retry = qp.getNextDataPacketToSend();
+  ASSERT_TRUE(retry && retry->packet)
+      << "TX must skip stale FSN 0 and emit RTO-queued FSN 2";
+  auto* const retryData = dynamic_cast<DataPacket*>(retry->packet.get());
+  ASSERT_NE(retryData, nullptr);
+  EXPECT_EQ(retryData->getDataHeader().getFsn(), fsns[2])
+      << "RTO must retry the remaining unacknowledged FSN 2";
+  EXPECT_TRUE(retryData->getDataHeader().getIsTimeout())
+      << "FSN 2 must be sent as a timeout retransmission";
+  EXPECT_EQ(qp.getNextDataPacketToSend(), nullptr)
+      << "no stale or duplicate frame may follow FSN 2";
+}
+
+TEST_F(QpTest, FiniteCapRtoRetriesOldestLostFsnDespiteNonHeadPendingSackRetry) {
+  gflags::FlagSaver flagSaver;
+  gflags::SetCommandLineOption("libsoftmetaroce_rto_retransmission_count", "1");
+  ScopedSuppressedTxTimers suppressTimers;
+  createAlwaysSendingMockCongestionController(qp);
+  LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
+  qp.setupFlows(1, 1, mockSender);
+  auto* const flow = qp.getTxFlowById(0);
+  ASSERT_NE(flow, nullptr);
+
+  auto payload = std::make_unique<char[]>(4 * mtu);
+  ASSERT_NE(
+      postWqeHelper(
+          &qp,
+          {.workType = Wqe::WorkType::kSend,
+           .msgSizeBytes = static_cast<uint32_t>(4 * mtu),
+           .address = payload.get()}),
+      nullptr);
+  std::vector<uint16_t> fsns;
+  uint32_t lastTs = 0;
+  for (int i = 0; i < 4; ++i) {
+    auto sent = flow->getNextPacketToSend();
+    ASSERT_TRUE(sent && sent->packet)
+        << "precondition: all four initial frames transmit";
+    auto* const data = dynamic_cast<DataPacket*>(sent->packet.get());
+    ASSERT_NE(data, nullptr);
+    fsns.push_back(data->getDataHeader().getFsn());
+    lastTs = data->getDataHeader().getTimestamp();
+  }
+
+  // SACK for FSN 1 queues FSN 0; dequeue and drop that retry so sndCur is now
+  // ahead of FSN 0.
+  BitVector<AckHeader::kAckTrackerBits> bits1;
+  bits1.setBit(1);
+  const AckHeader sack1 =
+      AckHeader::AckHeaderBuilder()
+          .setCumulativeFsn(static_cast<uint16_t>(fsns[0] - 1))
+          .setMaxRcvdFsn(fsns[1])
+          .setAckStatus(AckStatus::ACK_OUT_OF_ORDER)
+          .setFsnBitVector(bits1)
+          .setTimestamp(lastTs)
+          .build();
+  flow->processAckPacket(sack1, simulatedProcessedAtNs(lastTs));
+  ASSERT_NE(qp.getNextDataPacketToSend(), nullptr)
+      << "precondition: initial SACK retry for FSN 0 is dequeued";
+
+  // Later SACK for FSN 3 queues FSN 2 (non-head) into retxPktsToSend_ before
+  // dequeue.
+  BitVector<AckHeader::kAckTrackerBits> bits13;
+  bits13.setBit(1);
+  bits13.setBit(3);
+  const AckHeader sack3 =
+      AckHeader::AckHeaderBuilder()
+          .setCumulativeFsn(static_cast<uint16_t>(fsns[0] - 1))
+          .setMaxRcvdFsn(fsns[3])
+          .setAckStatus(AckStatus::ACK_OUT_OF_ORDER)
+          .setFsnBitVector(bits13)
+          .setTimestamp(lastTs)
+          .build();
+  flow->processAckPacket(sack3, simulatedProcessedAtNs(lastTs));
+  ASSERT_EQ(flow->getNumPendingRetxPackets(), 1u)
+      << "precondition: non-head FSN 2 sits pending in the retx queue";
+
+  // Under cap 1, RTO must still select and queue the oldest lost FSN 0 (arming
+  // rtoRecoveryEnd) without duplicating FSN 2.
+  EXPECT_EQ(flow->prepareRetxPacketsIfAny(/*isRtoEvent=*/true), 1u)
+      << "a pending non-head SACK retry must not block cap-1 RTO from queueing "
+         "the oldest lost FSN 0";
+  EXPECT_TRUE(flow->getTxState().rtoRecoveryEnd.has_value())
+      << "finite-cap RTO must arm ACK-driven RTO continuation";
+
+  std::map<uint16_t, std::pair<int, bool>> emittedByFsn;
+  while (auto pkt = qp.getNextDataPacketToSend()) {
+    auto* const data = dynamic_cast<DataPacket*>(pkt->packet.get());
+    ASSERT_NE(data, nullptr);
+    const uint16_t pktFsn = data->getDataHeader().getFsn();
+    auto& entry = emittedByFsn[pktFsn];
+    ++entry.first;
+    entry.second = data->getDataHeader().getIsTimeout();
+  }
+  ASSERT_EQ(emittedByFsn.size(), 2u)
+      << "TX must emit both FSN 0 (RTO) and FSN 2 (pending SACK retry)";
+  EXPECT_EQ(emittedByFsn[fsns[0]].first, 1)
+      << "oldest lost FSN 0 must be retried once at RTO expiry";
+  EXPECT_TRUE(emittedByFsn[fsns[0]].second)
+      << "FSN 0 must be sent as a timeout retransmission";
+  EXPECT_EQ(emittedByFsn[fsns[2]].first, 1)
+      << "FSN 2 must be emitted only once without duplicating the SACK retry";
+  EXPECT_FALSE(emittedByFsn[fsns[2]].second)
+      << "FSN 2 must remain the non-timeout SACK retry";
+}
+
+TEST_F(
+    QpTest,
+    FiniteCapRtoAbandonsServedReadPendingRetryAndRetriesFollowingSend) {
+  gflags::FlagSaver flagSaver;
+  gflags::SetCommandLineOption("libsoftmetaroce_rto_retransmission_count", "1");
+  ScopedSuppressedTxTimers suppressTimers;
+  createAlwaysSendingMockCongestionController(qp);
+  LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
+  qp.setupFlows(1, 1, mockSender);
+  auto* const flow = qp.getTxFlowById(0);
+  ASSERT_NE(flow, nullptr);
+
+  auto readBuf = std::make_unique<char[]>(mtu);
+  auto sendBuf1 = std::make_unique<char[]>(mtu);
+  auto sendBuf2 = std::make_unique<char[]>(mtu);
+  Wqe* const readWqe = postWqeHelper(
+      &qp,
+      {.workType = Wqe::WorkType::kRead,
+       .msgSizeBytes = mtu,
+       .workReqId = 501,
+       .address = readBuf.get()});
+  ASSERT_NE(readWqe, nullptr);
+  ASSERT_NE(
+      postWqeHelper(
+          &qp,
+          {.workType = Wqe::WorkType::kSend,
+           .msgSizeBytes = mtu,
+           .workReqId = 502,
+           .address = sendBuf1.get()}),
+      nullptr);
+  ASSERT_NE(
+      postWqeHelper(
+          &qp,
+          {.workType = Wqe::WorkType::kSend,
+           .msgSizeBytes = mtu,
+           .workReqId = 503,
+           .address = sendBuf2.get()}),
+      nullptr);
+
+  std::vector<uint16_t> fsns;
+  uint32_t lastTs = 0;
+  for (int i = 0; i < 3; ++i) {
+    auto sent = flow->getNextPacketToSend();
+    ASSERT_TRUE(sent && sent->packet)
+        << "precondition: READ frame (FSN 0) and both SENDs transmit";
+    auto* const data = dynamic_cast<DataPacket*>(sent->packet.get());
+    ASSERT_NE(data, nullptr);
+    fsns.push_back(data->getDataHeader().getFsn());
+    lastTs = data->getDataHeader().getTimestamp();
+  }
+
+  // SACK for FSN 1 queues a retry of READ frame FSN 0; FSN 2 remains lost.
+  BitVector<AckHeader::kAckTrackerBits> bits1;
+  bits1.setBit(1);
+  const AckHeader sack1 =
+      AckHeader::AckHeaderBuilder()
+          .setCumulativeFsn(static_cast<uint16_t>(fsns[0] - 1))
+          .setMaxRcvdFsn(fsns[1])
+          .setAckStatus(AckStatus::ACK_OUT_OF_ORDER)
+          .setFsnBitVector(bits1)
+          .setTimestamp(lastTs)
+          .build();
+  flow->processAckPacket(sack1, simulatedProcessedAtNs(lastTs));
+  ASSERT_EQ(flow->getNumPendingRetxPackets(), 1u)
+      << "precondition: SACK queued READ frame FSN 0 into the retx queue";
+
+  // READ response arrives before FSN 0 is ACKed or its retry is dequeued, so
+  // the READ WQE completes and must stop retransmitting while tracker entry 0
+  // still reads UNACKED.
+  readWqe->onPosnReceived(0);
+  {
+    auto retirementGuard = initialTag->lockForWqeRetirement();
+    ASSERT_TRUE(initialTag->handleTxWqesCompletion({*readWqe}, retirementGuard))
+        << "precondition: READ response commits WQE completion";
+  }
+
+  // Under cap 1, RTO must abandon the served READ entry rather than spending
+  // its sole burst slot on a queued packet tryGetRetransmissionPacket() would
+  // discard, and retry the lost SEND (FSN 2) at this expiry.
+  EXPECT_EQ(flow->prepareRetxPacketsIfAny(/*isRtoEvent=*/true), 1u)
+      << "a queued retry for a served READ must be abandoned without consuming "
+         "the cap-1 RTO slot needed for lost SEND FSN 2";
+  auto retry = qp.getNextDataPacketToSend();
+  ASSERT_TRUE(retry && retry->packet)
+      << "TX must discard the served READ copy and emit the RTO-queued SEND";
+  auto* const retryData = dynamic_cast<DataPacket*>(retry->packet.get());
+  ASSERT_NE(retryData, nullptr);
+  EXPECT_EQ(retryData->getDataHeader().getFsn(), fsns[2])
+      << "RTO must retry the following lost SEND (FSN 2) at this expiry";
+  EXPECT_TRUE(retryData->getDataHeader().getIsTimeout())
+      << "FSN 2 must be sent as a timeout retransmission";
+  EXPECT_EQ(qp.getNextDataPacketToSend(), nullptr)
+      << "no other frame should remain queued after emitting FSN 2";
+}
+
+TEST_F(QpTest, FiniteCapRtoIgnoresInWindowSelectivelyAckedPendingRetry) {
+  gflags::FlagSaver flagSaver;
+  gflags::SetCommandLineOption("libsoftmetaroce_rto_retransmission_count", "2");
+  ScopedSuppressedTxTimers suppressTimers;
+  createAlwaysSendingMockCongestionController(qp);
+  LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
+  qp.setupFlows(1, 1, mockSender);
+  auto* const flow = qp.getTxFlowById(0);
+  ASSERT_NE(flow, nullptr);
+
+  auto payload = std::make_unique<char[]>(4 * mtu);
+  ASSERT_NE(
+      postWqeHelper(
+          &qp,
+          {.workType = Wqe::WorkType::kSend,
+           .msgSizeBytes = static_cast<uint32_t>(4 * mtu),
+           .address = payload.get()}),
+      nullptr);
+  std::vector<uint16_t> fsns;
+  uint32_t lastTs = 0;
+  for (int i = 0; i < 4; ++i) {
+    auto sent = flow->getNextPacketToSend();
+    ASSERT_TRUE(sent && sent->packet)
+        << "precondition: all four initial frames transmit";
+    auto* const data = dynamic_cast<DataPacket*>(sent->packet.get());
+    ASSERT_NE(data, nullptr);
+    fsns.push_back(data->getDataHeader().getFsn());
+    lastTs = data->getDataHeader().getTimestamp();
+  }
+
+  // SACK FSN 2 to queue FSNs 0 and 1; dequeue only FSN 0 so FSN 1 stays in
+  // retxPktsToSend_, then SACK FSN 1 as well while FSN 0 remains unacked (so
+  // sndUna stays at FSN 0 and resolved FSN 1 stays in-window inside tracker).
+  BitVector<AckHeader::kAckTrackerBits> bits2;
+  bits2.setBit(2);
+  const AckHeader sack2 =
+      AckHeader::AckHeaderBuilder()
+          .setCumulativeFsn(static_cast<uint16_t>(fsns[0] - 1))
+          .setMaxRcvdFsn(fsns[2])
+          .setAckStatus(AckStatus::ACK_OUT_OF_ORDER)
+          .setFsnBitVector(bits2)
+          .setTimestamp(lastTs)
+          .build();
+  flow->processAckPacket(sack2, simulatedProcessedAtNs(lastTs));
+  ASSERT_NE(qp.getNextDataPacketToSend(), nullptr)
+      << "precondition: FSN 0 retry is dequeued, leaving FSN 1 pending";
+
+  BitVector<AckHeader::kAckTrackerBits> bits12;
+  bits12.setBit(1);
+  bits12.setBit(2);
+  const AckHeader sack12 =
+      AckHeader::AckHeaderBuilder()
+          .setCumulativeFsn(static_cast<uint16_t>(fsns[0] - 1))
+          .setMaxRcvdFsn(fsns[2])
+          .setAckStatus(AckStatus::ACK_OUT_OF_ORDER)
+          .setFsnBitVector(bits12)
+          .setTimestamp(lastTs)
+          .build();
+  flow->processAckPacket(sack12, simulatedProcessedAtNs(lastTs));
+  ASSERT_EQ(flow->getTxState().sndUna, fsns[0])
+      << "precondition: sndUna stays at FSN 0 so resolved FSN 1 is in-window";
+  ASSERT_EQ(flow->getNumPendingRetxPackets(), 1u)
+      << "precondition: in-window resolved FSN 1 still sits in retxPktsToSend_";
+
+  // Under cap 2, resolved in-window FSN 1 must not consume a burst slot; RTO
+  // must enqueue both unresolved frames (FSN 0 and FSN 3).
+  EXPECT_EQ(flow->prepareRetxPacketsIfAny(/*isRtoEvent=*/true), 2u)
+      << "an in-window selectively ACKed entry in retxPktsToSend_ must not "
+         "consume a cap-2 RTO slot needed for FSNs 0 and 3";
+  std::vector<uint16_t> emitted;
+  while (auto pkt = qp.getNextDataPacketToSend()) {
+    auto* const data = dynamic_cast<DataPacket*>(pkt->packet.get());
+    ASSERT_NE(data, nullptr);
+    EXPECT_TRUE(data->getDataHeader().getIsTimeout())
+        << "both RTO-enqueued retries must have the timeout bit set";
+    emitted.push_back(data->getDataHeader().getFsn());
+  }
+  const std::vector<uint16_t> expected{fsns[0], fsns[3]};
+  EXPECT_EQ(emitted, expected)
+      << "TX must discard resolved FSN 1 and emit both unacked FSNs 0 and 3";
+}
+
+TEST_F(QpTest, HrnrProbingRtoIgnoresStaleRetryAndQueuesSingleProbeOnce) {
+  ScopedSuppressedTxTimers suppressTimers;
+  createAlwaysSendingMockCongestionController(qp);
+  LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
+  qp.setupFlows(1, 1, mockSender);
+  auto* const flow = qp.getTxFlowById(0);
+  ASSERT_NE(flow, nullptr);
+
+  auto payload = std::make_unique<char[]>(4 * mtu);
+  ASSERT_NE(
+      postWqeHelper(
+          &qp,
+          {.workType = Wqe::WorkType::kSend,
+           .msgSizeBytes = static_cast<uint32_t>(4 * mtu),
+           .address = payload.get()}),
+      nullptr);
+  std::vector<uint16_t> fsns;
+  uint32_t lastTs = 0;
+  for (int i = 0; i < 4; ++i) {
+    auto sent = flow->getNextPacketToSend();
+    ASSERT_TRUE(sent && sent->packet)
+        << "precondition: all four initial frames transmit";
+    auto* const data = dynamic_cast<DataPacket*>(sent->packet.get());
+    ASSERT_NE(data, nullptr);
+    fsns.push_back(data->getDataHeader().getFsn());
+    lastTs = data->getDataHeader().getTimestamp();
+  }
+
+  // SACK FSN 1 queues FSN 0, then a cumulative ACK retires FSNs 0..1 before
+  // dequeue so stale resolved FSN 0 remains in retxPktsToSend_ while FSNs 2
+  // and 3 stay unacknowledged.
+  BitVector<AckHeader::kAckTrackerBits> bits1;
+  bits1.setBit(1);
+  const AckHeader sack1 =
+      AckHeader::AckHeaderBuilder()
+          .setCumulativeFsn(static_cast<uint16_t>(fsns[0] - 1))
+          .setMaxRcvdFsn(fsns[1])
+          .setAckStatus(AckStatus::ACK_OUT_OF_ORDER)
+          .setFsnBitVector(bits1)
+          .setTimestamp(lastTs)
+          .build();
+  flow->processAckPacket(sack1, simulatedProcessedAtNs(lastTs));
+  const AckHeader ack1 = AckHeader::AckHeaderBuilder()
+                             .setCumulativeFsn(fsns[1])
+                             .setMaxRcvdFsn(fsns[1])
+                             .setAckStatus(AckStatus::ACK)
+                             .setTimestamp(lastTs)
+                             .build();
+  flow->processAckPacket(ack1, simulatedProcessedAtNs(lastTs));
+  ASSERT_EQ(flow->getNumPendingRetxPackets(), 1u)
+      << "precondition: stale resolved FSN 0 sits in retxPktsToSend_";
+
+  qp.setHrnrState(HrnrState::HRNR_BLOCKED_TX);
+  qp.setHrnrState(HrnrState::HRNR_PROBING);
+
+  // First RTO in HRNR_PROBING must ignore stale FSN 0 and queue only the
+  // single oldest unacked probe (FSN 2), not FSN 3.
+  EXPECT_EQ(flow->prepareRetxPacketsIfAny(/*isRtoEvent=*/true), 1u)
+      << "HRNR_PROBING RTO must skip stale FSN 0 and queue exactly one probe";
+  // A repeat RTO before dequeue sees live pending FSN 2 and queues nothing.
+  EXPECT_EQ(flow->prepareRetxPacketsIfAny(/*isRtoEvent=*/true), 0u)
+      << "HRNR_PROBING repeat RTO must not queue a second probe while FSN 2 "
+         "is already pending";
+
+  auto probe = qp.getNextDataPacketToSend();
+  ASSERT_TRUE(probe && probe->packet)
+      << "TX must discard stale FSN 0 and emit the queued probe FSN 2";
+  auto* const probeData = dynamic_cast<DataPacket*>(probe->packet.get());
+  ASSERT_NE(probeData, nullptr);
+  EXPECT_EQ(probeData->getDataHeader().getFsn(), fsns[2])
+      << "HRNR_PROBING must probe with the oldest unresolved FSN 2";
+  EXPECT_TRUE(probeData->getDataHeader().getIsTimeout())
+      << "the RTO probe must have the timeout bit set";
+  EXPECT_EQ(flow->getNumPendingRetxPackets(), 0u)
+      << "only the single probe FSN 2 may have been queued";
 }
 
 /*
