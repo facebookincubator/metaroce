@@ -55,7 +55,7 @@ uint16_t SendChannelPool::selectChannelId(
   if (hasRoomForChannel(assignment)) {
     return createChannelWithLocalAddr(assignment, localAddr, entry);
   }
-  return getLeastUsedChannelId(assignment, localAddr);
+  return selectNextChannelId(findAddressChannels(assignment, localAddr));
 }
 
 void SendChannelPool::setMaxChannels(size_t maxChannels) {
@@ -72,7 +72,7 @@ bool SendChannelPool::hasRoomForChannel(
 
 folly::IPAddress SendChannelPool::getAddressFromChannelId(
     const uint16_t channelId) {
-  const auto assignment = channelAssignment_.lock();
+  auto assignment = channelAssignment_.lock();
   return getAddressChannelsFromChannelId(assignment, channelId).localAddr;
 }
 
@@ -95,38 +95,34 @@ uint16_t SendChannelPool::getAlternateChannelImpl(
   if (channel.isRaw()) {
     return channelId;
   }
-  const auto& byAddress =
-      getAddressChannelsFromChannelId(assignment, channelId);
-  const auto& channelIds = byAddress.channelIds;
-  auto next = channelIds.find(channelId);
-  CHECK(next != channelIds.end())
-      << "channel id not registered under its address";
-  if (++next == channelIds.end()) {
-    next = channelIds.begin();
-  }
-  if (*next != channelId) {
-    return *next;
-  }
-  if (!hasRoomForChannel(assignment)) {
-    return channelId;
-  }
-  const auto gid = byAddress.firstGid;
-  return createChannelWithLocalAddr(assignment, byAddress.localAddr, gid);
-}
-
-const SendChannelPool::AddressChannels&
-SendChannelPool::getAddressChannelsFromChannelId(
-    const LockedChannelAssignment& assignment,
-    uint16_t channelId) {
-  for (const auto& byAddress : assignment->addressChannels) {
-    if (byAddress.channelIds.contains(channelId)) {
-      return byAddress;
+  auto& byAddress = getAddressChannelsFromChannelId(assignment, channelId);
+  if (byAddress.channelIds.size() < 2) {
+    if (!hasRoomForChannel(assignment)) {
+      return channelId;
     }
+    const auto gid = byAddress.firstGid;
+    return createChannelWithLocalAddr(assignment, byAddress.localAddr, gid);
   }
-  LOG(FATAL) << "No address found for channel ID " << channelId;
+  uint16_t nextChannelId = selectNextChannelId(byAddress);
+  if (nextChannelId == channelId) {
+    nextChannelId = selectNextChannelId(byAddress);
+  }
+  return nextChannelId;
 }
 
-uint16_t SendChannelPool::getLeastUsedChannelId(
+SendChannelPool::AddressChannels&
+SendChannelPool::getAddressChannelsFromChannelId(
+    LockedChannelAssignment& assignment,
+    uint16_t channelId) {
+  CHECK_LT(channelId, assignment->channelCount)
+      << "No address found for channel ID " << channelId;
+  const uint16_t addressIdx = assignment->addressIdxByChannel[channelId];
+  // createChannelWithLocalAddr records a valid index for every channelId.
+  CHECK_LT(addressIdx, assignment->addressChannels.size());
+  return assignment->addressChannels[addressIdx];
+}
+
+SendChannelPool::AddressChannels& SendChannelPool::findAddressChannels(
     LockedChannelAssignment& assignment,
     const folly::IPAddress& localAddr) {
   const auto it = std::ranges::find_if(
@@ -139,18 +135,16 @@ uint16_t SendChannelPool::getLeastUsedChannelId(
         "No sockets available for address " + localAddr.str() +
         " and no more sockets can be created.");
   }
-  // Iterate over the set of channel ids for the given address and find the
-  // one with the lowest frequency
-  uint16_t leastUsedChannelId = *it->channelIds.begin();
-  for (auto channelId : it->channelIds) {
-    if (assignment->flowsPerChannel[channelId] <
-        assignment->flowsPerChannel[leastUsedChannelId]) {
-      leastUsedChannelId = channelId;
-    }
-  }
-  // Increment the frequency of the least used channel id
-  assignment->flowsPerChannel[leastUsedChannelId]++;
-  return leastUsedChannelId;
+  return *it;
+}
+
+uint16_t SendChannelPool::selectNextChannelId(AddressChannels& byAddress) {
+  // createChannelWithLocalAddr inserts at least one channel id per address.
+  CHECK_LT(byAddress.nextReuseIdx, byAddress.channelIds.size());
+  const uint16_t channelId = byAddress.channelIds[byAddress.nextReuseIdx];
+  byAddress.nextReuseIdx =
+      (byAddress.nextReuseIdx + 1) % byAddress.channelIds.size();
+  return channelId;
 }
 
 uint16_t SendChannelPool::createChannelWithLocalAddr(
@@ -166,17 +160,20 @@ uint16_t SendChannelPool::createChannelWithLocalAddr(
   channels_[channelId] =
       makeChannelPair(assignment->sourcePorts, localAddr, entry);
   ++assignment->channelCount;
-  assignment->flowsPerChannel[channelId] = 1;
   const auto it = std::ranges::find_if(
       assignment->addressChannels,
       [&localAddr](const AddressChannels& byAddress) {
         return byAddress.localAddr == localAddr;
       });
   if (it == assignment->addressChannels.end()) {
+    assignment->addressIdxByChannel[channelId] =
+        static_cast<uint16_t>(assignment->addressChannels.size());
     assignment->addressChannels.push_back(
-        AddressChannels{localAddr, entry, {channelId}});
+        AddressChannels{localAddr, entry, {channelId}, 0});
   } else {
-    it->channelIds.insert(channelId);
+    assignment->addressIdxByChannel[channelId] =
+        static_cast<uint16_t>(it - assignment->addressChannels.begin());
+    it->channelIds.push_back(channelId);
   }
   return channelId;
 }

@@ -33,7 +33,6 @@
 #include <memory>
 #include <mutex>
 #include <stdexcept>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -67,8 +66,8 @@ class SendChannelPool : public folly::NonCopyableNonMovable {
   // [1, kMaxChannels]). Takes effect for subsequent allocations.
   void setMaxChannels(size_t maxChannels);
 
-  // Creates a pair while capacity allows; otherwise reuses the least-used
-  // pair on localAddr.
+  // Creates a pair while capacity allows; otherwise reuses the next pair on
+  // localAddr in round-robin order.
   uint16_t selectChannelId(
       const folly::IPAddress& localAddr,
       const ibv_gid_entry& entry);
@@ -114,13 +113,14 @@ class SendChannelPool : public folly::NonCopyableNonMovable {
     folly::IPAddress localAddr;
     // The first pair's GID is used to create an alternate while it is alone.
     ibv_gid_entry firstGid;
-    std::unordered_set<uint16_t> channelIds;
+    std::vector<uint16_t> channelIds;
+    size_t nextReuseIdx{0};
   };
 
   // What decides which channel a flow is given, or whether a new one is made.
   struct ChannelAssignment {
-    // Indexed by channel id.
-    std::array<uint32_t, kMaxChannels> flowsPerChannel{};
+    // Indexed by channelId; points into addressChannels.
+    std::array<uint16_t, kMaxChannels> addressIdxByChannel{};
     std::vector<AddressChannels> addressChannels;
     SourcePortCounter sourcePorts;
     // How many entries of channels_ are built.
@@ -147,13 +147,15 @@ class SendChannelPool : public folly::NonCopyableNonMovable {
       uint16_t channelId,
       EgressPacket::Kind kind);
 
-  static const AddressChannels& getAddressChannelsFromChannelId(
-      const LockedChannelAssignment& assignment,
+  static AddressChannels& getAddressChannelsFromChannelId(
+      LockedChannelAssignment& assignment,
       uint16_t channelId);
 
-  static uint16_t getLeastUsedChannelId(
+  static AddressChannels& findAddressChannels(
       LockedChannelAssignment& assignment,
       const folly::IPAddress& localAddr);
+
+  static uint16_t selectNextChannelId(AddressChannels& byAddress);
 
   bool hasRoomForChannel(const LockedChannelAssignment& assignment) const;
 

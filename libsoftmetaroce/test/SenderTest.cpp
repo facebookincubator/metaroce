@@ -201,6 +201,63 @@ TEST_F(SenderTest, InitAndGetNextSocketId) {
       sender.selectSendChannelId(localAddr, ibv_gid_entry{})));
 }
 
+TEST_F(SenderTest, AtCapacityChannelSelectionRotatesRoundRobinPerAddress) {
+  LimitedTestSender sender(
+      arbiter,
+      mockUDPSocketMaker,
+      kMetaRoceSendToPort,
+      LimitedTestSender::kDisableSendLoop);
+  sender.setLimitNumSockets(4);
+
+  const folly::IPAddress addrA("fc00::1");
+  const folly::IPAddress addrB("fc00::2");
+  const ibv_gid_entry gid{};
+
+  // First four fill the 4-channel pool (0, 2 on addrA; 1, 3 on addrB).
+  EXPECT_EQ(sender.selectSendChannelId(addrA, gid), 0u)
+      << "first selection on addrA must allocate channel 0";
+  EXPECT_EQ(sender.selectSendChannelId(addrB, gid), 1u)
+      << "first selection on addrB must allocate channel 1";
+  EXPECT_EQ(sender.selectSendChannelId(addrA, gid), 2u)
+      << "second selection on addrA must allocate channel 2";
+  EXPECT_EQ(sender.selectSendChannelId(addrB, gid), 3u)
+      << "second selection on addrB must allocate channel 3";
+
+  // Subsequent selections at capacity reuse each address's channels in
+  // round-robin order and wrap cleanly.
+  EXPECT_EQ(sender.selectSendChannelId(addrA, gid), 0u)
+      << "at capacity, addrA must wrap to its first channel for balanced reuse";
+  EXPECT_EQ(sender.selectSendChannelId(addrB, gid), 1u)
+      << "at capacity, addrB must wrap to its first channel for balanced reuse";
+  EXPECT_EQ(sender.selectSendChannelId(addrA, gid), 2u)
+      << "subsequent reuse on addrA must advance to its second channel";
+  EXPECT_EQ(sender.selectSendChannelId(addrB, gid), 3u)
+      << "subsequent reuse on addrB must advance to its second channel";
+  EXPECT_EQ(sender.selectSendChannelId(addrA, gid), 0u)
+      << "reuse on addrA must wrap back to its first channel after a full pass";
+}
+
+TEST_F(SenderTest, RepathSpreadsFlowsLeavingSameChannelAcrossAlternatives) {
+  auto sender = createUnlimitedTestSender();
+  std::array<uint16_t, 4> group{};
+  for (uint16_t& id : group) {
+    id = sender->selectSendChannelId(localAddr, ibv_gid_entry{});
+  }
+  const uint16_t leaving = group.front();
+  std::set<uint16_t> alternatives;
+  for (int i = 0; i < 3; ++i) {
+    const uint16_t alt = sender->getAlternateSocket(leaving);
+    EXPECT_NE(alt, leaving)
+        << "repathing must move the flow off its current channel";
+    EXPECT_EQ(sender->getAddressFromSocketId(alt), localAddr)
+        << "repathing must stay on the flow's local address";
+    alternatives.insert(alt);
+  }
+  EXPECT_EQ(alternatives.size(), 3u)
+      << "three repaths leaving the same channel in a four-channel group must "
+         "spread across all three distinct alternatives";
+}
+
 TEST_F(SenderTest, ConcurrentSocketCreationAndSelectionAreRaceFree) {
   constexpr unsigned int kSocketLimit = 4;
   constexpr int kAssigners = 4;
