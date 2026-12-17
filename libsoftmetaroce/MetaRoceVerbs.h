@@ -484,7 +484,24 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
   std::vector<ConnectionObserver*> connectionObservers_;
   const WatchdogClock watchdogClock_;
 
+  // Transport settings shared across every QP on this instance, grouped by
+  // subsystem (congestion control, retransmission and timing). Captured once
+  // at construction to avoid per-QP gflags registry queries and string parsing.
+  struct TransportConfig {
+    // Congestion control.
+    std::optional<CongestionControllerSpec> ccSpec;
+
+    // Retransmission and timing.
+    uint32_t initialMdevRttNs{0};
+    SackRetransmissionConfig sackRetxConfig{};
+
+    bool operator==(const TransportConfig&) const = default;
+
+    [[nodiscard]] static TransportConfig fromFlags();
+  };
+
   // Configuration.
+  const TransportConfig transportConfig_;
   const uint16_t metaRoceSendToPort_{};
   const uint16_t metaRoceBindToPort_{};
   const ReceiveLoops receiveLoops_{ReceiveLoops::RUN};

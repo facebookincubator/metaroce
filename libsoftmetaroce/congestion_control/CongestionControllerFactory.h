@@ -27,10 +27,33 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace libsoftmetaroce {
+
+// Parsed --libsoftmetaroce_cc_algorithm parameters for creating controllers
+// without reparsing.
+struct CongestionControllerSpec {
+  enum class Algorithm : uint8_t {
+    BaselineRcn,
+    Baseline,
+    FastStart,
+    Static,
+  };
+
+  Algorithm algorithm{Algorithm::BaselineRcn};
+  int epsilon{2};
+  int beta{Baseline::kDefaultBeta};
+  uint32_t gammaNumerator{BaselineWithRCN::kDefaultGammaNumerator};
+  uint32_t omegaNs{BaselineWithRCN::kDefaultOmegaNs};
+  int lambda{Baseline::kDefaultLambda};
+  uint16_t staticFwnd{5};
+
+  bool operator==(const CongestionControllerSpec&) const = default;
+};
 
 /**
  * Interface to create CongestionController instance.
@@ -39,19 +62,19 @@ class CongestionControllerFactory {
  public:
   ~CongestionControllerFactory() = default;
 
-  // Build a controller from a --libsoftmetaroce_cc_algorithm spec: an algorithm
-  // name with optional comma-separated constructor args after a colon, e.g.
+  // Parse a --libsoftmetaroce_cc_algorithm spec: an algorithm name with
+  // optional comma-separated constructor args after a colon, e.g.
   // "baseline_rcn", "baseline:2,1", "static:128". Args are positional; an
-  // omitted trailing arg uses that constructor's default. Returns nullptr for
-  // an unknown name, an unparseable or out-of-range arg, or more args than the
-  // algorithm takes -- the gflag validator turns that into a startup ("invalid
-  // argument") error.
-  std::unique_ptr<CongestionController> makeCongestionController(
-      const std::string& spec) {
-    const folly::StringPiece specPiece{spec};
+  // omitted trailing arg uses that constructor's default. Returns std::nullopt
+  // for an unknown name, an unparseable or out-of-range arg, or more args than
+  // the algorithm takes -- the gflag validator turns that into a startup
+  // ("invalid argument") error.
+  [[nodiscard]] static std::optional<CongestionControllerSpec> parseSpec(
+      std::string_view spec) {
+    const folly::StringPiece specPiece{spec.data(), spec.size()};
     folly::StringPiece name = specPiece;
     std::vector<folly::StringPiece> args;
-    if (auto colon = spec.find(':'); colon != std::string::npos) {
+    if (auto colon = spec.find(':'); colon != std::string_view::npos) {
       name = specPiece.subpiece(0, colon);
       // "name:" with no args means "use defaults"; folly::split on "" yields
       // one empty field that fails arg parsing, so only split a non-empty arg
@@ -63,42 +86,79 @@ class CongestionControllerFactory {
     }
     bool ok = true;
     if (name == "baseline_rcn") {
-      auto epsilon = arg<int>(args, 0, 2, ok);
-      auto beta = shiftArg(args, 1, Baseline::kDefaultBeta, ok);
-      auto gammaNumerator =
-          arg<uint32_t>(args, 2, BaselineWithRCN::kDefaultGammaNumerator, ok);
-      auto omegaNs =
-          arg<uint32_t>(args, 3, BaselineWithRCN::kDefaultOmegaNs, ok);
-      auto lambda = shiftArg(args, 4, Baseline::kDefaultLambda, ok);
+      const CongestionControllerSpec parsed{
+          .algorithm = CongestionControllerSpec::Algorithm::BaselineRcn,
+          .epsilon = arg<int>(args, 0, 2, ok),
+          .beta = shiftArg(args, 1, Baseline::kDefaultBeta, ok),
+          .gammaNumerator = arg<uint32_t>(
+              args, 2, BaselineWithRCN::kDefaultGammaNumerator, ok),
+          .omegaNs =
+              arg<uint32_t>(args, 3, BaselineWithRCN::kDefaultOmegaNs, ok),
+          .lambda = shiftArg(args, 4, Baseline::kDefaultLambda, ok),
+      };
       // gammaNumerator divides the qwnd_max computation, so a zero from the
       // spec string is an invalid argument, reported as one rather than
       // reaching the constructor.
-      if (gammaNumerator == 0) {
+      if (parsed.gammaNumerator == 0) {
         ok = false;
       }
-      return (ok && args.size() <= 5)
-          ? std::make_unique<BaselineWithRCN>(
-                epsilon, beta, gammaNumerator, omegaNs, lambda)
-          : nullptr;
+      return (ok && args.size() <= 5) ? std::optional(parsed) : std::nullopt;
     }
     if (name == "baseline") {
-      auto epsilon = arg<int>(args, 0, 2, ok);
-      auto beta = shiftArg(args, 1, Baseline::kDefaultBeta, ok);
-      auto lambda = shiftArg(args, 2, Baseline::kDefaultLambda, ok);
-      return (ok && args.size() <= 3)
-          ? std::make_unique<Baseline>(epsilon, beta, lambda)
-          : nullptr;
+      const CongestionControllerSpec parsed{
+          .algorithm = CongestionControllerSpec::Algorithm::Baseline,
+          .epsilon = arg<int>(args, 0, 2, ok),
+          .beta = shiftArg(args, 1, Baseline::kDefaultBeta, ok),
+          .lambda = shiftArg(args, 2, Baseline::kDefaultLambda, ok),
+      };
+      return (ok && args.size() <= 3) ? std::optional(parsed) : std::nullopt;
     }
     if (name == "faststart") {
-      return args.empty() ? std::make_unique<FastStart>() : nullptr;
+      return args.empty()
+          ? std::optional(
+                CongestionControllerSpec{
+                    .algorithm =
+                        CongestionControllerSpec::Algorithm::FastStart})
+          : std::nullopt;
     }
     if (name == "static") {
-      auto fwnd = arg<uint16_t>(args, 0, 5, ok);
-      return (ok && args.size() <= 1 && fwnd >= 1 && fwnd <= kMaxFwnd)
-          ? std::make_unique<StaticQwnd>(fwnd)
-          : nullptr;
+      const CongestionControllerSpec parsed{
+          .algorithm = CongestionControllerSpec::Algorithm::Static,
+          .staticFwnd = arg<uint16_t>(args, 0, 5, ok),
+      };
+      return (ok && args.size() <= 1 && parsed.staticFwnd >= 1 &&
+              parsed.staticFwnd <= kMaxFwnd)
+          ? std::optional(parsed)
+          : std::nullopt;
     }
-    return nullptr; // unknown algorithm
+    return std::nullopt; // unknown algorithm
+  }
+
+  [[nodiscard]] static std::unique_ptr<CongestionController>
+  makeCongestionController(const CongestionControllerSpec& spec) {
+    switch (spec.algorithm) {
+      case CongestionControllerSpec::Algorithm::BaselineRcn:
+        return std::make_unique<BaselineWithRCN>(
+            spec.epsilon,
+            spec.beta,
+            spec.gammaNumerator,
+            spec.omegaNs,
+            spec.lambda);
+      case CongestionControllerSpec::Algorithm::Baseline:
+        return std::make_unique<Baseline>(spec.epsilon, spec.beta, spec.lambda);
+      case CongestionControllerSpec::Algorithm::FastStart:
+        return std::make_unique<FastStart>();
+      case CongestionControllerSpec::Algorithm::Static:
+        return std::make_unique<StaticQwnd>(spec.staticFwnd);
+    }
+    return nullptr;
+  }
+
+  // Build a controller from a --libsoftmetaroce_cc_algorithm spec string.
+  std::unique_ptr<CongestionController> makeCongestionController(
+      const std::string& spec) {
+    const auto parsed = parseSpec(spec);
+    return parsed ? makeCongestionController(*parsed) : nullptr;
   }
 
  private:

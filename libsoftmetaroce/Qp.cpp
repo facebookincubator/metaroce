@@ -255,7 +255,8 @@ Qp::Qp(
     SharedReceiveQueue* FOLLY_NULLABLE sharedReceiveQueue,
     WatchdogClock watchdogClock,
     QpArbiterIface* FOLLY_NULLABLE ackArbiter,
-    const std::atomic<uint16_t>* FOLLY_NULLABLE localActivePortSet)
+    const std::atomic<uint16_t>* FOLLY_NULLABLE localActivePortSet,
+    uint32_t initialMdevRttNs)
     : retxTimer_(timer),
       arbiter_(arbiter),
       ackArbiter_(ackArbiter),
@@ -270,7 +271,7 @@ Qp::Qp(
       qpRtt_(
           RttEstimate{
               .estRttNs = FLAGS_libsoftmetaroce_initial_est_rtt_us * kNsPerUs,
-              .mdevRttNs = resolveInitialMdevRttNs(),
+              .mdevRttNs = initialMdevRttNs,
           }),
       // Capturing this is safe: a receive post is the only caller, and none
       // can reach a Qp still being constructed.
@@ -684,7 +685,8 @@ void Qp::setupFlows(
     uint32_t txFlowCount,
     uint32_t rxFlowCount,
     Sender& sender,
-    SackRetransmissionConfig sackRetxConfig) {
+    SackRetransmissionConfig sackRetxConfig,
+    uint32_t initialMdevRttNs) {
   if (portPairs_.empty()) {
     throw std::runtime_error("No port pairs");
   }
@@ -756,7 +758,8 @@ void Qp::setupFlows(
         txSocketIds[flowId],
         &retxTimer_,
         portMap[flowId],
-        sackRetxConfig);
+        sackRetxConfig,
+        initialMdevRttNs);
     if (congestionController_) {
       congestionController_->onFlowAdded(flowId);
     } else {

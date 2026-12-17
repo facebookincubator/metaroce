@@ -150,7 +150,8 @@ TxFlow::TxFlow(
     uint16_t socketId,
     Timer* qpRetxTimer,
     uint16_t portPairIdx,
-    SackRetransmissionConfig sackRetxConfig)
+    SackRetransmissionConfig sackRetxConfig,
+    uint32_t initialMdevRttNs)
     : Flow(qp, flowId, socketId, portPairIdx),
       qpRetxTimer_{qpRetxTimer},
       sackRetxConfig_{sackRetxConfig},
@@ -160,7 +161,7 @@ TxFlow::TxFlow(
   retxTimerCallback_ =
       std::make_unique<Timer::Callback>([this]() { onRtoWake(); });
   txState_.rtt.estRttNs = FLAGS_libsoftmetaroce_initial_est_rtt_us * kNsPerUs;
-  txState_.rtt.mdevRttNs = resolveInitialMdevRttNs();
+  txState_.rtt.mdevRttNs = initialMdevRttNs;
 
   VLOG(2) << "TxFlow Initialized, flowId: " << flowId
           << " socketId: " << socketId_

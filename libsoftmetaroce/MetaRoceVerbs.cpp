@@ -542,12 +542,28 @@ MetaRoceVerbs::MetaRoceVerbs(
 MetaRoceVerbs::MetaRoceVerbs(DatagramSocketMaker socketMaker)
     : MetaRoceVerbs(VerbsRuntime{.socketMaker = std::move(socketMaker)}) {}
 
+MetaRoceVerbs::TransportConfig MetaRoceVerbs::TransportConfig::fromFlags() {
+  return {
+      .ccSpec = CongestionControllerFactory::parseSpec(
+          FLAGS_libsoftmetaroce_cc_algorithm),
+      .initialMdevRttNs = resolveInitialMdevRttNs(),
+      .sackRetxConfig =
+          SackRetransmissionConfig{
+              .mode = parseSackRetransmissionMode(
+                          FLAGS_libsoftmetaroce_sack_retransmission_mode)
+                          .value(),
+              .fraction = FLAGS_libsoftmetaroce_sack_retransmission_fraction,
+          },
+  };
+}
+
 MetaRoceVerbs::MetaRoceVerbs(VerbsRuntime runtime)
     : socketMaker_(
           runtime.socketMaker
               ? std::move(runtime.socketMaker)
               : makeSocketMakerFromConfigFile(modifierConfigFilePath())),
       watchdogClock_(std::move(runtime.watchdogClock)),
+      transportConfig_(TransportConfig::fromFlags()),
       metaRoceSendToPort_(
           static_cast<uint16_t>(FLAGS_libsoftmetaroce_send_to_port)),
       metaRoceBindToPort_(
@@ -2127,8 +2143,12 @@ int MetaRoceVerbs::ibv_modify_qp(
           // RTR needs a port pair from IBV_QP_AV to build flows.
           return withErrno(EINVAL);
         }
-        auto cc = ccFactory_.makeCongestionController(
-            FLAGS_libsoftmetaroce_cc_algorithm);
+        if (!transportConfig_.ccSpec.has_value()) {
+          LOG(ERROR) << "invalid congestion control algorithm: "
+                     << FLAGS_libsoftmetaroce_cc_algorithm;
+          return withErrno(EINVAL);
+        }
+        auto cc = ccFactory_.makeCongestionController(*transportConfig_.ccSpec);
         if (cc == nullptr) {
           LOG(ERROR) << "invalid congestion control algorithm: "
                      << FLAGS_libsoftmetaroce_cc_algorithm;
@@ -2142,13 +2162,8 @@ int MetaRoceVerbs::ibv_modify_qp(
               txFlows(),
               rxFlows(),
               *sender_,
-              SackRetransmissionConfig{
-                  .mode = parseSackRetransmissionMode(
-                              FLAGS_libsoftmetaroce_sack_retransmission_mode)
-                              .value(),
-                  .fraction =
-                      FLAGS_libsoftmetaroce_sack_retransmission_fraction,
-              });
+              transportConfig_.sackRetxConfig,
+              transportConfig_.initialMdevRttNs);
         } catch (const folly::AsyncSocketException& e) {
           return withErrno(socketFailureErrno(e, "ibv_modify_qp send socket"));
         } catch (const std::length_error&) {
@@ -2434,7 +2449,8 @@ struct ibv_qp* FOLLY_NULLABLE MetaRoceVerbs::ibv_create_qp(
           sharedReceiveQueue,
           watchdogClock_,
           ackArbiter_.get(),
-          &activePortSet_);
+          &activePortSet_,
+          transportConfig_.initialMdevRttNs);
       const Tag& tag = qp->existingTag(kMetaRoceInitialTag);
       initialTagConfig = {
           .localQpNum = thisQpn,

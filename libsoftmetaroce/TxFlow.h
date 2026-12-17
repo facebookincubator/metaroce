@@ -57,6 +57,8 @@ enum class SackRetransmissionMode {
 struct SackRetransmissionConfig {
   SackRetransmissionMode mode{SackRetransmissionMode::IMMEDIATE};
   double fraction{1.0}; // Threshold multiplier for COUNT/DISTANCE modes
+
+  bool operator==(const SackRetransmissionConfig&) const = default;
 };
 
 std::optional<SackRetransmissionMode> parseSackRetransmissionMode(
@@ -122,7 +124,8 @@ class TxFlow : public Flow {
       uint16_t socketId,
       Timer* qpRetxTimer,
       uint16_t portPairIdx,
-      SackRetransmissionConfig sackRetxConfig = {});
+      SackRetransmissionConfig sackRetxConfig = {},
+      uint32_t initialMdevRttNs = resolveInitialMdevRttNs());
 
   TxFlow(TxFlow&& other) noexcept;
 

@@ -196,4 +196,23 @@ TEST_F(CongestionControllerFactoryTest, MaxFwndFlagRejectsValuesAboveMaxFwnd) {
       << "libsoftmetaroce_max_fwnd must reject values above kMaxFwnd";
 }
 
+TEST_F(CongestionControllerFactoryTest, ParseSpecBuildsAllAlgorithms) {
+  for (const std::string_view specText :
+       {"baseline_rcn:2,1,16,5000,0",
+        "baseline:2,1,0",
+        "faststart",
+        "static:8"}) {
+    SCOPED_TRACE(specText);
+    const auto spec = CongestionControllerFactory::parseSpec(specText);
+    ASSERT_TRUE(spec.has_value())
+        << "parseSpec must accept every valid algorithm specification";
+    auto cc = CongestionControllerFactory::makeCongestionController(*spec);
+    EXPECT_NE(cc, nullptr)
+        << "makeCongestionController must construct a controller from a parsed "
+           "spec";
+  }
+  EXPECT_FALSE(CongestionControllerFactory::parseSpec("unknown").has_value())
+      << "parseSpec must reject an unknown algorithm name";
+}
+
 } // namespace libsoftmetaroce

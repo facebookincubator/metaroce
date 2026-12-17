@@ -163,7 +163,8 @@ class Qp {
       SharedReceiveQueue* FOLLY_NULLABLE sharedReceiveQueue = nullptr,
       WatchdogClock watchdogClock = {},
       QpArbiterIface* FOLLY_NULLABLE ackArbiter = nullptr,
-      const std::atomic<uint16_t>* FOLLY_NULLABLE localActivePortSet = nullptr);
+      const std::atomic<uint16_t>* FOLLY_NULLABLE localActivePortSet = nullptr,
+      uint32_t initialMdevRttNs = resolveInitialMdevRttNs());
 
   explicit Qp(
       uint32_t qpNum,
@@ -181,7 +182,8 @@ class Qp {
       SharedReceiveQueue* FOLLY_NULLABLE sharedReceiveQueue = nullptr,
       WatchdogClock watchdogClock = {},
       QpArbiterIface* FOLLY_NULLABLE ackArbiter = nullptr,
-      const std::atomic<uint16_t>* FOLLY_NULLABLE localActivePortSet = nullptr)
+      const std::atomic<uint16_t>* FOLLY_NULLABLE localActivePortSet = nullptr,
+      uint32_t initialMdevRttNs = resolveInitialMdevRttNs())
       : Qp(qpNum,
            timer,
            arbiter,
@@ -198,7 +200,8 @@ class Qp {
            sharedReceiveQueue,
            std::move(watchdogClock),
            ackArbiter,
-           localActivePortSet) {}
+           localActivePortSet,
+           initialMdevRttNs) {}
 
   // The queue pair keeps a reference to its executor binding. This overload
   // refuses a temporary binding, which is destroyed at the end of the
@@ -551,7 +554,8 @@ class Qp {
       uint32_t txFlowCount,
       uint32_t rxFlowCount,
       Sender& sender,
-      SackRetransmissionConfig sackRetxConfig = {});
+      SackRetransmissionConfig sackRetxConfig = {},
+      uint32_t initialMdevRttNs = resolveInitialMdevRttNs());
 
   void setMtu(uint16_t mtu) {
     mtu_ = mtu;
