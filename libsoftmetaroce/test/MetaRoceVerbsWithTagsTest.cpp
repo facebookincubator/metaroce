@@ -2371,25 +2371,50 @@ TEST_F(TaggedVerbsTest, ServiceLevelCannotChangeOnARunningQp) {
   EXPECT_EQ(verbs_.ibv_destroy_qp(ibvqp), 0);
 }
 
-TEST_F(TaggedVerbsTest, UnchangedServiceLevelUpdateSucceedsOnARunningQp) {
+TEST_F(TaggedVerbsTest, AddressVectorUpdatesAreRefusedAfterRtr) {
   struct ibv_qp* ibvqp = makeQp();
   ASSERT_NE(ibvqp, nullptr);
   const auto baseQpNum = MetaRoceVerbs::qpAndTagToQp(ibvqp->qp_num);
 
-  bringTagToRts(verbs_, ibvqp);
-  ASSERT_EQ(ibvqp->state, IBV_QPS_RTS)
-      << "precondition: the update below is about the running state, so the "
-         "queue pair has to have reached it";
+  struct ibv_qp_attr attr = makeAvAttrWithSl(0);
+  attr.dest_qp_num = MetaRoceVerbs::combineQpAndTag(10, kMetaRoceInitialTag);
+  attr.path_mtu = IBV_MTU_4096;
+  attr.qp_state = IBV_QPS_INIT;
+  ASSERT_EQ(
+      verbs_.ibv_modify_qp(
+          ibvqp,
+          &attr,
+          IBV_QP_DEST_QPN | IBV_QP_AV | IBV_QP_PATH_MTU | IBV_QP_STATE),
+      0)
+      << "precondition: initial INIT configuration must succeed";
+  attr.qp_state = IBV_QPS_RTR;
+  ASSERT_EQ(verbs_.ibv_modify_qp(ibvqp, &attr, IBV_QP_STATE), 0)
+      << "precondition: transitioning to RTR must freeze address vectors";
 
-  struct ibv_qp_attr attr = makeAvAttrWithSl(0, "fc00::2");
-  EXPECT_EQ(verbs_.ibv_modify_qp(ibvqp, &attr, IBV_QP_AV), 0)
-      << "repeating the stored level must stay accepted, or multipath "
-         "bring-up after the first path could not add more";
-  EXPECT_EQ(queriedServiceLevel(verbs_, ibvqp), 0)
-      << "the accepted repeat must leave the stored level where it was";
-  EXPECT_EQ(verbs_.getQpByNum(baseQpNum)->getNumPortPairs(), 2)
-      << "the repeat is an address update like any other, so its new path "
-         "lands beside the bring-up one";
+  // Even when repeating the stored service level, RTR refuses new addresses.
+  attr = makeAvAttrWithSl(0, "fc00::2");
+  errno = 0;
+  EXPECT_EQ(verbs_.ibv_modify_qp(ibvqp, &attr, IBV_QP_AV), EINVAL)
+      << "address vectors freeze at RTR entry, so IBV_QP_AV in RTR must be "
+         "refused";
+  EXPECT_EQ(errno, EINVAL) << "the refusal must reach callers inspecting errno";
+  EXPECT_EQ(verbs_.getQpByNum(baseQpNum)->getNumPortPairs(), 1u)
+      << "a refused RTR address update must leave the port-pair table "
+         "unchanged";
+
+  attr.qp_state = IBV_QPS_RTS;
+  ASSERT_EQ(verbs_.ibv_modify_qp(ibvqp, &attr, IBV_QP_STATE), 0)
+      << "precondition: transitioning to RTS must succeed";
+
+  attr = makeAvAttrWithSl(0, "fc00::3");
+  errno = 0;
+  EXPECT_EQ(verbs_.ibv_modify_qp(ibvqp, &attr, IBV_QP_AV), EINVAL)
+      << "address vectors remain frozen in RTS so port tables cannot "
+         "reallocate while the sender reads them";
+  EXPECT_EQ(errno, EINVAL) << "the refusal must reach callers inspecting errno";
+  EXPECT_EQ(verbs_.getQpByNum(baseQpNum)->getNumPortPairs(), 1u)
+      << "a refused RTS address update must leave the port-pair table "
+         "unchanged";
 
   EXPECT_EQ(verbs_.ibv_destroy_qp(ibvqp), 0);
 }

@@ -1017,7 +1017,8 @@ class Qp {
   // Receiver writes, Sender reads
   std::atomic<uint16_t> remoteActivePortSet_{0};
   uint64_t lastPortDownNs_{0}; // debounce: time any port last went down
-  // The vectors below are storage tables. Topology lives in portPairs_, and
+  // The vectors below are storage tables, frozen once setupFlows() runs so the
+  // sender reads them unlocked. Topology lives in portPairs_, and
   // protocol-visible active-port bits use RemotePort::id.
   std::vector<LocalPort> localPorts_;
   std::vector<RemotePort> remotePorts_;

@@ -612,6 +612,8 @@ void Qp::addPortPair(
     const ibv_gid_entry& entry,
     uint16_t remotePortId,
     const folly::IPAddress& remoteAddr) {
+  CHECK(txFlows_.empty() && rxFlows_.empty())
+      << "port pairs must be configured before setupFlows()";
   // These helpers intern by logical id. That lets multiple pairs share one
   // logical port, while conflicting reuse of an id fails fast.
   const auto [localPortIdx, localInserted] =

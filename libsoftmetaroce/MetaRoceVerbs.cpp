@@ -1940,14 +1940,13 @@ int MetaRoceVerbs::ibv_modify_qp(
   // Attributes below are applied unguarded: a caller driving this queue pair to
   // ERR from another thread mid-setup is a race accepted here, not prevented.
   if (attr_mask & IBV_QP_AV) {
-    const uint8_t serviceLevel = attr->ah_attr.sl;
-    if (serviceLevel > kMaxServiceLevel) {
+    // Address vectors and service levels freeze at RTR entry, when
+    // setupFlows() fixes the port-pair tables for the sender and receiver.
+    if (!isBeforeRtr(loadQpState(*ibvqp))) {
       return withErrno(EINVAL);
     }
-    // The service level freezes at RTR entry; an update repeating the stored
-    // level configures only addresses.
-    if (!isBeforeRtr(loadQpState(*ibvqp)) &&
-        serviceLevel != tag.getServiceLevel()) {
+    const uint8_t serviceLevel = attr->ah_attr.sl;
+    if (serviceLevel > kMaxServiceLevel) {
       return withErrno(EINVAL);
     }
 
