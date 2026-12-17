@@ -494,6 +494,7 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
 
     // Congestion control.
     std::optional<CongestionControllerSpec> ccSpec;
+    uint16_t maxFwnd{0};
 
     // Retransmission and timing.
     uint32_t initialMdevRttNs{0};

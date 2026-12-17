@@ -38,8 +38,12 @@ class Baseline : public FastStart {
  public:
   static constexpr int kDefaultBeta = 1;
   static constexpr int kDefaultLambda = 0;
-  Baseline(int epsilon, int beta, int lambda = kDefaultLambda)
-      : epsilon_(epsilon), beta_(beta), lambda_(lambda) {}
+  Baseline(
+      int epsilon,
+      int beta,
+      int lambda = kDefaultLambda,
+      uint16_t maxFwnd = maxFwndFlag())
+      : FastStart(maxFwnd), epsilon_(epsilon), beta_(beta), lambda_(lambda) {}
   ~Baseline() override = default;
 
   bool eligibleByLowDelay(const AckEvent& event) {

@@ -63,9 +63,11 @@ bool validatePositive(const char* flagname, int32_t value) {
 
 bool validateCcAlgorithm(const char* flagname, const std::string& spec) {
   // Reject an unknown algorithm or malformed args at startup (an invalid CLI
-  // argument) rather than silently falling back to a default.
-  if (libsoftmetaroce::CongestionControllerFactory{}.makeCongestionController(
-          spec) != nullptr) {
+  // argument) rather than silently falling back to a default. Parse without
+  // constructing a controller so flag validation never re-enters the gflags
+  // registry via maxFwndFlag().
+  if (libsoftmetaroce::CongestionControllerFactory::parseSpec(spec)
+          .has_value()) {
     return true;
   }
   LOG(ERROR) << "Invalid value for --" << flagname << ": '" << spec

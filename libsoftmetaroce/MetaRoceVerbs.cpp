@@ -538,6 +538,7 @@ MetaRoceVerbs::TransportConfig MetaRoceVerbs::TransportConfig::fromFlags() {
           libsoftmetaroce_txflows, libsoftmetaroce_txpaths)),
       .ccSpec = CongestionControllerFactory::parseSpec(
           FLAGS_libsoftmetaroce_cc_algorithm),
+      .maxFwnd = maxFwndFlag(),
       .initialMdevRttNs = resolveInitialMdevRttNs(),
       .sackRetxConfig =
           SackRetransmissionConfig{
@@ -2140,7 +2141,8 @@ int MetaRoceVerbs::ibv_modify_qp(
                      << FLAGS_libsoftmetaroce_cc_algorithm;
           return withErrno(EINVAL);
         }
-        auto cc = ccFactory_.makeCongestionController(*transportConfig_.ccSpec);
+        auto cc = ccFactory_.makeCongestionController(
+            *transportConfig_.ccSpec, transportConfig_.maxFwnd);
         if (cc == nullptr) {
           LOG(ERROR) << "invalid congestion control algorithm: "
                      << FLAGS_libsoftmetaroce_cc_algorithm;

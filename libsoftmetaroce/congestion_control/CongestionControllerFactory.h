@@ -135,7 +135,9 @@ class CongestionControllerFactory {
   }
 
   [[nodiscard]] static std::unique_ptr<CongestionController>
-  makeCongestionController(const CongestionControllerSpec& spec) {
+  makeCongestionController(
+      const CongestionControllerSpec& spec,
+      uint16_t maxFwnd) {
     switch (spec.algorithm) {
       case CongestionControllerSpec::Algorithm::BaselineRcn:
         return std::make_unique<BaselineWithRCN>(
@@ -143,11 +145,13 @@ class CongestionControllerFactory {
             spec.beta,
             spec.gammaNumerator,
             spec.omegaNs,
-            spec.lambda);
+            spec.lambda,
+            maxFwnd);
       case CongestionControllerSpec::Algorithm::Baseline:
-        return std::make_unique<Baseline>(spec.epsilon, spec.beta, spec.lambda);
+        return std::make_unique<Baseline>(
+            spec.epsilon, spec.beta, spec.lambda, maxFwnd);
       case CongestionControllerSpec::Algorithm::FastStart:
-        return std::make_unique<FastStart>();
+        return std::make_unique<FastStart>(maxFwnd);
       case CongestionControllerSpec::Algorithm::Static:
         return std::make_unique<StaticQwnd>(spec.staticFwnd);
     }
@@ -158,7 +162,13 @@ class CongestionControllerFactory {
   std::unique_ptr<CongestionController> makeCongestionController(
       const std::string& spec) {
     const auto parsed = parseSpec(spec);
-    return parsed ? makeCongestionController(*parsed) : nullptr;
+    if (!parsed) {
+      return nullptr;
+    }
+    if (parsed->algorithm == CongestionControllerSpec::Algorithm::Static) {
+      return std::make_unique<StaticQwnd>(parsed->staticFwnd);
+    }
+    return makeCongestionController(*parsed, maxFwndFlag());
   }
 
  private:

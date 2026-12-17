@@ -17,6 +17,7 @@
 #pragma once
 
 #include <gflags/gflags_declare.h>
+#include <glog/logging.h>
 
 #include <folly/container/F14Map.h>
 #include <libsoftmetaroce/congestion_control/CongestionController.h>
@@ -41,7 +42,12 @@ class FastStart : public CongestionController {
  public:
   static constexpr int kDefaultQwndMax = 2 << 16;
 
-  FastStart() {}
+  explicit FastStart(uint16_t maxFwnd) : maxFwnd_{maxFwnd} {
+    CHECK_GT(maxFwnd_, 0) << "maxFwnd must be positive";
+  }
+  FastStart()
+      // Standalone default; MetaRoceVerbs supplies TransportConfig::maxFwnd.
+      : FastStart(maxFwndFlag()) {}
   ~FastStart() override = default;
 
   void onPacketSent(uint16_t flowId) override {
@@ -70,9 +76,6 @@ class FastStart : public CongestionController {
   void onPacketLoss(uint16_t /* flowId */, const LossEvent&) override {}
 
   void onFlowAdded(uint16_t flowId) override {
-    // Resolution throws on disagreeing flag names, so a flow exists only once
-    // its window bound does.
-    maxFwnd_ = maxFwndFlag();
     flowIdToFlowState_.emplace(flowId, FlowState{});
   }
 
@@ -180,7 +183,7 @@ class FastStart : public CongestionController {
   // Configuration.
   const uint16_t kFastStartBurst{
       static_cast<uint16_t>(FLAGS_libsoftmetaroce_fast_start_burst)};
-  uint16_t maxFwnd_{0};
+  const uint16_t maxFwnd_;
 
   // Consecutive packets the sender wants per visit to a flow; applies only
   // after every flow holds its opening fast-start burst.

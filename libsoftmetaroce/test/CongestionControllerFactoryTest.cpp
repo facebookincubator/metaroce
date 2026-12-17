@@ -206,13 +206,63 @@ TEST_F(CongestionControllerFactoryTest, ParseSpecBuildsAllAlgorithms) {
     const auto spec = CongestionControllerFactory::parseSpec(specText);
     ASSERT_TRUE(spec.has_value())
         << "parseSpec must accept every valid algorithm specification";
-    auto cc = CongestionControllerFactory::makeCongestionController(*spec);
+    auto cc = CongestionControllerFactory::makeCongestionController(*spec, 128);
     EXPECT_NE(cc, nullptr)
         << "makeCongestionController must construct a controller from a parsed "
            "spec";
   }
   EXPECT_FALSE(CongestionControllerFactory::parseSpec("unknown").has_value())
       << "parseSpec must reject an unknown algorithm name";
+}
+
+TEST_F(
+    CongestionControllerFactoryTest,
+    ParsedSpecAppliesResolvedMaxFwndWithoutRequerying) {
+  gflags::FlagSaver flagSaver;
+  constexpr uint16_t kResolvedMaxFwnd = 7;
+
+  for (const std::string_view specText :
+       {"baseline_rcn:2,1,16,5000,0", "baseline:2,1,0", "faststart"}) {
+    SCOPED_TRACE(specText);
+    const auto spec = CongestionControllerFactory::parseSpec(specText);
+    ASSERT_TRUE(spec.has_value())
+        << "precondition: parseSpec must accept a valid algorithm spec";
+    auto cc = CongestionControllerFactory::makeCongestionController(
+        *spec, kResolvedMaxFwnd);
+    ASSERT_NE(cc, nullptr);
+    cc->onFlowAdded(0);
+    for (uint16_t sent = 0; sent < kResolvedMaxFwnd; ++sent) {
+      ASSERT_GT(cc->getAvailableWindowSize(0), 0u)
+          << "precondition: fast start must permit sends up to the supplied "
+             "maxFwnd cap";
+      cc->onPacketSent(0);
+    }
+    EXPECT_EQ(cc->getAvailableWindowSize(0), 0u)
+        << "a controller built with a resolved maxFwnd must cap fast start at "
+           "that bound rather than re-reading the default flag";
+  }
+}
+
+TEST_F(
+    CongestionControllerFactoryTest,
+    StaticControllerStringOverloadSkipsMaxFwndFlagLookup) {
+  gflags::FlagSaver flagSaver;
+  // Disagreeing aliases cause maxFwndFlag() to throw; static:N must not query
+  // maxFwndFlag() at all.
+  ASSERT_FALSE(
+      gflags::SetCommandLineOption("libsoftmetaroce_max_fwnd", "64").empty())
+      << "precondition: max_fwnd flag must accept 64";
+  ASSERT_FALSE(
+      gflags::SetCommandLineOption("libsoftmetaroce_max_pwnd", "32").empty())
+      << "precondition: max_pwnd flag must accept 32";
+
+  CongestionControllerFactory factory;
+  auto cc = factory.makeCongestionController("static:8");
+  ASSERT_NE(cc, nullptr)
+      << "static:8 must construct without querying max_fwnd/max_pwnd";
+  cc->onFlowAdded(0);
+  EXPECT_EQ(cc->getAvailableWindowSize(0), 8u)
+      << "static:8 must use the window from its spec string";
 }
 
 } // namespace libsoftmetaroce

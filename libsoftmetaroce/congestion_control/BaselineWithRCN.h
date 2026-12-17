@@ -42,8 +42,9 @@ class BaselineWithRCN : public Baseline {
       int beta,
       uint32_t gammaNumerator = kDefaultGammaNumerator,
       uint32_t omegaNs = kDefaultOmegaNs,
-      int lambda = kDefaultLambda)
-      : Baseline(epsilon, beta, lambda),
+      int lambda = kDefaultLambda,
+      uint16_t maxFwnd = maxFwndFlag())
+      : Baseline(epsilon, beta, lambda, maxFwnd),
         gammaNumerator_(gammaNumerator),
         omegaNs_(omegaNs) {
     // The factory rejects a zero before constructing, so reaching here with one
