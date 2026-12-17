@@ -266,6 +266,12 @@ class TxFlow : public Flow {
 
   void disableAndNotifyCongestionControl();
 
+  [[nodiscard]] Wqe* FOLLY_NULLABLE liveRetxWqeOrAbandon(
+      uint16_t fsn,
+      TxState::TrackerState& ts,
+      std::bitset<kMetaRoceTagCount>& tagsWithAbandonedFrames,
+      const Tag::ScopedLock& tagGuard,
+      const SndCurWriteLock& sndCurHeld);
   [[nodiscard]] bool enqueueRetxOrAbandonFrame(
       uint16_t fsn,
       TxState::TrackerState& ts,

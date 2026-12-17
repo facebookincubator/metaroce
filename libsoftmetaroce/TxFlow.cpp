@@ -1396,29 +1396,25 @@ uint16_t TxFlow::retireResolvedFramesAtWindowHead(
   return abandonedCount;
 }
 
-bool TxFlow::enqueueRetxOrAbandonFrame(
+Wqe* FOLLY_NULLABLE TxFlow::liveRetxWqeOrAbandon(
     uint16_t fsn,
     TxState::TrackerState& ts,
-    uint32_t retxRateHints,
-    bool isTimeout,
     std::bitset<kMetaRoceTagCount>& tagsWithAbandonedFrames,
+    const Tag::ScopedLock& tagGuard,
     const SndCurWriteLock& /*sndCurHeld*/) {
-  Tag& tag = qp_.existingTag(ts.id.tagNum);
-  auto tagGuard = tag.scopedLock();
-
   // A Tag marked for deletion still retransmits its outstanding frames. The
   // Tag stays until the QP is torn down.
   //
   // Tested before any use of ts.id.wqe, which may already have completed
   // and been freed once its frame is resolved.
   if (ts.isResolved()) {
-    return false;
+    return nullptr;
   }
 
   // Unacknowledged, so this frame is unresolved and its WQE still alive.
   // Only the frame: a read's response posns have state of their own.
   Wqe& retxWqe = *CHECK_NOTNULL(ts.id.wqe);
-  if (tag.mustStopRetransmitting(retxWqe, tagGuard)) {
+  if (tagGuard.tag().mustStopRetransmitting(retxWqe, tagGuard)) {
     VLOG(1) << "Abandoning frame qp: " << qp_.getLocalQpNum() << " fsn: " << fsn
             << " Tag: " << (uint32_t)ts.id.tagNum
             << " msn: " << retxWqe.getMsn().value_or(-1)
@@ -1426,8 +1422,26 @@ bool TxFlow::enqueueRetxOrAbandonFrame(
     retxWqe.abandonFrame(ts.id.posn);
     ts.state = FsnState::ABANDONED;
     tagsWithAbandonedFrames.set(ts.id.tagNum);
+    return nullptr;
+  }
+  return &retxWqe;
+}
+
+bool TxFlow::enqueueRetxOrAbandonFrame(
+    uint16_t fsn,
+    TxState::TrackerState& ts,
+    uint32_t retxRateHints,
+    bool isTimeout,
+    std::bitset<kMetaRoceTagCount>& tagsWithAbandonedFrames,
+    const SndCurWriteLock& sndCurHeld) {
+  Tag& tag = qp_.existingTag(ts.id.tagNum);
+  auto tagGuard = tag.scopedLock();
+  Wqe* const retxWqePtr = liveRetxWqeOrAbandon(
+      fsn, ts, tagsWithAbandonedFrames, tagGuard, sndCurHeld);
+  if (retxWqePtr == nullptr) {
     return false;
   }
+  Wqe& retxWqe = *retxWqePtr;
 
   // A blocked msn still retransmits: either answer retires the frame.
   if (isBlockedMsn(tag, retxWqe.getMsn().value())) {
