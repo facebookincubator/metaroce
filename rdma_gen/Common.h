@@ -209,6 +209,7 @@ struct Params {
   // error reporting. Use 0-6 for a finite limit.
   uint8_t rnr_retry = 7;
   uint8_t retry_cnt = 7;
+  uint32_t qp_rate_limit_gbps = 0;
   bool single_cq_thread = false;
   int cq_pcq_depth = 10;
   uint32_t writes_before_imm = 0; // only used for write immediate operation
@@ -264,6 +265,7 @@ struct Params {
         .min_rnr_timer = min_rnr_timer,
         .rnr_retry = rnr_retry,
         .retry_cnt = retry_cnt,
+        .qp_rate_limit_gbps = qp_rate_limit_gbps,
         .service_level = service_level,
         .psn = psn,
         .verbs_mode = verbs_mode,

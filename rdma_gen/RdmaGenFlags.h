@@ -48,6 +48,7 @@ DECLARE_uint32(writes_before_imm);
 DECLARE_uint32(min_rnr_timer);
 DECLARE_uint32(rnr_retry);
 DECLARE_uint32(retry_cnt);
+DECLARE_uint32(qp_rate_limit_gbps);
 DECLARE_uint32(psn);
 DECLARE_bool(use_qpt_driver);
 DECLARE_bool(use_huge_pages);
@@ -93,6 +94,8 @@ namespace facebook::neteng::ai::rdma_gen {
 // Default value for FLAGS_qp_cap, defined here so that the DEFINE_uint32
 // site in RdmaGenFlags.cpp and validation code share a single source of truth.
 constexpr uint32_t kDefaultQpCap = 1;
+
+constexpr uint32_t kKbpsPerGbps = 1'000'000;
 
 /**
  * Helper function to check if a command-line flag was explicitly set by the

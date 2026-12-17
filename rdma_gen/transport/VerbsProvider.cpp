@@ -27,6 +27,7 @@
 #include <limits>
 #include <set>
 #include "rdma_gen/Common.h"
+#include "rdma_gen/RdmaGenFlags.h"
 
 namespace facebook::neteng::ai::rdma_gen {
 
@@ -522,7 +523,27 @@ bool VerbsPeer::modifyRcQpRTS() {
   attr.max_rd_atomic = ctx_settings_.max_rd; // Affect read throughput
 
   auto ret = verbs_->ibv_modify_qp(qp_, &attr, attr_mask);
-  return confirmQpModifiedToState(ret, IBV_QPS_RTS, "RTS");
+  if (!confirmQpModifiedToState(ret, IBV_QPS_RTS, "RTS")) {
+    return false;
+  }
+  if (ctx_settings_.qp_rate_limit_gbps == 0) {
+    return true;
+  }
+
+  struct ibv_qp_rate_limit_attr rate_attr{};
+  rate_attr.rate_limit = ctx_settings_.qp_rate_limit_gbps * kKbpsPerGbps;
+  ret = verbs_->ibv_modify_qp_rate_limit(qp_, &rate_attr);
+  if (ret != 0) {
+    LOG(ERROR) << fmt::format(
+        "Failed to rate limit QP: [{}] QP-NUM: {} to {} Gbps, ret: {} {}",
+        creation_index_,
+        qp_->qp_num,
+        ctx_settings_.qp_rate_limit_gbps,
+        ret,
+        folly::errnoStr(ret));
+    return false;
+  }
+  return true;
 }
 
 bool VerbsPeer::modifyRcQpErr() {

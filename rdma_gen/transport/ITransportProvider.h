@@ -39,6 +39,7 @@ struct ContextCreationParams {
   uint8_t min_rnr_timer{0};
   uint8_t rnr_retry{7};
   uint8_t retry_cnt{7};
+  uint32_t qp_rate_limit_gbps{0};
   uint8_t service_level{0};
 
   // Packed transport sequence value. MetaRoCE interprets this as

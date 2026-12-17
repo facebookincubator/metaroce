@@ -15,6 +15,7 @@
  */
 
 #include <gflags/gflags.h>
+#include <cstdint>
 
 #include "RdmaGenFlags.h"
 
@@ -108,6 +109,14 @@ DEFINE_uint32(
 // retry_cnt is a 3-bit IB field, so 7 is the maximum legal value.
 DEFINE_validator(retry_cnt, [](const char* _, const uint32_t value) {
   return value <= 7;
+});
+DEFINE_uint32(
+    qp_rate_limit_gbps,
+    0,
+    "Per-QP send rate limit in Gbps. 0 leaves provider pacing unchanged.");
+// The rate must fit ibv_qp_rate_limit_attr's uint32 kbps field.
+DEFINE_validator(qp_rate_limit_gbps, [](const char* _, const uint32_t value) {
+  return value <= UINT32_MAX / facebook::neteng::ai::rdma_gen::kKbpsPerGbps;
 });
 DEFINE_uint32(
     psn,

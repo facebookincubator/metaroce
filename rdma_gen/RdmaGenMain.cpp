@@ -51,6 +51,7 @@ Params buildParamsFromFlags() {
        .min_rnr_timer = static_cast<uint8_t>(FLAGS_min_rnr_timer),
        .rnr_retry = static_cast<uint8_t>(FLAGS_rnr_retry),
        .retry_cnt = static_cast<uint8_t>(FLAGS_retry_cnt),
+       .qp_rate_limit_gbps = FLAGS_qp_rate_limit_gbps,
        .writes_before_imm = FLAGS_writes_before_imm,
        .num_completions_expected = FLAGS_num_completions_expected,
        .validate_immediate_data = FLAGS_validate_immediate_data,
