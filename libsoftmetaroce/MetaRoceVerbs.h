@@ -485,8 +485,8 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
   const WatchdogClock watchdogClock_;
 
   // Transport settings shared across every QP on this instance, grouped by
-  // subsystem (congestion control, retransmission and timing). Captured once
-  // at construction to avoid per-QP gflags registry queries and string parsing.
+  // subsystem (congestion control, retransmission and timing). Captured at
+  // construction and verified once before publishing the first QP.
   struct TransportConfig {
     // Congestion control.
     std::optional<CongestionControllerSpec> ccSpec;
@@ -500,8 +500,11 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
     [[nodiscard]] static TransportConfig fromFlags();
   };
 
-  // Configuration.
-  const TransportConfig transportConfig_;
+  // Configuration. transportConfig_ and transportConfigFinalized_ are written
+  // at most once under qpNumToQp_'s write lock before the first QP is
+  // published; every subsequent QP lookup synchronizes with that lock.
+  TransportConfig transportConfig_;
+  bool transportConfigFinalized_{false};
   const uint16_t metaRoceSendToPort_{};
   const uint16_t metaRoceBindToPort_{};
   const ReceiveLoops receiveLoops_{ReceiveLoops::RUN};

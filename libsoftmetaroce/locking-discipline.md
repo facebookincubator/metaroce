@@ -16,7 +16,7 @@ around `Tag`, `TagSet`, `TxFlow`, or QP teardown.
 | `Tag::pendingReceives_` | `folly::Synchronized` r/w lock | the receives waiting by csn (`receivesByCsn`) and the dedicated-queue RNR-Cancel request (`rnrCancelRequested`); receive lookup and request recording are atomic with receive insertion and request clearing | per-Tag (fine) |
 | `Tag::msnSpan_` | `folly::Synchronized` r/w lock | the msn span: the posted send-WQE map and the three cursors that bound it (`nextMsn`, `inOrderCompletedMsn`, `inOrderRetiredMsn`) | per-Tag (fine) |
 | `sndCur` | `folly::Synchronized` wlock in `TxFlow` | the send cursor / transmit state, including the flow RTT estimator and its sample-initialization state | per-flow -- one per `TxFlow`, so holding it excludes no work on a sibling flow of the same QP |
-| `qpNumToQp_` | `folly::Synchronized` r/w lock in `MetaRoceVerbs` | the `qpNum -> Qp` map | process-wide |
+| `qpNumToQp_` | `folly::Synchronized` r/w lock in `MetaRoceVerbs` | the `qpNum -> Qp` map and one-shot first-QP `transportConfig_` finalization | process-wide |
 | `Qp::txStateLock_` | plain mutex (`lockForInlineAckApply`) | a QP's whole transmit state against two writers, when a receiver applies ACKs inline instead of handing them to the sender. Engaged only in that mode | per-QP (coarse) |
 | `SynchronizedCongestionController::box_` | plain mutex in a `folly::Synchronized` | the congestion controller's mutable state | per-QP |
 | `CompletionQueue::admission_` | plain mutex (`std::scoped_lock`) | the completion queue's depth check and placement together, so two queue pairs sharing one queue cannot both take the last entry | per-CompletionQueue |

@@ -2398,6 +2398,7 @@ struct ibv_qp* FOLLY_NULLABLE MetaRoceVerbs::ibv_create_qp(
   auto freeIbvQp = folly::makeGuard([ibvQp] { free(ibvQp); });
 
   AppliedTagConfig initialTagConfig{};
+  bool transportConfigChanged = false;
   {
     // Hold the map lock across allocate-and-insert so two creators cannot claim
     // the same number and a number freed by a concurrent destroy is seen here.
@@ -2432,6 +2433,14 @@ struct ibv_qp* FOLLY_NULLABLE MetaRoceVerbs::ibv_create_qp(
         .cond = pthread_cond_t(),
         .events_completed = 0};
     try {
+      // Verify once before publishing the first QP so callers that mutate
+      // flags between MetaRoceVerbs construction and first QP creation still
+      // take effect while emitting a deprecation warning.
+      TransportConfig effectiveConfig = transportConfig_;
+      if (!transportConfigFinalized_) {
+        effectiveConfig = TransportConfig::fromFlags();
+        transportConfigChanged = (effectiveConfig != transportConfig_);
+      }
       auto qp = std::make_unique<Qp>(
           thisQpn,
           timer_,
@@ -2450,7 +2459,7 @@ struct ibv_qp* FOLLY_NULLABLE MetaRoceVerbs::ibv_create_qp(
           watchdogClock_,
           ackArbiter_.get(),
           &activePortSet_,
-          transportConfig_.initialMdevRttNs);
+          effectiveConfig.initialMdevRttNs);
       const Tag& tag = qp->existingTag(kMetaRoceInitialTag);
       initialTagConfig = {
           .localQpNum = thisQpn,
@@ -2459,6 +2468,10 @@ struct ibv_qp* FOLLY_NULLABLE MetaRoceVerbs::ibv_create_qp(
           .receiveCsn = tag.getNextRxCsn(),
           .sendMsn = tag.getNextMsn()};
       lockedQpMap->insert({thisQpn, std::move(qp)});
+      if (!transportConfigFinalized_) {
+        transportConfig_ = effectiveConfig;
+        transportConfigFinalized_ = true;
+      }
     } catch (const std::bad_alloc&) {
       return nullSettingErrno(ENOMEM);
     } catch (...) {
@@ -2468,6 +2481,14 @@ struct ibv_qp* FOLLY_NULLABLE MetaRoceVerbs::ibv_create_qp(
     containLogFailure([&] {
       VLOG(1) << "Created QP: " << thisQpn
               << " with initial Tag: " << (uint32_t)kMetaRoceInitialTag;
+    });
+  }
+  if (transportConfigChanged) {
+    containLogFailure([&] {
+      LOG(WARNING)
+          << "MetaRoceVerbs configuration has changed at runtime, unlike what "
+             "gflags expects; this is unsupported and will be removed in the "
+             "future.";
     });
   }
   releaseSharedReceiveQueue.dismiss();

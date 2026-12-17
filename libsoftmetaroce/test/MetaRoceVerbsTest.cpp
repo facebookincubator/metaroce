@@ -16,6 +16,7 @@
 
 #include <fmt/core.h>
 #include <gflags/gflags.h>
+#include <glog/logging.h>
 #include <gtest/gtest.h>
 #include <libsoftmetaroce/MetaRoceVerbs.h>
 #include <libsoftmetaroce/QpState.h>
@@ -7280,6 +7281,133 @@ TEST(MetaRoceVerbsTest, SackRetransmissionFractionRejectsOutOfRangeValues) {
           "libsoftmetaroce_sack_retransmission_fraction", "nan")
           .empty())
       << "NaN reordering tolerance must fail flag validation";
+}
+
+TEST(MetaRoceVerbsTest, FirstQpRefreshesPostConstructionOverridesOnceAndWarns) {
+  gflags::FlagSaver flagSaver;
+  const auto makeSocket = [](folly::EventBase* evb) -> SocketWithModifier {
+    return {std::make_unique<NiceMock<MockUDPSocket>>(evb), nullptr};
+  };
+  struct WarningCollector : public google::LogSink {
+    void send(
+        google::LogSeverity severity,
+        const char* /*full_filename*/,
+        const char* /*base_filename*/,
+        int /*line*/,
+        const struct ::tm* /*tm_time*/,
+        const char* message,
+        size_t message_len) override {
+      if (severity == google::GLOG_WARNING) {
+        std::string msg(message, message_len);
+        if (msg.find("MetaRoceVerbs configuration has changed at runtime") !=
+            std::string::npos) {
+          warnings.push_back(std::move(msg));
+        }
+      }
+    }
+    std::vector<std::string> warnings;
+  };
+  WarningCollector collector;
+  google::AddLogSink(&collector);
+  auto removeSink =
+      folly::makeGuard([&] { google::RemoveLogSink(&collector); });
+
+  struct LiveQp {
+    struct ibv_cq* cq{nullptr};
+    struct ibv_pd* pd{nullptr};
+    struct ibv_qp* ibvqp{nullptr};
+    Qp* qp{nullptr};
+  };
+  auto bringQpToRtr = [](MetaRoceVerbs& verbs) -> LiveQp {
+    LiveQp out;
+    struct ibv_context context{};
+    out.cq = verbs.ibv_create_cq(&context, 10, nullptr, nullptr, 0);
+    EXPECT_NE(out.cq, nullptr);
+    out.pd = verbs.ibv_alloc_pd(&context);
+    EXPECT_NE(out.pd, nullptr);
+    struct ibv_qp_init_attr initAttr{};
+    initAttr.send_cq = out.cq;
+    initAttr.recv_cq = out.cq;
+    out.ibvqp = verbs.ibv_create_qp(out.pd, &initAttr);
+    EXPECT_NE(out.ibvqp, nullptr);
+    struct ibv_qp_attr attr{};
+    const auto remote = folly::IPAddressV6("fc00::1");
+    std::memcpy(attr.ah_attr.grh.dgid.raw, remote.toBinary().data(), 16);
+    attr.dest_qp_num = MetaRoceVerbs::combineQpAndTag(10, kMetaRoceInitialTag);
+    attr.path_mtu = IBV_MTU_2048;
+    attr.qp_state = IBV_QPS_INIT;
+    EXPECT_EQ(
+        verbs.ibv_modify_qp(
+            out.ibvqp,
+            &attr,
+            IBV_QP_DEST_QPN | IBV_QP_AV | IBV_QP_PATH_MTU | IBV_QP_STATE),
+        0)
+        << "precondition: transitioning the QP to INIT must succeed";
+    attr.qp_state = IBV_QPS_RTR;
+    EXPECT_EQ(verbs.ibv_modify_qp(out.ibvqp, &attr, IBV_QP_STATE), 0)
+        << "precondition: transitioning the QP to RTR must succeed";
+    out.qp = verbs.getQpByNum(MetaRoceVerbs::qpAndTagToQp(out.ibvqp->qp_num));
+    return out;
+  };
+  auto tearDown = [](MetaRoceVerbs& verbs, const LiveQp& live) {
+    EXPECT_EQ(verbs.ibv_destroy_qp(live.ibvqp), 0);
+    EXPECT_EQ(verbs.ibv_dealloc_pd(live.pd), 0);
+    EXPECT_EQ(verbs.ibv_destroy_cq(live.cq), 0);
+  };
+
+  ASSERT_FALSE(
+      gflags::SetCommandLineOption("libsoftmetaroce_slow_receiver", "false")
+          .empty())
+      << "precondition: slow_receiver flag must accept false";
+  ASSERT_FALSE(
+      gflags::SetCommandLineOption(
+          "libsoftmetaroce_initial_mdev_rtt_us", "2000")
+          .empty())
+      << "precondition: initial_mdev_rtt_us flag must accept 2000";
+  MetaRoceVerbs verbs(makeSocket);
+
+  // A failed create before any QP is published must not finalize the snapshot.
+  struct ibv_pd unregisteredPd{};
+  struct ibv_qp_init_attr invalidInit{};
+  EXPECT_EQ(verbs.ibv_create_qp(&unregisteredPd, &invalidInit), nullptr)
+      << "precondition: ibv_create_qp with an unregistered PD must fail";
+
+  ASSERT_FALSE(
+      gflags::SetCommandLineOption(
+          "libsoftmetaroce_initial_mdev_rtt_us", "7000")
+          .empty())
+      << "precondition: initial_mdev_rtt_us flag must accept 7000";
+  const LiveQp firstQp = bringQpToRtr(verbs);
+  ASSERT_NE(firstQp.qp, nullptr);
+  ASSERT_NE(firstQp.qp->getTxFlowById(0), nullptr);
+  EXPECT_EQ(firstQp.qp->getQpRttEstimate().mdevRttNs, 7'000'000u)
+      << "the first QP must pick up the post-construction flag override";
+  EXPECT_EQ(
+      firstQp.qp->getTxFlowById(0)->getTxState().rtt.mdevRttNs, 7'000'000u)
+      << "the first QP's transmit flows must share the refreshed snapshot";
+  EXPECT_EQ(collector.warnings.size(), 1u)
+      << "a post-construction config change must emit exactly one warning at "
+         "first QP creation";
+
+  ASSERT_FALSE(
+      gflags::SetCommandLineOption(
+          "libsoftmetaroce_initial_mdev_rtt_us", "15000")
+          .empty())
+      << "precondition: initial_mdev_rtt_us flag must accept 15000";
+  const LiveQp secondQp = bringQpToRtr(verbs);
+  ASSERT_NE(secondQp.qp, nullptr);
+  ASSERT_NE(secondQp.qp->getTxFlowById(0), nullptr);
+  EXPECT_EQ(secondQp.qp->getQpRttEstimate().mdevRttNs, 7'000'000u)
+      << "later QPs must retain the first-QP snapshot rather than re-reading "
+         "flags";
+  EXPECT_EQ(
+      secondQp.qp->getTxFlowById(0)->getTxState().rtt.mdevRttNs, 7'000'000u)
+      << "later QPs' transmit flows must retain the first-QP snapshot";
+  EXPECT_EQ(collector.warnings.size(), 1u)
+      << "creating later QPs must not emit another configuration warning";
+
+  tearDown(verbs, secondQp);
+  tearDown(verbs, firstQp);
 }
 
 } // namespace libsoftmetaroce
