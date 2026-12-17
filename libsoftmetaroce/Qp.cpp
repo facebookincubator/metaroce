@@ -1000,6 +1000,9 @@ void Qp::clearHrnrBlock() {
   if (hrnrState_ == HrnrState::NORMAL_TX) {
     return;
   }
+  for (auto& txFlow : txFlows_) {
+    txFlow.exemptOutstandingFramesFromLossReports();
+  }
   setHrnrState(HrnrState::NORMAL_TX);
   if (hrnrTimerCallback_) {
     retxTimer_.cancelCallback(hrnrTimerCallback_.get());

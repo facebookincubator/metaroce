@@ -395,7 +395,7 @@ std::unique_ptr<DataPacket> TxFlow::tryGetRetransmissionPacket(
               << " fsn: " << fsn << " which the tracker no longer holds";
       continue;
     }
-    const auto& trackerEntry = txState_.tracker.at(*offsetInTracker);
+    auto& trackerEntry = txState_.tracker.at(*offsetInTracker);
     if (trackerEntry.isResolved()) {
       VLOG(2) << "Dropping queued retx packet for qp: " << qp_.getLocalQpNum()
               << " fsn: " << fsn << " whose frame is already resolved";
@@ -419,6 +419,19 @@ std::unique_ptr<DataPacket> TxFlow::tryGetRetransmissionPacket(
       continue;
     }
 
+    bool batchFull = false;
+    if (!trackerEntry.lossAccounted && qp_.congestionController_ &&
+        qp_.getHrnrState() == HrnrState::NORMAL_TX) {
+      trackerEntry.lossAccounted = true;
+      auto& pending = retxPacket->getDataHeader().getIsTimeout()
+          ? txState_.chargedRtoLosses
+          : txState_.chargedOutOfOrderLosses;
+      batchFull = ++pending == std::numeric_limits<uint16_t>::max();
+    }
+    if (batchFull || retxPktsToSend_.rlock()->empty()) {
+      reportSelectedLosses(sndCurHeld);
+    }
+
     resetRtoExpiryAndArmIfSooner(sndCurHeld);
     retxPacket->getDataHeader().setTimestamp(nonZeroWireTimestamp(getNowNs()));
     VLOG(1) << "Sending retx packet for qp: " << qp_.getLocalQpNum()
@@ -429,7 +442,34 @@ std::unique_ptr<DataPacket> TxFlow::tryGetRetransmissionPacket(
 
     return retxPacket;
   }
+  reportSelectedLosses(sndCurHeld);
   return nullptr;
+}
+
+void TxFlow::purgeRetxPktsToSend() {
+  auto lockedSndCur = txState_.sndCur.wlock();
+  retxPktsToSend_.wlock()->clear();
+  reportSelectedLosses(lockedSndCur);
+}
+
+void TxFlow::reportSelectedLosses(const SndCurWriteLock& /*sndCurHeld*/) {
+  if ((txState_.chargedOutOfOrderLosses == 0 &&
+       txState_.chargedRtoLosses == 0) ||
+      qp_.getHrnrState() != HrnrState::NORMAL_TX) {
+    return;
+  }
+  using LossType = CongestionController::LossEvent::LossType;
+  for (auto [charged, lossType] :
+       {std::pair{&txState_.chargedOutOfOrderLosses, LossType::OutOfOrder},
+        std::pair{&txState_.chargedRtoLosses, LossType::RTO}}) {
+    if (*charged > 0 && qp_.congestionController_) {
+      qp_.congestionController_->onPacketLoss(
+          flowId_,
+          CongestionController::LossEvent{
+              .numLostPackets = *charged, .lossType = lossType});
+    }
+    *charged = 0;
+  }
 }
 
 std::unique_ptr<struct EgressPacket> TxFlow::tryGetNewPacketFromWqe() {
@@ -573,7 +613,9 @@ std::unique_ptr<DataPacket> TxFlow::getNextPacketToSendFromWqe(
 
   // holding sndCur write lock
   txState_.tracker.push_back(
-      {PacketId(&wqe, tagNum, posn, sendPayloadSize), FsnState::UNACKED});
+      {PacketId(&wqe, tagNum, posn, sendPayloadSize),
+       FsnState::UNACKED,
+       false});
 
   resetRtoExpiryAndArmIfSooner(sndCurHeld);
 
@@ -604,6 +646,15 @@ std::unique_ptr<DataPacket> TxFlow::getNextPacketToSendFromWqe(
   txState_.maxInflightFsns = std::max(txState_.maxInflightFsns, inflightFsns);
   return dataPacket;
 } // getNextPacketToSendFromWqe
+
+void TxFlow::exemptOutstandingFramesFromLossReports() {
+  const auto lockedSndCur = txState_.sndCur.wlock();
+  for (auto& entry : txState_.tracker) {
+    if (entry.isUnacked()) {
+      entry.lossAccounted = true;
+    }
+  }
+}
 
 void TxFlow::processHrnrPacket(const AckHeader& hrnr) {
   qp_.incrementHrnrPacketsReceived();
@@ -688,7 +739,7 @@ void TxFlow::processNakFlowIdError(SndCurWriteLock sndCurHeld) {
         numReleasedForRetry++;
       }
     }
-    disableAndNotifyCongestionControl();
+    disableAndNotifyCongestionControl(lockedSndCur);
     // Destroy the retransmission timer to prevent further retransmissions
     destroyRetransmissionTimer();
     // Do not process these tracker entries again if we see another
@@ -1299,16 +1350,8 @@ void TxFlow::processAckPacket(const AckHeader& ack, uint32_t nowNs) {
   }
   if (partialRto ? !newlyAckedPkts.empty()
                  : shouldSackRetransmit || numPosnDeallocated > 0) {
-    auto retxCount = prepareRetxPacketsIfAny(
+    prepareRetxPacketsIfAny(
         false, partialRto ? static_cast<uint32_t>(newlyAckedPkts.size()) : 0);
-    if (retxCount > 0) {
-      cc.onPacketLoss(
-          flowId_,
-          CongestionController::LossEvent{
-              .numLostPackets = retxCount,
-              .lossType =
-                  CongestionController::LossEvent::LossType::OutOfOrder});
-    }
   }
 
   if (numFramesReturnedToCc > 0) {
@@ -1735,7 +1778,20 @@ void TxFlow::updateRtt(uint32_t timestampNs, uint32_t nowNs) {
   return kDefaultRateHintGbps;
 }
 
-void TxFlow::disableAndNotifyCongestionControl() {
+void TxFlow::stopSending() {
+  const auto lockedSndCur = txState_.sndCur.wlock();
+  // Congestion control sees each flow leave service once.
+  if (!disabled_) {
+    disableAndNotifyCongestionControl(lockedSndCur);
+  }
+}
+
+void TxFlow::disableAndNotifyCongestionControl(
+    const SndCurWriteLock& sndCurHeld) {
+  reportSelectedLosses(sndCurHeld);
+  // An HRNR hold can defer a loss report past the life of this flow.
+  txState_.chargedOutOfOrderLosses = 0;
+  txState_.chargedRtoLosses = 0;
   disabled_ = true;
   if (qp_.congestionController_) {
     qp_.congestionController_->onFlowDisabled(flowId_);

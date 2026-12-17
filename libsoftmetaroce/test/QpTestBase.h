@@ -74,9 +74,11 @@ class QpTestBase : public ::testing::Test {
       uint32_t timeoutUs);
 
   /**
-   * Create a mock congestion controller that always allows sending
+   * Create a mock congestion controller that always allows sending. The QP
+   * owns the returned mock.
    */
-  static void createAlwaysSendingMockCongestionController(Qp& qp);
+  static ::testing::NiceMock<MockCongestionController>*
+  createAlwaysSendingMockCongestionController(Qp& qp);
 
   /**
    * Helper to create and post WQEs with various options.

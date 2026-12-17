@@ -27,6 +27,7 @@
 #include <libsoftmetaroce/test/TxTimerSuppressor.h>
 #include <algorithm>
 #include <array>
+#include <set>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -65,8 +66,8 @@ class RtoRetransmissionTest
     gflags::SetCommandLineOption(
         "libsoftmetaroce_rto_retransmission_count",
         std::to_string(GetParam().first).c_str());
-    createAlwaysSendingMockCongestionController(qp);
-    qp.setupFlows(1, 1, sender_);
+    congestionController_ = createAlwaysSendingMockCongestionController(qp);
+    qp.setupFlows(2, 1, sender_);
     flow_ = qp.getTxFlowById(0);
     auto& state = flow_->getTxState();
     state.sndUna = GetParam().second;
@@ -86,7 +87,13 @@ class RtoRetransmissionTest
   }
 
   void expectRetx(uint16_t offset, bool timeout) {
-    auto packet = flow_->getNextPacketToSend();
+    expectRetx(flow_->getNextPacketToSend(), offset, timeout);
+  }
+
+  void expectRetx(
+      const std::unique_ptr<EgressPacket>& packet,
+      uint16_t offset,
+      bool timeout) {
     ASSERT_NE(packet, nullptr);
     const auto* data = dynamic_cast<const DataPacket*>(packet->packet.get());
     ASSERT_NE(data, nullptr);
@@ -95,11 +102,71 @@ class RtoRetransmissionTest
     EXPECT_TRUE(data->getDataHeader().getIsRetransmit())
         << "recovery packets must carry the retransmit bit";
     EXPECT_EQ(data->getDataHeader().getIsTimeout(), timeout)
-        << "only timer-triggered retransmissions carry the timeout bit";
+        << "the timeout bit distinguishes timeout recovery from fast retries";
   }
 
   uint16_t fsn(uint16_t offset) const {
     return GetParam().second + offset;
+  }
+
+  // Frames a timeout queues from a window of kFrames outstanding frames.
+  uint16_t burst() const {
+    return GetParam().first == 0
+        ? kFrames
+        : std::min<uint16_t>(GetParam().first, kFrames);
+  }
+
+  AckHeader cumulativeAck(uint16_t offset) const {
+    return AckHeader::AckHeaderBuilder()
+        .setCumulativeFsn(fsn(offset))
+        .setMaxRcvdFsn(fsn(offset))
+        .setAckStatus(AckStatus::ACK)
+        .setTimestamp(0)
+        .build();
+  }
+
+  void selectivelyAck(uint16_t offset) {
+    BitVector<AckHeader::kAckTrackerBits> sack;
+    sack.setBit(offset);
+    flow_->processAckPacket(
+        AckHeader::AckHeaderBuilder()
+            .setCumulativeFsn(fsn(0) - 1)
+            .setMaxRcvdFsn(fsn(offset))
+            .setFsnBitVector(sack)
+            .setAckStatus(AckStatus::ACK_OUT_OF_ORDER)
+            .setTimestamp(0)
+            .build());
+  }
+
+  // Sums the losses charged to congestion control, by type.
+  void countLosses() {
+    EXPECT_CALL(*congestionController_, onPacketLoss(0, _))
+        .WillRepeatedly(
+            [this](uint16_t, const CongestionController::LossEvent& loss) {
+              ++lossReports_;
+              using LossType = CongestionController::LossEvent::LossType;
+              (loss.lossType == LossType::RTO ? rtoLosses_
+                                              : outOfOrderLosses_) +=
+                  loss.numLostPackets;
+            });
+  }
+
+  // Sends every queued retransmission, recording its fsn. False if the sender
+  // returned something else while one was still queued.
+  bool sendQueuedRetransmissions() {
+    while (flow_->getNumPendingRetxPackets() > 0) {
+      auto packet = flow_->getNextPacketToSend();
+      if (!packet) {
+        // The sender dropped the rest of the queue rather than send it.
+        return flow_->getNumPendingRetxPackets() == 0;
+      }
+      const auto* data = dynamic_cast<const DataPacket*>(packet->packet.get());
+      if (data == nullptr || !data->getDataHeader().getIsRetransmit()) {
+        return false;
+      }
+      resentFsns_.insert(data->getDataHeader().getFsn());
+    }
+    return true;
   }
 
   static constexpr uint16_t kFrames = 6;
@@ -109,6 +176,12 @@ class RtoRetransmissionTest
   std::array<char, kFrames * 4096> payload_{};
   TxFlow* flow_{nullptr};
   Wqe* wqe_{nullptr};
+  // Owned by qp.
+  NiceMock<MockCongestionController>* congestionController_{nullptr};
+  uint32_t lossReports_{0};
+  uint32_t rtoLosses_{0};
+  uint32_t outOfOrderLosses_{0};
+  std::set<uint16_t> resentFsns_;
 };
 
 TEST_P(RtoRetransmissionTest, BoundsEachExpiryAndSkipsResolvedFrames) {
@@ -253,6 +326,214 @@ TEST_P(RtoRetransmissionTest, RecoveryDoesNotIncludePacketsSentAfterTimeout) {
   }
   EXPECT_EQ(flow_->getNextPacketToSend(), nullptr)
       << "subsequent timeout must not queue more than its configured burst";
+}
+
+TEST_P(RtoRetransmissionTest, ARetransmissionChargesItsFrameOnceWhenSent) {
+  countLosses();
+  ASSERT_EQ(flow_->prepareRetxPacketsIfAny(true), burst())
+      << "precondition: the timeout queues the configured burst";
+  EXPECT_EQ(rtoLosses_, 0u)
+      << "queueing a retransmission must not charge a loss before it is sent";
+
+  expectRetx(0, /*timeout=*/true);
+  EXPECT_EQ(rtoLosses_, burst() == 1 ? 1u : 0u)
+      << "congestion control receives one count for the selected burst";
+  ASSERT_TRUE(sendQueuedRetransmissions())
+      << "precondition: the sender selects the rest of the burst";
+  EXPECT_EQ(rtoLosses_, burst())
+      << "each frame the timeout resends must charge one loss";
+  EXPECT_EQ(lossReports_, 1u)
+      << "congestion control reduces its window once for the selected burst";
+}
+
+TEST_P(RtoRetransmissionTest, RepeatedTimeoutsResendWithoutWindowChargingOnce) {
+  countLosses();
+  ON_CALL(*congestionController_, getAvailableWindowSize(_))
+      .WillByDefault(Return(0));
+  for (int timeout = 0; timeout < 3; ++timeout) {
+    SCOPED_TRACE(timeout);
+    ASSERT_EQ(flow_->prepareRetxPacketsIfAny(true), burst())
+        << "precondition: each timeout queues the configured burst";
+    EXPECT_TRUE(sendQueuedRetransmissions())
+        << "a retransmission must go out even when the window is zero";
+  }
+  EXPECT_EQ(rtoLosses_ + outOfOrderLosses_, burst())
+      << "retrying the same frames must not charge them again";
+}
+
+TEST_P(RtoRetransmissionTest, TimeoutAndAckContinuationChargeEachFrameOnce) {
+  countLosses();
+  ASSERT_EQ(flow_->prepareRetxPacketsIfAny(true), burst())
+      << "precondition: the timeout queues the configured burst";
+  ASSERT_TRUE(sendQueuedRetransmissions())
+      << "precondition: the sender sends the timeout's burst";
+  // Each cumulative ack lets the continuation resend one more frame of the
+  // timeout's window, until every frame has gone out again.
+  for (uint16_t acked = 0; acked + 1 < kFrames; ++acked) {
+    flow_->processAckPacket(cumulativeAck(acked));
+    ASSERT_TRUE(sendQueuedRetransmissions())
+        << "precondition: the sender sends each continuation retransmission";
+  }
+  ASSERT_EQ(flow_->prepareRetxPacketsIfAny(true), 1)
+      << "precondition: a second timeout resends the last unacked frame";
+  ASSERT_TRUE(sendQueuedRetransmissions())
+      << "precondition: the sender sends the second timeout's retransmission";
+
+  EXPECT_EQ(rtoLosses_ + outOfOrderLosses_, kFrames)
+      << "the timeout, its continuation and a later timeout together must "
+         "charge each frame once";
+}
+
+TEST_P(RtoRetransmissionTest, SelectiveAckThenTimeoutChargesEachFrameOnce) {
+  countLosses();
+  selectivelyAck(2);
+  ASSERT_TRUE(sendQueuedRetransmissions())
+      << "precondition: the sender sends the frames the ack found lost";
+  ASSERT_EQ(outOfOrderLosses_, 2u)
+      << "precondition: frames 0 and 1 are charged as out-of-order loss";
+
+  // The timeout's burst starts with frames 0 and 1 again.
+  const uint16_t queued = flow_->prepareRetxPacketsIfAny(true);
+  ASSERT_TRUE(sendQueuedRetransmissions())
+      << "precondition: the sender sends the timeout's burst";
+  EXPECT_EQ(outOfOrderLosses_, 2u)
+      << "the timeout must not charge frames the ack already charged";
+  EXPECT_EQ(rtoLosses_, std::max(queued, uint16_t{2}) - 2)
+      << "the timeout must charge each frame of its burst the ack did not";
+}
+
+TEST_P(RtoRetransmissionTest, DiscardedFastRetriesDoNotClassifyTimeoutLoss) {
+  countLosses();
+  selectivelyAck(2);
+  ASSERT_EQ(flow_->getNumPendingRetxPackets(), 2u)
+      << "precondition: the ACK queues both holes before the acked frame";
+  flow_->purgeRetxPktsToSend();
+  EXPECT_EQ(rtoLosses_ + outOfOrderLosses_, 0u)
+      << "discarded retries must not report loss";
+
+  const auto queued = flow_->prepareRetxPacketsIfAny(true);
+  ASSERT_EQ(queued, std::min<uint16_t>(burst(), kFrames - 1))
+      << "precondition: a timeout requeues unresolved frames";
+  ASSERT_TRUE(sendQueuedRetransmissions())
+      << "precondition: the sender selects the timeout retries";
+  EXPECT_EQ(rtoLosses_, queued)
+      << "the selected retries determine the loss type";
+  EXPECT_EQ(outOfOrderLosses_, 0u)
+      << "purged fast retries must leave no loss classification behind";
+}
+
+TEST_P(
+    RtoRetransmissionTest,
+    HrnrExemptsOutstandingFramesFromLaterLossReports) {
+  countLosses();
+  auto* otherFlow = qp.getTxFlowById(1);
+  EXPECT_CALL(*congestionController_, onPacketLoss(1, _)).Times(0);
+  postWqeHelper(
+      &qp,
+      {.workType = Wqe::WorkType::kSend,
+       .msgSizeBytes = 1,
+       .address = payload_.data()});
+  ASSERT_NE(otherFlow->getNextPacketToSend(), nullptr);
+  ASSERT_EQ(flow_->prepareRetxPacketsIfAny(true), burst())
+      << "precondition: a timeout queues retries before HRNR";
+  const uint16_t selectedBeforeHold = burst() > 1 ? 1 : 0;
+  if (selectedBeforeHold > 0) {
+    expectRetx(0, /*timeout=*/true);
+  }
+  qp.enterHrnrBlock(/*backoffUs=*/0);
+  expectRetx(
+      qp.getNextDataPacketToSend(), selectedBeforeHold, /*timeout=*/true);
+  EXPECT_EQ(lossReports_, 0u)
+      << "an HRNR probe must not report loss, even if it empties the retry queue";
+
+  qp.cancelHrnrBackoff();
+  ASSERT_EQ(flow_->getNumPendingRetxPackets(), burst())
+      << "precondition: ending the HRNR hold requeues the outstanding frames";
+  EXPECT_EQ(rtoLosses_, selectedBeforeHold)
+      << "ending the hold reports only retries selected before HRNR";
+  ASSERT_NE(otherFlow->getNextPacketToSend(), nullptr);
+  ASSERT_EQ(otherFlow->prepareRetxPacketsIfAny(true), 1u)
+      << "precondition: a later timeout retries the other flow's HRNR frame";
+  ASSERT_NE(otherFlow->getNextPacketToSend(), nullptr);
+  ASSERT_TRUE(sendQueuedRetransmissions())
+      << "precondition: the sender selects the requeued frames";
+  for (uint16_t acked = 0; acked + 1 < kFrames; ++acked) {
+    flow_->processAckPacket(cumulativeAck(acked));
+    ASSERT_TRUE(sendQueuedRetransmissions())
+        << "precondition: the sender selects each continuation retry";
+  }
+  EXPECT_EQ(resentFsns_.size(), kFrames)
+      << "the resumed sender must retry the whole outstanding window";
+  ASSERT_EQ(flow_->prepareRetxPacketsIfAny(true), 1)
+      << "precondition: a later timeout queues the last frame held by HRNR";
+  expectRetx(kFrames - 1, /*timeout=*/true);
+  EXPECT_EQ(rtoLosses_ + outOfOrderLosses_, selectedBeforeHold)
+      << "later timeouts and continuation must not charge the HRNR frames";
+
+  postWqeHelper(
+      &qp,
+      {.workType = Wqe::WorkType::kSend,
+       .msgSizeBytes = 1,
+       .address = payload_.data()});
+  ASSERT_NE(flow_->getNextPacketToSend(), nullptr);
+  flow_->processAckPacket(cumulativeAck(kFrames - 1));
+  ASSERT_EQ(flow_->prepareRetxPacketsIfAny(true), 1)
+      << "precondition: only the frame sent after the hold is unacked";
+  expectRetx(kFrames, /*timeout=*/true);
+  EXPECT_EQ(rtoLosses_, selectedBeforeHold + 1u)
+      << "HRNR exempts the outstanding frames, so fresh frames still count";
+}
+
+TEST_P(RtoRetransmissionTest, DiscardedBurstTailReportsOnlySelectedLoss) {
+  countLosses();
+  ASSERT_EQ(flow_->prepareRetxPacketsIfAny(true), burst())
+      << "precondition: a timeout queues the burst before selection";
+  expectRetx(0, /*timeout=*/true);
+  flow_->processAckPacket(cumulativeAck(kFrames - 1));
+  EXPECT_EQ(flow_->getNextPacketToSend(), nullptr)
+      << "a cumulative ACK makes the rest of the queued retries stale";
+  EXPECT_EQ(rtoLosses_, 1u)
+      << "discarding stale retries must report the selected prefix alone";
+
+  postWqeHelper(
+      &qp,
+      {.workType = Wqe::WorkType::kSend,
+       .msgSizeBytes = 2u * mtu,
+       .address = payload_.data()});
+  ASSERT_NE(flow_->getNextPacketToSend(), nullptr);
+  ASSERT_NE(flow_->getNextPacketToSend(), nullptr);
+  ASSERT_EQ(
+      flow_->prepareRetxPacketsIfAny(true), std::min<uint16_t>(burst(), 2))
+      << "precondition: a second timeout queues retries of fresh frames";
+  expectRetx(kFrames, /*timeout=*/true);
+  flow_->purgeRetxPktsToSend();
+  EXPECT_EQ(rtoLosses_, 2u)
+      << "purging must report the selected retry without charging the tail";
+}
+
+TEST_P(RtoRetransmissionTest, DroppedRetransmissionChargesNoLoss) {
+  countLosses();
+  ASSERT_EQ(flow_->prepareRetxPacketsIfAny(true), burst())
+      << "precondition: the timeout queues the configured burst";
+  // Frame 0 is cumulatively acked and frame 1 selectively, so a queued
+  // retransmission of either is dropped rather than sent.
+  BitVector<AckHeader::kAckTrackerBits> sack;
+  sack.setBit(0);
+  flow_->processAckPacket(
+      AckHeader::AckHeaderBuilder()
+          .setCumulativeFsn(fsn(0))
+          .setMaxRcvdFsn(fsn(1))
+          .setFsnBitVector(sack)
+          .setAckStatus(AckStatus::ACK_OUT_OF_ORDER)
+          .setTimestamp(0)
+          .build());
+  ASSERT_TRUE(sendQueuedRetransmissions())
+      << "precondition: the sender sends the retransmissions left queued";
+  ASSERT_FALSE(resentFsns_.contains(fsn(0)) || resentFsns_.contains(fsn(1)))
+      << "precondition: the acked frames' retransmissions are dropped";
+
+  EXPECT_EQ(rtoLosses_ + outOfOrderLosses_, resentFsns_.size())
+      << "only a retransmission actually sent may charge a loss";
 }
 
 INSTANTIATE_TEST_SUITE_P(

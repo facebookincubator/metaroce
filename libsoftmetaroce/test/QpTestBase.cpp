@@ -55,9 +55,11 @@ std::unique_ptr<struct EgressPacket> QpTestBase::waitForPacket(
   return egressPacket;
 }
 
-void QpTestBase::createAlwaysSendingMockCongestionController(Qp& qp) {
+NiceMock<MockCongestionController>*
+QpTestBase::createAlwaysSendingMockCongestionController(Qp& qp) {
   auto congestionController =
       std::make_unique<NiceMock<MockCongestionController>>();
+  auto* mock = congestionController.get();
   ON_CALL(*congestionController, getAvailableWindowSize(_))
       .WillByDefault(Return(100));
   ON_CALL(*congestionController, onPacketSent(_)).WillByDefault(Return());
@@ -66,6 +68,7 @@ void QpTestBase::createAlwaysSendingMockCongestionController(Qp& qp) {
   ON_CALL(*congestionController, onPacketLoss(_, _)).WillByDefault(Return());
   ON_CALL(*congestionController, onFlowAdded(_)).WillByDefault(Return());
   qp.setCongestionController(std::move(congestionController));
+  return mock;
 }
 
 void QpTestBase::SetUp() {

@@ -208,6 +208,7 @@ class RtoRepathTest : public QpTestBase, public WithParamInterface<bool> {
     gate = std::make_shared<TimerGate>();
     gate->timerThread = timerThread;
     auto cc = std::make_unique<NiceMock<MockCongestionController>>();
+    congestionController = cc.get();
     ON_CALL(*cc, getAvailableWindowSize(_))
         .WillByDefault([state = gate, timer = &retxTimer](uint16_t) {
           if (std::this_thread::get_id() != state->timerThread) {
@@ -340,6 +341,8 @@ class RtoRepathTest : public QpTestBase, public WithParamInterface<bool> {
   std::vector<folly::IPAddress> boundLocals;
   std::unique_ptr<LimitedTestSender> sender;
   std::unique_ptr<Qp> testQp;
+  // Owned by testQp.
+  NiceMock<MockCongestionController>* congestionController{nullptr};
 };
 
 TEST_P(RtoRepathTest, EntropyAppliesOncePerObservedTimeoutCount) {
@@ -1088,6 +1091,40 @@ TEST_P(RtoRepathTest, ApsRestoreSuppressedButDownFailoverRemainsActive) {
   (void)flow->getNextPacketToSend();
   EXPECT_EQ(flow->getRemoteAddr(), remotes[0])
       << "APS must still move a flow off a down port during RTO recovery";
+}
+
+TEST_P(RtoRepathTest, RepathedRetransmissionsChargeEachFrameOnce) {
+  constexpr uint16_t kFrames = 3;
+  testQp = makeQp(distinctPairs(1));
+  auto* flow = testQp->getTxFlowById(0);
+  ASSERT_NE(flow, nullptr);
+  // The first timeout's retransmissions charge each frame once. The second
+  // timeout reaches the repath threshold and resends the same frames on a new
+  // path, which charges none of them again.
+  EXPECT_CALL(
+      *congestionController,
+      onPacketLoss(
+          0,
+          CongestionController::LossEvent{
+              .numLostPackets = kFrames,
+              .lossType = CongestionController::LossEvent::LossType::RTO}))
+      .Times(1);
+  ASSERT_TRUE(sendFrames(kFrames))
+      << "precondition: outstanding frames arm the retransmission timer";
+  const auto originalSocket = flow->getSocketId();
+
+  for (int timeout = 0; timeout < 2; ++timeout) {
+    ASSERT_TRUE(advanceTimeouts(1))
+        << "the timeout must return before the sender visits";
+    while (flow->getNumPendingRetxPackets() > 0) {
+      ASSERT_TRUE(flow->getNextPacketToSend())
+          << "precondition: the sender sends each retransmission the timeout "
+             "queued";
+    }
+  }
+  EXPECT_NE(flow->getSocketId(), originalSocket)
+      << "the second timeout's retransmissions must take a new path, or the "
+         "repath is not what this case covers";
 }
 
 INSTANTIATE_TEST_SUITE_P(OwnershipModes, RtoRepathTest, Bool());

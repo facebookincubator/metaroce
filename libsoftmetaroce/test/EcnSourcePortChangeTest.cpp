@@ -264,12 +264,12 @@ TEST_F(
           .setMaxRcvdFsn(frames_[3].getFsn())
           .setFsnBitVector(received)
           .setAckStatus(AckStatus::ACK_OUT_OF_ORDER)
-          .setCnpCE(2)
+          .setCnpCE(4)
           .setTimestamp(frames_[3].getTimestamp())
           .build(),
       frames_[3].getTimestamp() + 1000);
   ASSERT_EQ(controller().getFwnd(markedId_), 0)
-      << "precondition: ECN must empty the window after the SACK loss reduction";
+      << "precondition: ECN must empty the window";
   EXPECT_EQ(flow->getSocketId(), originalSocket)
       << "the ECN ACK must defer entropy changes until eligible transmission";
   auto packet = flow->getNextPacketToSend();
@@ -462,25 +462,61 @@ TEST_F(EcnSourcePortChangeTest, FailedSourcePortChangeRemainsPending) {
       << "a later transmission must retry the pending change after socket acquisition fails";
 }
 
+TEST_F(EcnSourcePortChangeTest, TimeoutChargesEachResentFrameOnce) {
+  start(false);
+  auto* flow = target_->getTxFlowById(0);
+  const auto flight = static_cast<uint16_t>(otherFrames_.size());
+  const auto qwndBefore = controller().getQwnd();
+  Baseline once = controller();
+  once.onPacketLoss(
+      0,
+      {.numLostPackets = flight,
+       .lossType = CongestionController::LossEvent::LossType::RTO});
+  ASSERT_LT(once.getQwnd(), qwndBefore)
+      << "precondition: a loss of the whole flight lowers the window";
+  auto resendFlight = [flow, flight] {
+    if (flow->prepareRetxPacketsIfAny(true) != flight) {
+      return false;
+    }
+    for (uint16_t sent = 0; sent < flight; ++sent) {
+      if (!flow->getNextPacketToSend()) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  ASSERT_EQ(flow->prepareRetxPacketsIfAny(true), flight)
+      << "precondition: the timeout queues the whole flight";
+  EXPECT_EQ(controller().getQwnd(), qwndBefore)
+      << "queueing retransmissions must leave the window until they are sent";
+  for (uint16_t sent = 0; sent < flight; ++sent) {
+    ASSERT_TRUE(flow->getNextPacketToSend())
+        << "precondition: the sender sends each retransmission";
+  }
+  EXPECT_EQ(controller().getQwnd(), once.getQwnd())
+      << "the resent flight must cut the window once, by its frame count";
+  EXPECT_EQ(controller().getFwnd(0), once.getFwnd(0))
+      << "the cut must fall on the flow whose frames were resent";
+
+  ASSERT_TRUE(resendFlight())
+      << "a second timeout must resend the flight even when the window is closed";
+  EXPECT_EQ(controller().getQwnd(), once.getQwnd())
+      << "resending the same frames must not cut the window again";
+}
+
 TEST_F(EcnSourcePortChangeTest, LossToZeroPreservesEntropy) {
   start(false);
   auto* flow = target_->getTxFlowById(markedId_);
   const auto originalSocket = flow->getSocketId();
-  BitVector<AckHeader::kAckTrackerBits> received;
-  received.setBit(1);
-  flow->processAckPacket(
-      AckHeader::AckHeaderBuilder()
-          .setCumulativeFsn(UINT16_MAX)
-          .setMaxRcvdFsn(frames_[1].getFsn())
-          .setFsnBitVector(received)
-          .setAckStatus(AckStatus::ACK_OUT_OF_ORDER)
-          .setTimestamp(frames_[1].getTimestamp())
-          .build(),
-      frames_[1].getTimestamp() + 1000);
+  // A timeout charges its loss with no ack growing the window first.
+  ASSERT_EQ(flow->prepareRetxPacketsIfAny(true), 2)
+      << "precondition: the timeout queues both outstanding frames";
+  for (int frame = 0; frame < 2; ++frame) {
+    ASSERT_NE(flow->getNextPacketToSend(), nullptr);
+  }
   ASSERT_EQ(controller().getFwnd(markedId_), 0)
-      << "precondition: the SACK loss must empty this flow's window without CE";
-  auto retransmission = flow->getNextPacketToSend();
-  ASSERT_NE(retransmission, nullptr);
+      << "precondition: the loss must empty this flow's window without CE";
   EXPECT_EQ(flow->getSocketId(), originalSocket)
       << "loss alone must not schedule an ECN source-port change";
   acknowledge(1, 0);

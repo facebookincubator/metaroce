@@ -3527,6 +3527,8 @@ TEST_F(QpTest, ARetransmissionQueuedBeforeTheFailureIsNotSent) {
       /*sndCur=*/10);
   auto* const flow = fixture.flow;
   auto* const wqe = fixture.wqe.get();
+  auto* cc = createAlwaysSendingMockCongestionController(qp);
+  EXPECT_CALL(*cc, onPacketLoss(_, _)).Times(0);
   flow->restartRetransmissionTimerForTest();
   SCOPE_EXIT {
     retxTimer.cancelCallback(flow->getRetxTimerCallback());
@@ -4557,6 +4559,11 @@ TEST_F(QpTest, ProcessAnAckPacket) {
 
   EXPECT_EQ(txState.tracker.at(2).id.posn, 5);
   EXPECT_TRUE(txState.tracker.at(2).isAcked());
+
+  // Sending the two retransmissions charges their loss.
+  while (flow->getNumPendingRetxPackets() > 0) {
+    ASSERT_NE(flow->getNextPacketToSend(), nullptr);
+  }
 }
 
 /*
@@ -11025,6 +11032,14 @@ struct SackRetxTestFixture {
     EXPECT_CALL(*rawCC, onPacketLoss(_, _)).Times(0);
   }
 
+  // Sends each queued retransmission, which charges the loss of each frame
+  // the ack found lost.
+  void sendQueuedRetransmissions() {
+    while (flow->getNumPendingRetxPackets() > 0 &&
+           flow->getNextPacketToSend()) {
+    }
+  }
+
   void expectLoss(uint16_t numLost) {
     EXPECT_CALL(
         *rawCC,
@@ -11069,6 +11084,7 @@ TEST_F(SackRetransmissionTest, ImmediateMode) {
       << "IMMEDIATE mode should queue retx for the SACK hole";
   EXPECT_EQ(*(f.txState->sndCur.rlock()), 15)
       << "sndCur should advance past retransmitted packets";
+  f.sendQueuedRetransmissions();
 }
 
 TEST_F(SackRetransmissionTest, ARepeatedSackForTheSameHoleSendsNoSecondCopy) {
@@ -11166,6 +11182,7 @@ TEST_F(SackRetransmissionTest, CountBasedAboveThreshold) {
   EXPECT_EQ(*(f.txState->sndCur.rlock()), 14)
       << "sndCur should stop at the (window + 1)-th ACKed entry from "
          "maxAckdFsn so frames inside the reordering window stay eligible";
+  f.sendQueuedRetransmissions();
 }
 
 TEST_F(SackRetransmissionTest, DistanceBasedBelowThreshold) {
@@ -11208,6 +11225,7 @@ TEST_F(SackRetransmissionTest, DistanceBasedAboveThreshold) {
   EXPECT_EQ(*(f.txState->sndCur.rlock()), 14)
       << "sndCur should advance to maxAckdFsn - window so the boundary frame "
          "at distance == window remains inside the reordering tolerance window";
+  f.sendQueuedRetransmissions();
 }
 
 TEST_F(SackRetransmissionTest, FractionParameter) {
@@ -11228,6 +11246,7 @@ TEST_F(SackRetransmissionTest, FractionParameter) {
   EXPECT_EQ(f.flow->getNumPendingRetxPackets(), 1)
       << "COUNT_BASED with fraction=0.5 and fwnd=3 should retransmit "
          "(countSacked=2 > 1.5)";
+  f.sendQueuedRetransmissions();
 }
 
 // Direct test of countSackedPackets with FSN wrap-around.
@@ -11350,7 +11369,7 @@ TEST_F(SackRecoveryTest, ImmediateMode10Pct) {
 
   EXPECT_CALL(*f.rawCC, onPacketAck(_, _))
       .Times(static_cast<int>(arrivedFsns.size()));
-  EXPECT_CALL(*f.rawCC, onPacketLoss(_, _)).Times(AtLeast(1));
+  f.expectNoLoss();
 
   size_t totalRetx = 0;
   for (int fsn : arrivedFsns) {
@@ -11390,7 +11409,7 @@ TEST_F(SackRecoveryTest, ImmediateMode50Pct) {
 
   EXPECT_CALL(*f.rawCC, onPacketAck(_, _))
       .Times(static_cast<int>(arrivedFsns.size()));
-  EXPECT_CALL(*f.rawCC, onPacketLoss(_, _)).Times(AtLeast(1));
+  f.expectNoLoss();
 
   size_t totalRetx = 0;
   for (int fsn : arrivedFsns) {
@@ -11461,6 +11480,7 @@ TEST_F(SackRecoveryTest, BatchDelivery) {
       << "should retransmit only the 3 holes (FSNs 0, 1, 2)";
   EXPECT_EQ(*(f.txState->sndCur.rlock()), 7u)
       << "sndCur should advance to maxAckdFsn after retransmitting holes";
+  f.sendQueuedRetransmissions();
 }
 
 TEST_F(SackRecoveryTest, NeverMode) {
@@ -11556,7 +11576,7 @@ TEST_F(SackRetransmissionTest, CursorLimitedToMaxAckdFsn) {
 
   EXPECT_CALL(*f.rawCC, onPacketAck(_, _))
       .Times(static_cast<int>(arrivedFsns.size()));
-  EXPECT_CALL(*f.rawCC, onPacketLoss(_, _)).Times(AtLeast(1));
+  f.expectNoLoss();
 
   size_t totalRetx = 0;
   for (int fsn : arrivedFsns) {
@@ -11654,7 +11674,7 @@ TEST_F(
   // FSN 5 is SACKed with window=3: FSNs 0 (distance 5) and 1 (distance 4)
   // exceed window, while FSN 2 (distance 3) sits inside the tolerance window.
   auto ack = buildSackAck(f.txState->sndUna, {5});
-  f.expectLoss(2);
+  f.expectNoLoss();
   EXPECT_CALL(*f.rawCC, onPacketAck(_, _)).Times(1);
   f.flow->processAckPacket(ack, simulatedProcessedAtNs(ack.getTimestamp()));
 
@@ -11667,7 +11687,6 @@ TEST_F(
   // A later SACK for FSN 6 pushes FSN 2 to distance 4 (> 3) while sndCur >
   // sndUna, so the held boundary hole must now retransmit.
   auto followUp = buildSackAck(f.txState->sndUna, {5, 6});
-  f.expectLoss(1);
   EXPECT_CALL(*f.rawCC, onPacketAck(_, _)).Times(1);
   f.flow->processAckPacket(
       followUp, simulatedProcessedAtNs(followUp.getTimestamp()));
@@ -11677,6 +11696,8 @@ TEST_F(
          "held hole must retransmit";
   EXPECT_EQ(*(f.txState->sndCur.rlock()), 3u)
       << "sndCur must advance to the new distance limit (6 - 3 = 3)";
+  f.expectLoss(3);
+  f.sendQueuedRetransmissions();
 }
 
 TEST_F(SackRetransmissionTest, DistanceBasedZeroFractionStopsAtMaxAckdFsn) {
@@ -11691,7 +11712,7 @@ TEST_F(SackRetransmissionTest, DistanceBasedZeroFractionStopsAtMaxAckdFsn) {
   ON_CALL(*f.rawCC, getFwnd(0)).WillByDefault(Return(4));
 
   auto ack = buildSackAck(f.txState->sndUna, {5});
-  f.expectLoss(5);
+  f.expectNoLoss();
   EXPECT_CALL(*f.rawCC, onPacketAck(_, _)).Times(1);
   f.flow->processAckPacket(ack, simulatedProcessedAtNs(ack.getTimestamp()));
 
@@ -11700,6 +11721,8 @@ TEST_F(SackRetransmissionTest, DistanceBasedZeroFractionStopsAtMaxAckdFsn) {
          "zero-packet tolerance window";
   EXPECT_EQ(*(f.txState->sndCur.rlock()), 5u)
       << "SACK retransmission must not advance sndCur past maxAckdFsn";
+  f.expectLoss(5);
+  f.sendQueuedRetransmissions();
 }
 
 TEST_F(
@@ -11718,7 +11741,7 @@ TEST_F(
   // SACKed {2, 4, 5} with window=2: FSNs 0 and 1 have 3 SACKed frames after
   // them (> 2), while FSN 3 has only 2 ({4, 5}) and stays inside the window.
   auto ack = buildSackAck(f.txState->sndUna, {2, 4, 5});
-  f.expectLoss(2);
+  f.expectNoLoss();
   EXPECT_CALL(*f.rawCC, onPacketAck(_, _)).Times(1);
   f.flow->processAckPacket(ack, simulatedProcessedAtNs(ack.getTimestamp()));
 
@@ -11732,7 +11755,6 @@ TEST_F(
   // A later SACK adding FSN 6 puts 3 SACKed frames ({4, 5, 6}) after FSN 3
   // while sndCur > sndUna, so the held boundary hole must now retransmit.
   auto followUp = buildSackAck(f.txState->sndUna, {2, 4, 5, 6});
-  f.expectLoss(1);
   EXPECT_CALL(*f.rawCC, onPacketAck(_, _)).Times(1);
   f.flow->processAckPacket(
       followUp, simulatedProcessedAtNs(followUp.getTimestamp()));
@@ -11742,6 +11764,8 @@ TEST_F(
          "the held hole must retransmit";
   EXPECT_EQ(*(f.txState->sndCur.rlock()), 4u)
       << "sndCur must advance to the new (window + 1)-th ACKed entry (FSN 4)";
+  f.expectLoss(3);
+  f.sendQueuedRetransmissions();
 }
 
 TEST_F(

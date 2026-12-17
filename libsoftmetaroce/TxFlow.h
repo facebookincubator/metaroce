@@ -89,6 +89,8 @@ class TxFlow : public Flow {
     struct TrackerState {
       PacketId id;
       FsnState state;
+      // Counted as lost or exempt until the frame retires.
+      bool lossAccounted;
       constexpr bool isAcked() const {
         return state == FsnState::ACKED;
       }
@@ -114,6 +116,9 @@ class TxFlow : public Flow {
     folly::Synchronized<uint16_t> sndCur{0}; // Next packet to be retransmitted
     std::optional<uint16_t> rtoRecoveryEnd;
     RingDeque<TrackerState> tracker;
+    // Batch selected retransmissions by loss type for congestion control.
+    uint16_t chargedOutOfOrderLosses{0};
+    uint16_t chargedRtoLosses{0};
 
     // Instrumentation only: per-QP teardown diagnostics.
     uint16_t maxInflightFsns{0}; // High-water sndNxt - sndUna window.
@@ -172,6 +177,7 @@ class TxFlow : public Flow {
 
   // If we receive an HRNR. we need to pause the whole QP.
   void processHrnrPacket(const AckHeader& hrnr);
+  void exemptOutstandingFramesFromLossReports();
 
   // If we receive a BRNR, pause each BRNR'd frame's own tag at its
   // first-blocked MSN. Each frame's tag comes from the tracker
@@ -225,9 +231,7 @@ class TxFlow : public Flow {
   void setRtoExpiryNsForTest(uint64_t expiryNs);
   [[nodiscard]] uint64_t getRtoExpiryNsForTest() const;
 
-  void purgeRetxPktsToSend() {
-    retxPktsToSend_.wlock()->clear();
-  }
+  void purgeRetxPktsToSend();
 
   // Adds affected tag IDs to the bitset, preserving existing marks.
   // After processing all flows, the caller retires settled WQEs for those tags.
@@ -237,14 +241,7 @@ class TxFlow : public Flow {
   // Takes this flow out of service without touching the tracker: it sends no
   // new data and ignores further acks, but the frames already on it are left
   // for the retransmission scan to resolve rather than abandoned here.
-  void stopSending() {
-    // One way: congestion control is told the flow went out of service, not
-    // told again on every later visit that finds it already there.
-    if (disabled_) {
-      return;
-    }
-    disableAndNotifyCongestionControl();
-  }
+  void stopSending();
 
   [[nodiscard]] bool isBlockedMsn(const Tag& tag, uint16_t msn) const;
 
@@ -268,7 +265,7 @@ class TxFlow : public Flow {
       bool sameLocalOnly) const;
   void maybeFailoverPort();
 
-  void disableAndNotifyCongestionControl();
+  void disableAndNotifyCongestionControl(const SndCurWriteLock& sndCurHeld);
 
   [[nodiscard]] Wqe* FOLLY_NULLABLE liveRetxWqeOrAbandon(
       uint16_t fsn,
@@ -327,6 +324,7 @@ class TxFlow : public Flow {
   // retransmitted, or nullptr when none is left.
   std::unique_ptr<DataPacket> tryGetRetransmissionPacket(
       const SndCurWriteLock& sndCurHeld);
+  void reportSelectedLosses(const SndCurWriteLock& sndCurHeld);
 
   // A message: an msn within a tag. Value-typed on purpose, so resolving a
   // frame hands out no Wqe* to be followed once sndCur is dropped.
