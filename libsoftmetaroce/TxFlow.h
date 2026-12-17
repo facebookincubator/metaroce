@@ -23,6 +23,7 @@
 #include <libsoftmetaroce/Constants.h>
 #include <libsoftmetaroce/Flow.h>
 #include <libsoftmetaroce/PacketId.h>
+#include <libsoftmetaroce/RetxPacketQueue.h>
 #include <libsoftmetaroce/RingDeque.h>
 #include <libsoftmetaroce/RttEstimate.h>
 #include <libsoftmetaroce/Sender.h>
@@ -371,7 +372,7 @@ class TxFlow : public Flow {
   // With inline ACKs, Qp::txStateLock_ guards reads and writes.
   uint16_t lastConsumedRtoCount_{0}; // Last RTO count processed by repathing.
   bool sourcePortChangePending_{false};
-  folly::Synchronized<RingDeque<std::unique_ptr<DataPacket>>> retxPktsToSend_;
+  folly::Synchronized<RetxPacketQueue> retxPktsToSend_;
   std::unique_ptr<Timer::Callback> retxTimerCallback_;
   bool disabled_{false};
 

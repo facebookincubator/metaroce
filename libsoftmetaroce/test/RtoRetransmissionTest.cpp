@@ -17,6 +17,7 @@
 #include <gflags/gflags.h>
 #include <gtest/gtest.h>
 #include <libsoftmetaroce/Flow.h>
+#include <libsoftmetaroce/RetxPacketQueue.h>
 #include <libsoftmetaroce/TxFlow.h>
 #include <libsoftmetaroce/modifier/Modifier.h>
 #include <libsoftmetaroce/test/LimitedTestSender.h>
@@ -26,6 +27,9 @@
 #include <libsoftmetaroce/test/TxTimerSuppressor.h>
 #include <algorithm>
 #include <array>
+#include <tuple>
+#include <utility>
+#include <vector>
 
 using namespace testing;
 namespace libsoftmetaroce {
@@ -34,6 +38,21 @@ auto mockUDPSocketMaker(folly::EventBase* evb) {
   return std::make_pair(
       std::make_unique<NiceMock<MockUDPSocket>>(evb),
       std::unique_ptr<Modifier>{});
+}
+
+std::unique_ptr<DataPacket> makeRetxPacket(uint16_t fsn, bool isTimeout) {
+  DataHeader dataHeader;
+  dataHeader.setFsn(fsn);
+  dataHeader.setIsRetransmit(true);
+  dataHeader.setIsTimeout(isTimeout);
+  return std::make_unique<DataPacket>(
+      BaseHeader(
+          BaseHeader::Opcode(BaseHeader::Opcode::OperationType::SEND_LAST),
+          kMetaRoceProtocolVersion,
+          /*flowId=*/0,
+          /*dstQp=*/1,
+          /*srcQp=*/2),
+      dataHeader);
 }
 } // namespace
 
@@ -252,5 +271,116 @@ INSTANTIATE_TEST_SUITE_P(
       return "Count" + std::to_string(info.param.first) + "Base" +
           std::to_string(info.param.second);
     });
+
+TEST(
+    RetxPacketQueueTest,
+    OutOfOrderInsertsMaintainWrappingFsnOrderAndMembership) {
+  RetxPacketQueue queue;
+  for (uint16_t fsn :
+       {uint16_t{65530},
+        uint16_t{65531},
+        uint16_t{65532},
+        uint16_t{65533},
+        uint16_t{0}}) {
+    ASSERT_TRUE(queue.insert(makeRetxPacket(fsn, /*isTimeout=*/false)))
+        << "precondition: seed FSNs enter the queue";
+  }
+  for (int i = 0; i < 4; ++i) {
+    ASSERT_NE(queue.popFront(), nullptr);
+  }
+
+  for (uint16_t fsn :
+       {uint16_t{2},
+        uint16_t{65535},
+        uint16_t{5},
+        uint16_t{65534},
+        uint16_t{1},
+        uint16_t{8},
+        uint16_t{4},
+        uint16_t{7},
+        uint16_t{3}}) {
+    EXPECT_TRUE(queue.insert(makeRetxPacket(fsn, /*isTimeout=*/false)))
+        << "an unqueued FSN (" << fsn
+        << ") must be admitted as a new retransmission";
+  }
+
+  const std::vector<uint16_t> expected{65534, 65535, 0, 1, 2, 3, 4, 5, 7, 8};
+  for (uint16_t fsn : expected) {
+    EXPECT_TRUE(queue.contains(fsn))
+        << "a currently queued FSN (" << fsn
+        << ") must be recognized so callers suppress a second queued copy";
+  }
+  EXPECT_FALSE(queue.contains(65533))
+      << "a frame before the wrapped front must remain eligible for retransmission rather than aliasing a queued retry";
+  EXPECT_FALSE(queue.contains(6))
+      << "an unqueued hole inside the active span must remain eligible for retransmission";
+  EXPECT_FALSE(queue.contains(9))
+      << "a frame past the wrapped back must remain eligible for retransmission";
+  EXPECT_FALSE(queue.contains(32768))
+      << "an antipodal FSN outside the active span must not alias a queued retry";
+
+  std::vector<uint16_t> popped;
+  while (!queue.empty()) {
+    auto pkt = queue.popFront();
+    ASSERT_NE(pkt, nullptr);
+    popped.push_back(pkt->getDataHeader().getFsn());
+  }
+  EXPECT_EQ(popped, expected)
+      << "recovery must send older FSNs first across 65535-to-0 wraparound";
+  EXPECT_EQ(queue.popFront(), nullptr)
+      << "the transmit visit must stop when no queued retry remains";
+}
+
+TEST(RetxPacketQueueTest, DuplicateInsertPreservesExistingPacket) {
+  RetxPacketQueue queue;
+  ASSERT_TRUE(queue.insert(makeRetxPacket(100, /*isTimeout=*/false)))
+      << "precondition: front packet at FSN 100 is queued";
+  ASSERT_TRUE(queue.insert(makeRetxPacket(200, /*isTimeout=*/true)))
+      << "precondition: middle packet at FSN 200 is queued";
+  ASSERT_TRUE(queue.insert(makeRetxPacket(300, /*isTimeout=*/false)))
+      << "precondition: back packet at FSN 300 is queued";
+
+  EXPECT_FALSE(queue.insert(makeRetxPacket(100, /*isTimeout=*/true)))
+      << "a duplicate front FSN must not add another retry or loss debit";
+  EXPECT_FALSE(queue.insert(makeRetxPacket(200, /*isTimeout=*/false)))
+      << "a duplicate middle FSN must not add another retry or loss debit";
+  EXPECT_FALSE(queue.insert(makeRetxPacket(300, /*isTimeout=*/true)))
+      << "a duplicate back FSN must not add another retry or loss debit";
+  EXPECT_EQ(queue.size(), 3u)
+      << "suppressing duplicate FSNs must not inflate queued retry occupancy";
+
+  std::vector<std::pair<uint16_t, bool>> popped;
+  while (!queue.empty()) {
+    auto pkt = queue.popFront();
+    ASSERT_NE(pkt, nullptr);
+    popped.emplace_back(
+        pkt->getDataHeader().getFsn(), pkt->getDataHeader().getIsTimeout());
+  }
+  const std::vector<std::pair<uint16_t, bool>> expected{
+      {100, false}, {200, true}, {300, false}};
+  EXPECT_EQ(popped, expected)
+      << "rejecting a duplicate must preserve the recovery classification and order of queued retries";
+}
+
+TEST(RetxPacketQueueTest, RejectsSpanAtOrBeyondHalfRing) {
+  RetxPacketQueue queue;
+  ASSERT_TRUE(queue.insert(makeRetxPacket(0, /*isTimeout=*/false)))
+      << "precondition: initial packet at FSN 0 is queued";
+  EXPECT_DEATH(
+      std::ignore = queue.insert(makeRetxPacket(32768, /*isTimeout=*/false)),
+      "newSpan")
+      << "a span of 0x8000 is antipodal and has no strict half-ring FSN order";
+
+  RetxPacketQueue wrappedQueue;
+  ASSERT_TRUE(wrappedQueue.insert(makeRetxPacket(10, /*isTimeout=*/false)))
+      << "precondition: initial packet at FSN 10 is queued";
+  ASSERT_TRUE(wrappedQueue.insert(makeRetxPacket(0, /*isTimeout=*/false)))
+      << "precondition: FSN 0 extends the queue front to [0, 10]";
+  EXPECT_DEATH(
+      std::ignore =
+          wrappedQueue.insert(makeRetxPacket(32775, /*isTimeout=*/false)),
+      "newSpan")
+      << "extending the front past a 0x7fff span breaks strict half-ring FSN ordering";
+}
 
 } // namespace libsoftmetaroce

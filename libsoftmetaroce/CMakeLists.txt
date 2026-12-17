@@ -305,6 +305,7 @@ set(LSMR_LIB_SRCS
     Receiver.h
     RejectedPosnSet.h
     RenamedFlag.h
+    RetxPacketQueue.h
     RnrState.h
     RttEstimate.h
     RxFlow.h

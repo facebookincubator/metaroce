@@ -377,13 +377,7 @@ std::optional<uint16_t> TxFlow::getTrackerOffset(
 }
 
 std::unique_ptr<DataPacket> TxFlow::popQueuedRetxPacket() {
-  auto lockedDeque = retxPktsToSend_.wlock();
-  if (lockedDeque->empty()) {
-    return nullptr;
-  }
-  auto retxPacket = std::move(lockedDeque->front());
-  lockedDeque->pop_front();
-  return retxPacket;
+  return retxPktsToSend_.wlock()->popFront();
 }
 
 std::unique_ptr<DataPacket> TxFlow::tryGetRetransmissionPacket(
@@ -1442,6 +1436,9 @@ bool TxFlow::enqueueRetxOrAbandonFrame(
   if (retxWqePtr == nullptr) {
     return false;
   }
+  if (retxPktsToSend_.rlock()->contains(fsn)) {
+    return false;
+  }
   Wqe& retxWqe = *retxWqePtr;
 
   // A blocked msn still retransmits: either answer retires the frame.
@@ -1471,8 +1468,7 @@ bool TxFlow::enqueueRetxOrAbandonFrame(
       /*isRetransmit=*/true,
       /*isTimeout=*/isTimeout,
       retxRateHints);
-  retxPktsToSend_.wlock()->emplace_back(std::move(retxPacket));
-  return true;
+  return retxPktsToSend_.wlock()->insert(std::move(retxPacket));
 }
 
 void TxFlow::onFramesAbandoned(
