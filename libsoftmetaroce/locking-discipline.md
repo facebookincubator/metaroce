@@ -17,7 +17,7 @@ around `Tag`, `TagSet`, `TxFlow`, or QP teardown.
 | `Tag::msnSpan_` | `folly::Synchronized` r/w lock | the msn span: the posted send-WQE map and the three cursors that bound it (`nextMsn`, `inOrderCompletedMsn`, `inOrderRetiredMsn`) | per-Tag (fine) |
 | `sndCur` | `folly::Synchronized` wlock in `TxFlow` | the send cursor / transmit state, including the flow RTT estimator and its sample-initialization state | per-flow -- one per `TxFlow`, so holding it excludes no work on a sibling flow of the same QP |
 | `qpNumToQp_` | `folly::Synchronized` r/w lock in `MetaRoceVerbs` | the `qpNum -> Qp` map and one-shot first-QP `transportConfig_` finalization | process-wide |
-| `Qp::txStateLock_` | plain mutex (`lockForInlineAckApply`) | a QP's whole transmit state against two writers, when a receiver applies ACKs inline instead of handing them to the sender. Engaged only in that mode | per-QP (coarse) |
+| `Qp::txStateLock_` | plain mutex (`lockForInlineAckApply`) | inline ACK and RNR-Cancel application against packet selection. Disengaged when the sender applies both events | per-QP (coarse) |
 | `SynchronizedCongestionController::box_` | plain mutex in a `folly::Synchronized` | the congestion controller's mutable state | per-QP |
 | `CompletionQueue::admission_` | plain mutex (`std::scoped_lock`) | the completion queue's depth check and placement together, so two queue pairs sharing one queue cannot both take the last entry | per-CompletionQueue |
 | `CompletionQueue::references_` | plain mutex in a `folly::Synchronized` | what holds a completion queue: work-queue references, outstanding async events, retrieved but unacked completion events | per-CompletionQueue |
@@ -99,11 +99,10 @@ then the msn-span lock. These exclude sender and receiver access to the WQE.
 
 ## The inline-ack lock (`txStateLock_`) — above the transmit locks, one mode only
 
-When the sender owns transmit state alone, the receiver enqueues a received ACK
-and the sender applies it at its arbiter visit, so one thread writes that state
-and no lock is needed. When it does not, the receiver applies the ACK itself and
-`Qp::txStateLock_` covers a whole visit on one side and the whole inline apply on
-the other, rather than trying to interleave two writers over the finer locks.
+When the sender owns transmit state alone, the receiver hands off ACKs and
+RNR-Cancels for the sender to apply at its arbiter visit. In inline mode,
+`Qp::txStateLock_` serializes the receiver applying either event with the
+sender's visit.
 
 It sits **above** every lock in the order above -- both sites take it with no
 `sndCur`, `freeSem_`, `wqeRetirementMutex_`, or `TagSet` lock held, and both go
@@ -113,14 +112,10 @@ takes `receiveLock_` under this one, so that pair has a single order and cannot
 form a cycle. Keep both halves: taking this from inside the datapath, or
 `receiveLock_` under it, inverts one of them.
 
-It covers the two writers that apply acks, not every writer of transmit state.
-The retransmit timer, the HRNR and watchdog callbacks, and the receiver's
-RNR-cancel handling all reach that state from their own threads in either mode,
-some of it under `sndCur` and some of it under no lock at all: `TxFlow::disabled_`
-is written under `sndCur` but read without it, and `Qp::hrnrState_` is read and
-written with no lock held on any path. Do not read the list above as "those are
-covered by `sndCur`". Handing that work to the state's owner, rather than
-widening this lock over it, is what closes them.
+The retransmit timer and the HRNR and watchdog callbacks do not take
+`txStateLock_`. Some reads of `TxFlow::disabled_` are outside `sndCur`, and
+reads and writes of `Qp::hrnrState_` do not all share a lock. The inline lock
+does not serialize those accesses.
 
 ## The congestion controller (`SynchronizedCongestionController::box_`) -- a leaf
 

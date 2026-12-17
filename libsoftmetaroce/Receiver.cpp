@@ -275,6 +275,7 @@ void Receiver::onRnrCancel(
     // The cancel stays ordered behind an HRNR that may still be on the ring.
     qp.enqueueReceivedRnrCancel(rnrCancelHeader, receiveLockHeld);
   } else {
+    auto inlineAckGuard = qp.lockForInlineAckApply();
     qp.applyRnrCancel(
         rnrCancelHeader.getTag(), rnrCancelHeader.getPostedCsn(), getNowNs());
   }

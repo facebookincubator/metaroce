@@ -853,11 +853,9 @@ class Qp {
     return receiveLock_;
   }
 
-  // Serializes a receiver applying an ACK inline against the sender's arbiter
-  // visit, the two writers of this QP's transmit state where the sender does
-  // not own it alone; unengaged in the mode that hands ACKs over instead. It
-  // sits under receiveLock_, which the receiver is already holding when it
-  // gets here, and above every transmit lock, which both sites take under it.
+  // Serializes inline ACK and RNR-Cancel application with packet selection.
+  // Disengaged when the sender applies both events. The receiver takes
+  // receiveLock_ first; both paths take flow and Tag locks after this lock.
   using InlineAckApplyLock = std::unique_lock<std::mutex>;
   [[nodiscard]] InlineAckApplyLock lockForInlineAckApply() {
     return usesSingleOwnerRxRing() ? InlineAckApplyLock()

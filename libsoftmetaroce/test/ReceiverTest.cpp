@@ -16,6 +16,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <functional>
 #include <latch>
@@ -5059,6 +5060,46 @@ TEST_F(ReceiverTest, RnrCancelIsHandedToTheSenderNotAppliedOnReceipt) {
   qpRawPtr->getNextPacketToSend();
   EXPECT_EQ(qpRawPtr->getHrnrState(), HrnrState::NORMAL_TX)
       << "the sender's visit must drain the cancel and lift the block";
+}
+
+TEST_F(ReceiverTest, InlineRnrCancelWaitsForProbeRearm) {
+  gflags::FlagSaver flags;
+  gflags::SetCommandLineOption("libsoftmetaroce_single_owner_tx", "false");
+  qpNumToQp_.wlock()->erase(kFixtureQpNum);
+  buildQp();
+  auto& qp = *qpNumToQp_.rlock()->at(kFixtureQpNum);
+  ASSERT_FALSE(qp.usesSingleOwnerRxRing())
+      << "precondition: the receiver must apply the cancel inline";
+
+  constexpr uint32_t kBackoffUs = 60'000'000;
+  qp.enterHrnrBlock(kBackoffUs);
+  auto cancel = qp.buildRnrCancelPacket(
+      0, srcQp, kFixtureQpNum, kMetaRoceInitialTag, /*postedCsn=*/0);
+
+  // Hold the sender's turn between choosing the probe and re-arming backoff.
+  auto sendGuard = qp.lockForInlineAckApply();
+  qp.setHrnrState(HrnrState::HRNR_PROBING);
+  folly::Baton<> dispatchingCancel;
+  folly::Baton<> cancelApplied;
+  std::thread receiver([this,
+                        &dispatchingCancel,
+                        &cancelApplied,
+                        cancel = std::move(cancel)]() mutable {
+    dispatchingCancel.post();
+    mockReceiver_->simulateReceivePacket(std::move(cancel), kEcnECT0);
+    cancelApplied.post();
+  });
+  dispatchingCancel.wait();
+  const bool appliedBeforeRearm =
+      cancelApplied.try_wait_for(std::chrono::seconds(1));
+  qp.enterHrnrBlock(kBackoffUs);
+  sendGuard.unlock();
+  receiver.join();
+
+  EXPECT_FALSE(appliedBeforeRearm)
+      << "an inline cancel must wait until the sender finishes its probe";
+  EXPECT_EQ(qp.getHrnrState(), HrnrState::NORMAL_TX)
+      << "the probe must not re-arm the hold after the receiver cancels it";
 }
 
 TEST_F(ReceiverTest, RnrCancelBeforeFlowsExistIsDropped) {
