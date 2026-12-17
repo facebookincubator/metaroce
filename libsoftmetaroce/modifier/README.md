@@ -87,6 +87,7 @@ Filter fields support several formats for matching packet header values.
 | `flow_id`                   | Data, Ack   | Flow identifier. `path_id` is the former name and still matches |
 | `fsn`                       | Data        | Frame Sequence Number              |
 | `una`                       | Data        | Unacknowledged sequence number     |
+| `is_retransmit`             | Data        | Retransmit flag (`0` or `false` when clear, `1` or `true` when set). `isRetransmit` also matches |
 | `posn`                      | Data        | Packet Offset Sequence Number      |
 | `csn`                       | Data        | Completion Sequence Number         |
 | `msn`                       | Data        | Message Sequence Number            |

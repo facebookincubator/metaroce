@@ -236,6 +236,8 @@ FieldCondition ModifierConfig::ModifierFilter::parseFieldCondition(
     const folly::dynamic& fieldValue) {
   if (fieldValue.isInt()) {
     return FieldCondition(static_cast<uint32_t>(fieldValue.asInt()));
+  } else if (fieldValue.isBool()) {
+    return FieldCondition(fieldValue.asBool() ? 1u : 0u);
   } else if (fieldValue.isObject()) {
     auto opPtr = fieldValue.get_ptr("op");
     auto valuePtr = fieldValue.get_ptr("value");
@@ -265,7 +267,9 @@ FieldCondition ModifierConfig::ModifierFilter::parseFieldCondition(
       return FieldCondition(std::move(valueSet));
     }
 
-    auto singleValue = static_cast<uint32_t>(valuePtr->asInt());
+    auto singleValue = valuePtr->isBool()
+        ? (valuePtr->asBool() ? 1u : 0u)
+        : static_cast<uint32_t>(valuePtr->asInt());
 
     if (op == ComparisonOperator::Mod) {
       if (singleValue == 0) {
@@ -289,7 +293,7 @@ FieldCondition ModifierConfig::ModifierFilter::parseFieldCondition(
     return FieldCondition(op, singleValue);
   } else {
     throw std::runtime_error(
-        "Field value must be an integer or an object with 'op' and 'value'");
+        "Field value must be an integer, boolean, or an object with 'op' and 'value'");
   }
 }
 
@@ -318,6 +322,11 @@ FieldConditions ModifierConfig::ModifierFilter::parseFieldConditions(
       // Array of condition objects: AND logic
       std::vector<FieldCondition> conditions;
       for (const auto& item : fieldValue) {
+        if (item.isBool()) {
+          throw std::runtime_error(
+              "Field condition arrays do not accept bare booleans; "
+              "use 0 or 1 for set membership, or an op/value condition");
+        }
         conditions.push_back(parseFieldCondition(item));
       }
       if (conditions.empty()) {
@@ -666,6 +675,11 @@ bool ModifierConfig::matchesFilter(
       } else if (fName == "fsn" && !condition.evaluate(dataHeader.getFsn())) {
         return false;
       } else if (fName == "una" && !condition.evaluate(dataHeader.getUna())) {
+        return false;
+      } else if (
+          (fName == "is_retransmit" || fName == "isRetransmit") &&
+          !condition.evaluate(
+              static_cast<uint32_t>(dataHeader.getIsRetransmit()))) {
         return false;
       } else if (fName == "posn" && !condition.evaluate(dataHeader.getPosn())) {
         return false;

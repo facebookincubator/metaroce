@@ -78,11 +78,13 @@ BaseHeader createBaseHeader(
 DataHeader createDataHeader(
     uint32_t fsn = kDefaultFsn,
     uint32_t msn = kDefaultMsn,
-    uint16_t posn = kDefaultPosn) {
+    uint16_t posn = kDefaultPosn,
+    bool isRetransmit = false) {
   return DataHeader::DataHeaderBuilder()
       .setFsn(fsn)
       .setUna(kDefaultUna)
       .setAckRequest(true)
+      .setIsRetransmit(isRetransmit)
       .setPosn(posn)
       .setMsn(msn)
       .setCsn(kDefaultCsn)
@@ -830,6 +832,102 @@ TEST(ModifierConfigTest, FlowIdFilterSelectsTheSamePacketsAsPathId) {
         << "a filter written as '" << spelling
         << "' must reject a flow id it does not name; a spelling the matcher "
            "does not know is skipped, which accepts every packet instead";
+  }
+}
+
+TEST(ModifierTest, DropModifierFiltersDataPacketsByIsRetransmit) {
+  struct FilterCase {
+    const char* fieldsJson;
+    bool expectedDeliveredIsRetransmit;
+  };
+  constexpr std::array<FilterCase, 12> kCases = {{
+      {R"({"is_retransmit": 0})", true},
+      {R"({"is_retransmit": false})", true},
+      {R"({"isRetransmit": 0})", true},
+      {R"({"isRetransmit": false})", true},
+      {R"({"is_retransmit": 1})", false},
+      {R"({"is_retransmit": true})", false},
+      {R"({"isRetransmit": 1})", false},
+      {R"({"isRetransmit": true})", false},
+      {R"({"is_retransmit": {"op": "==", "value": false}})", true},
+      {R"({"is_retransmit": {"op": "!=", "value": false}})", false},
+      {R"({"isRetransmit": {"op": "==", "value": true}})", false},
+      {R"({"isRetransmit": {"op": "!=", "value": true}})", true},
+  }};
+
+  const auto baseHeader = createBaseHeader();
+  const auto initialHeader =
+      createDataHeader(kDefaultFsn, kDefaultMsn, kDefaultPosn, false);
+  const auto retransmitHeader =
+      createDataHeader(kDefaultFsn, kDefaultMsn, kDefaultPosn, true);
+
+  for (const auto& testCase : kCases) {
+    SCOPED_TRACE(testCase.fieldsJson);
+    const std::string jsonStr = std::string(R"({
+          "name": "drop_by_retransmit_flag",
+          "type": "drop",
+          "filter": {
+            "direction": "rx",
+            "packet_type": "data",
+            "fields": )") +
+        testCase.fieldsJson + R"(
+          },
+          "modification_times": "unlimited"
+        })";
+
+    DropModifier modifier(
+        ModifierConfig::buildModifierConfigFromJson(folly::parseJson(jsonStr)));
+
+    std::vector<bool> deliveredIsRetransmit;
+    ReceivePacketFn receiveFn = [&](std::unique_ptr<IngressPacket> pkt) {
+      const auto* dataPkt = dynamic_cast<const DataPacket*>(pkt->packet.get());
+      EXPECT_NE(dataPkt, nullptr)
+          << "receive callback expects the DataPacket handed to the modifier";
+      if (dataPkt != nullptr) {
+        deliveredIsRetransmit.push_back(
+            dataPkt->getDataHeader().getIsRetransmit());
+      }
+    };
+
+    modifier.modifyRxPacketIfMatches(
+        receiveFn,
+        std::make_unique<IngressPacket>(IngressPacket{
+            std::make_unique<DataPacket>(baseHeader, initialHeader, nullptr, 0),
+            kDefaultRemoteAddr,
+            0}));
+    modifier.modifyRxPacketIfMatches(
+        receiveFn,
+        std::make_unique<IngressPacket>(IngressPacket{
+            std::make_unique<DataPacket>(
+                baseHeader, retransmitHeader, nullptr, 0),
+            kDefaultRemoteAddr,
+            0}));
+
+    const std::vector<bool> expectedDelivered{
+        testCase.expectedDeliveredIsRetransmit};
+    EXPECT_EQ(deliveredIsRetransmit, expectedDelivered)
+        << "a drop filter on is_retransmit must discard only the matching "
+           "transmission state and deliver the non-matching packet";
+  }
+}
+
+TEST(ModifierTest, RejectsBareBooleansInFieldConditionArrays) {
+  for (const auto* values : {
+           "[false]",
+           "[0, true]",
+           "[false, true]",
+           R"({"op":"In","value":[false]})",
+       }) {
+    SCOPED_TRACE(values);
+    const auto config = folly::parseJson(
+        std::string(
+            R"({"type":"drop","filter":{"direction":"rx","packet_type":"data","fields":{"is_retransmit":)") +
+        values + "}}}");
+    EXPECT_THROW(
+        (void)ModifierConfig::buildModifierConfigFromJson(config),
+        std::runtime_error)
+        << "In and field condition arrays must reject boolean elements rather "
+           "than parsing them as AND predicates";
   }
 }
 
