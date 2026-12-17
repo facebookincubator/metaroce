@@ -71,6 +71,7 @@
 DECLARE_bool(libsoftmetaroce_single_owner_tx);
 DECLARE_uint32(libsoftmetaroce_initial_est_rtt_us);
 DECLARE_uint32(libsoftmetaroce_port_ready_debounce_us);
+DECLARE_uint32(libsoftmetaroce_pacer_min_sleep_us);
 
 namespace libsoftmetaroce {
 

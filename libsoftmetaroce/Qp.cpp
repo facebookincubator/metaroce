@@ -65,6 +65,15 @@ DEFINE_uint32(
     "before accepting a transition back to ready (effective debounce is "
     "max(this floor, estimated QP RTT)).");
 
+DEFINE_uint32(
+    libsoftmetaroce_pacer_min_sleep_us,
+    0,
+    "Microseconds a paced QP may run ahead of its rate before sleeping. "
+    "Maximum override is 200 us. 0 uses the timer resolution.");
+DEFINE_validator(
+    libsoftmetaroce_pacer_min_sleep_us,
+    [](const char*, uint32_t value) { return value <= 200; });
+
 namespace libsoftmetaroce {
 
 namespace {
@@ -1554,12 +1563,15 @@ void Qp::refreshPacerRate() {
   const uint32_t burstBytes = inputs->verbsLimit.burstBytes != 0
       ? inputs->verbsLimit.burstBytes
       : maxHeldSendsPerFlow_ * mtu_;
+  const uint64_t minSleepNs = FLAGS_libsoftmetaroce_pacer_min_sleep_us != 0
+      ? uint64_t{FLAGS_libsoftmetaroce_pacer_min_sleep_us} * kNsPerUs
+      : retxTimer_.minResolutionNs();
   auto pacer = pacer_.lock();
   pacer->setRateLimit(
       QpPacer::RateLimit{
           .rateBytesPerSec = ceiling.value_or(0),
           .burstBytes = burstBytes,
-          .minSleepNs = retxTimer_.minResolutionNs()},
+          .minSleepNs = minSleepNs},
       getNowNs64());
 }
 

@@ -1291,6 +1291,16 @@ TEST_F(SenderTest, MinSleepFollowsTimerResolution) {
          "resolution so short waits do not stall on a coarse timer";
 }
 
+TEST_F(SenderTest, MinSleepFlagOverridesTimerResolution) {
+  gflags::FlagSaver flagSaver;
+  FLAGS_libsoftmetaroce_pacer_min_sleep_us = 50;
+
+  qp->setRateLimit(
+      QpPacer::RateLimit{.rateBytesPerSec = 1'000'000'000, .burstBytes = 4096});
+  EXPECT_EQ(qp->getEffectiveRateLimit().minSleepNs, 50'000ULL)
+      << "a nonzero flag sets min sleep in place of the timer resolution";
+}
+
 TEST_F(SenderTest, SendLoopWithDropModifier) {
   const auto mockUDPSocketMakerWModifier = [](folly::EventBase* evb) {
     // modification_times = 1000 to ensure all the retx will be dropped as well
