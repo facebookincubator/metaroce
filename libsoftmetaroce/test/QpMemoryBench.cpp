@@ -41,6 +41,10 @@ DEFINE_uint32(
     ports,
     8,
     "Port pairs per queue pair (up to kMaxPorts; mirrors multiport NICs)");
+DEFINE_uint32(
+    active_rx_flows,
+    0,
+    "Receive flows to touch per QP after bring-up (0 measures idle QPs)");
 
 using libsoftmetaroce::DatagramSocket;
 using libsoftmetaroce::DatagramSocketWithModifier;
@@ -215,6 +219,14 @@ int main(int argc, char** argv) {
     CHECK_EQ(verbs->ibv_modify_qp(qp, &attr, IBV_QP_STATE), 0);
     attr.qp_state = IBV_QPS_RTS;
     CHECK_EQ(verbs->ibv_modify_qp(qp, &attr, IBV_QP_STATE), 0);
+    if (FLAGS_active_rx_flows > 0) {
+      auto* const liveQp = CHECK_NOTNULL(verbs->getQpByNum(qp->qp_num));
+      const uint32_t toTouch =
+          std::min(FLAGS_active_rx_flows, liveQp->getNumRxFlows());
+      for (uint32_t flowId = 0; flowId < toTouch; ++flowId) {
+        CHECK_NOTNULL(liveQp->getRxFlowById(static_cast<uint16_t>(flowId)));
+      }
+    }
     return qp;
   };
 
@@ -254,12 +266,14 @@ int main(int argc, char** argv) {
       sizeof(libsoftmetaroce::TxFlow),
       sizeof(libsoftmetaroce::RxFlow));
   fmt::print(
-      "qps={} ports={} txflows={} rxflows={} single_owner_tx={} "
+      "qps={} ports={} txflows={} rxflows={} active_rx_flows={} "
+      "single_owner_tx={} "
       "cq_entries={} send_wr={} recv_wr={} bringup_ms={:.1f} teardown_ms={:.1f}\n",
       FLAGS_qps,
       FLAGS_ports,
       actualTxFlows,
       actualRxFlows,
+      std::min(FLAGS_active_rx_flows, actualRxFlows),
       FLAGS_libsoftmetaroce_single_owner_tx ? "true" : "false",
       kCqEntries,
       kMaxSendWr,
