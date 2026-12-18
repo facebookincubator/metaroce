@@ -164,6 +164,7 @@ bool Tag::setNextCsn(uint16_t v) {
 }
 
 [[nodiscard]] uint16_t Tag::getNextRxCsn() const {
+  auto lockedReceives = pendingReceives_.rlock();
   return receiveSequence_.nextCsn();
 }
 

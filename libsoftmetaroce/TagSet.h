@@ -51,6 +51,10 @@ constexpr SenderWake& operator|=(SenderWake& collected, SenderWake wake) {
   return collected;
 }
 
+// The first Tag on a QP, which is required for a QP to be useful, will use this
+// tagNum.
+inline constexpr uint8_t kMetaRoceInitialTag = 0;
+
 class TagSet {
  public:
   // The callback receives (tagNum, postedCsn).
@@ -151,14 +155,11 @@ class TagSet {
   // returns ERR.
   ibv_qp_state setIbvQpState(ibv_qp_state state);
 
-  // Returns true while receive setup is incomplete and records that a
-  // startup HRNR was sent.
-  [[nodiscard]] bool shouldSendStartupHrnr();
+  // Records that a startup HRNR left the responder and schedules its cancel
+  // immediately if RTR already completed while the reply was in flight.
+  void onStartupHrnrSent();
   [[nodiscard]] bool hasCompletedReceiveSetup() const {
     return receiveSetupComplete_.load(std::memory_order_acquire);
-  }
-  [[nodiscard]] bool startupHrnrSent() const {
-    return startupHrnrSent_.load(std::memory_order_acquire);
   }
 
   // Track the number of unsent POSNs across all WQEs in this TagSet.
@@ -263,8 +264,8 @@ class TagSet {
   mutable folly::MicroLock stateLock_;
   // Set, under stateLock_, when RTR is established.
   std::atomic<bool> receiveSetupComplete_{false};
-  // Set, under stateLock_, on a startup HRNR before setup completes.
-  std::atomic<bool> startupHrnrSent_{false};
+  // Guarded by stateLock_; set when a startup HRNR completes before RTR.
+  bool startupHrnrSent_{false};
   // Serializes the sender's turns with the retransmit timer's peek.
   folly::MicroLock schedulerLock_;
   // Raised when a Tag enters the error state, cleared by the sweep that fails

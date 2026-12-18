@@ -67,6 +67,7 @@ void Receiver::onPacket(
     return;
   }
 
+  Qp* maybeQp = nullptr;
   std::unique_ptr<Packet> reply;
   // check for control packets and handle them early, as we may want to treat
   // errors (e.g. in QP lookup) differently
@@ -82,7 +83,7 @@ void Receiver::onPacket(
           << "an error in the sender. qpn=0x" << std::hex << qpn;
     }
 
-    Qp* maybeQp = findQp(qpn);
+    maybeQp = findQp(qpn);
     if (maybeQp == nullptr) {
       VLOG(1) << "dst qp: " << qpn << " not found";
       reply = makeHrnr(packet);
@@ -92,8 +93,14 @@ void Receiver::onPacket(
   }
 
   if (reply) {
+    const auto* ackReply = dynamic_cast<const AckPacket*>(reply.get());
+    const bool isHrnr = ackReply != nullptr &&
+        ackReply->getAckHeader().getAckStatus() == AckStatus::HRNR;
     writeReply(
         localAddr, gidEntry, ingress.sourceSocketAddress, std::move(reply));
+    if (maybeQp != nullptr && isHrnr) {
+      maybeQp->onStartupHrnrSent();
+    }
   }
 }
 
@@ -213,7 +220,7 @@ std::unique_ptr<AckPacket> Receiver::onData(
   const auto& rxBaseHeader = packet.getBaseHeader();
   const auto qpn = rxBaseHeader.getDstQp();
 
-  if (qp.shouldSendStartupHrnr()) {
+  if (!qp.hasCompletedReceiveSetup()) {
     // The QP has not reached RTR, so its flows may still be building.
     LOG_FIRST_N(INFO, 10) << "qp: " << qpn
                           << " is not ready to receive yet, sending HRNR.";

@@ -77,10 +77,6 @@ namespace libsoftmetaroce {
 
 inline constexpr uint8_t kBrnrBackoffTimeExp = kDefaultRnrBackoffTimeExp;
 
-// The first Tag on a QP, which is required for a QP to be useful, will use this
-// tagNum.
-inline constexpr uint8_t kMetaRoceInitialTag = 0;
-
 class Sender;
 class RxFlow;
 class TxFlow;
@@ -345,15 +341,10 @@ class Qp {
     return tagSet_.hasCompletedReceiveSetup();
   }
 
-  // Signals inline on an error transition, so the caller must not hold a Tag
-  // semaphore, sndCur or a TagSet lock.
+  // Signals inline on an RTR cancel or error transition, so the caller must
+  // not hold a Tag semaphore, sndCur or a TagSet lock.
   void setIbvQpState(ibv_qp_state state) {
-    const auto resultingState = tagSet_.setIbvQpState(state);
-    if (resultingState == IBV_QPS_RTR && tagSet_.startupHrnrSent()) {
-      scheduleRnrCancelPacket(
-          kMetaRoceInitialTag,
-          existingTag(kMetaRoceInitialTag).getNextRxCsn() - 1);
-    }
+    tagSet_.setIbvQpState(state);
     if (state == IBV_QPS_ERR) {
       // After setIbvQpState() has returned and dropped its TagSet lock: the
       // sender fails a tag in error at its next visit, and a QP with every
@@ -682,8 +673,8 @@ class Qp {
   // other sequence number rather than as the large value it wraps to.
   void scheduleRnrCancelPacket(uint8_t tag, uint16_t postedCsn);
 
-  [[nodiscard]] bool shouldSendStartupHrnr() {
-    return tagSet_.shouldSendStartupHrnr();
+  void onStartupHrnrSent() {
+    tagSet_.onStartupHrnrSent();
   }
 
   // Build RNR-Cancel packet

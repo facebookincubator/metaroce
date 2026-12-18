@@ -4815,6 +4815,157 @@ TEST_F(ReceiverTest, HrnrAfterSetupFlowsBeforeRtrIsCancelledOnBringUp) {
       << "the receiver should deliver the payload arriving after RTR";
 }
 
+TEST_F(ReceiverTest, HrnrCancelWaitsForInFlightStartupHrnrReply) {
+  constexpr uint32_t delayedQpn = 796;
+  struct ibv_qp delayedIbvQp{};
+  auto delayedQp = std::make_unique<Qp>(
+      delayedQpn, *retxTimer, *arbiter, executor, mrs, cq.get(), &delayedIbvQp);
+  delayedQp->setMtu(4096);
+  delayedQp->addPortPair(
+      folly::IPAddress("fc00::1"), folly::IPAddress("fc00::101"));
+  delayedQp->setRemoteQpNum(srcQp);
+  ASSERT_TRUE(delayedQp->getTag(kMetaRoceInitialTag)
+                  ->setReceiveSequenceNumbers(
+                      {.nextMsn = kFixtureCdmsn + 1, .nextCsn = kFixtureRxCsn}))
+      << "precondition: the queue pair must hold the receive sequencing "
+         "expected in the cancel";
+
+  auto congestionController =
+      std::make_unique<NiceMock<MockCongestionController>>();
+  ON_CALL(*congestionController, getAvailableWindowSize(_))
+      .WillByDefault(Return(100));
+  delayedQp->setCongestionController(std::move(congestionController));
+
+  auto* qpRawPtr = delayedQp.get();
+  qpNumToQp_.wlock()->emplace(delayedQpn, std::move(delayedQp));
+
+  folly::Baton<> replyEntered;
+  folly::Baton<> allowReply;
+  std::atomic<bool> hrnrSent{false};
+  Receiver gatedReceiver(
+      qpNumToQp_,
+      *pingController_,
+      kMetaRoceSendToPort,
+      [&](const folly::IPAddress&,
+          const ibv_gid_entry&,
+          const folly::SocketAddress&,
+          std::unique_ptr<Packet> reply) {
+        const auto* ack = dynamic_cast<const AckPacket*>(reply.get());
+        EXPECT_NE(ack, nullptr)
+            << "precondition: a data packet before RTR must produce an "
+               "AckPacket";
+        if (ack != nullptr) {
+          EXPECT_EQ(ack->getAckHeader().getAckStatus(), AckStatus::HRNR)
+              << "precondition: the held reply must be a startup HRNR";
+        }
+        replyEntered.post();
+        allowReply.wait();
+        hrnrSent.store(true, std::memory_order_release);
+      });
+
+  std::thread recvThread([&] {
+    auto ingress = std::make_unique<IngressPacket>(
+        buildTestDataPacket(srcQp, delayedQpn, /*flowId=*/0, fsn, msn),
+        folly::SocketAddress("2001:db8::1", 12345),
+        kEcnECT0);
+    gatedReceiver.onPacket(
+        std::move(ingress), folly::IPAddress("fc00::1"), ibv_gid_entry{});
+  });
+
+  replyEntered.wait();
+
+  LimitedTestSender delayedSender(*arbiter, mockUDPSocketMaker);
+  qpRawPtr->setupFlows(1, 1, delayedSender);
+  qpRawPtr->setIbvQpState(IBV_QPS_INIT);
+  qpRawPtr->setIbvQpState(IBV_QPS_RTR);
+
+  EXPECT_EQ(qpRawPtr->getNextPacketToSend(), nullptr)
+      << "an RNR-Cancel must not be scheduled before the startup HRNR reply "
+         "finishes writing, or a peer drops the early cancel and waits out "
+         "the full HRNR backoff";
+
+  allowReply.post();
+  recvThread.join();
+
+  ASSERT_TRUE(hrnrSent.load(std::memory_order_acquire))
+      << "precondition: the startup HRNR reply must finish before checking "
+         "for its cancel";
+  auto egressPacket = qpRawPtr->getNextPacketToSend();
+  ASSERT_TRUE(egressPacket)
+      << "a startup HRNR whose reply finishes after RTR must schedule its "
+         "RNR-Cancel so the peer does not wait out the full backoff";
+  auto* rnrCancelPacket =
+      dynamic_cast<RnrCancelPacket*>(egressPacket->packet.get());
+  ASSERT_NE(rnrCancelPacket, nullptr)
+      << "the post-HRNR egress packet must be an RnrCancelPacket";
+  EXPECT_EQ(rnrCancelPacket->getRnrCancelHeader().getTag(), kMetaRoceInitialTag)
+      << "an HRNR cancel must target the initial tag";
+  EXPECT_EQ(
+      rnrCancelPacket->getRnrCancelHeader().getPostedCsn(),
+      static_cast<uint16_t>(kFixtureRxCsn - 1))
+      << "the cancel must report tag 0's posted CSN";
+  EXPECT_EQ(qpRawPtr->getNextPacketToSend(), nullptr)
+      << "one delayed HRNR must schedule one cancel";
+}
+
+TEST_F(ReceiverTest, StartupHrnrCompletingAfterErrorSchedulesNoCancel) {
+  constexpr uint32_t erroredQpn = 797;
+  struct ibv_qp erroredIbvQp{};
+  auto erroredQp = std::make_unique<Qp>(
+      erroredQpn, *retxTimer, *arbiter, executor, mrs, cq.get(), &erroredIbvQp);
+  erroredQp->setMtu(4096);
+  erroredQp->addPortPair(
+      folly::IPAddress("fc00::1"), folly::IPAddress("fc00::101"));
+  erroredQp->setRemoteQpNum(srcQp);
+
+  auto congestionController =
+      std::make_unique<NiceMock<MockCongestionController>>();
+  ON_CALL(*congestionController, getAvailableWindowSize(_))
+      .WillByDefault(Return(100));
+  erroredQp->setCongestionController(std::move(congestionController));
+
+  auto* qpRawPtr = erroredQp.get();
+  qpNumToQp_.wlock()->emplace(erroredQpn, std::move(erroredQp));
+
+  folly::Baton<> replyEntered;
+  folly::Baton<> allowReply;
+  Receiver gatedReceiver(
+      qpNumToQp_,
+      *pingController_,
+      kMetaRoceSendToPort,
+      [&](const folly::IPAddress&,
+          const ibv_gid_entry&,
+          const folly::SocketAddress&,
+          std::unique_ptr<Packet>) {
+        replyEntered.post();
+        allowReply.wait();
+      });
+
+  std::thread recvThread([&] {
+    auto ingress = std::make_unique<IngressPacket>(
+        buildTestDataPacket(srcQp, erroredQpn, /*flowId=*/0, fsn, msn),
+        folly::SocketAddress("2001:db8::1", 12345),
+        kEcnECT0);
+    gatedReceiver.onPacket(
+        std::move(ingress), folly::IPAddress("fc00::1"), ibv_gid_entry{});
+  });
+
+  replyEntered.wait();
+
+  LimitedTestSender erroredSender(*arbiter, mockUDPSocketMaker);
+  qpRawPtr->setupFlows(1, 1, erroredSender);
+  qpRawPtr->setIbvQpState(IBV_QPS_INIT);
+  qpRawPtr->setIbvQpState(IBV_QPS_RTR);
+  qpRawPtr->setIbvQpState(IBV_QPS_ERR);
+
+  allowReply.post();
+  recvThread.join();
+
+  EXPECT_EQ(qpRawPtr->getNextPacketToSend(), nullptr)
+      << "a startup HRNR finishing after every tag entered error must not "
+         "schedule an RNR-Cancel on an errored QP";
+}
+
 TEST_F(ReceiverTest, DataBeforeSetupWithErroredTagGetsHrnr) {
   constexpr uint32_t errQpn = 795;
   struct ibv_qp errIbvQp{};

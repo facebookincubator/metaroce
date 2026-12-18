@@ -536,49 +536,61 @@ bool TagSet::allTagsInState(
   });
 }
 
-bool TagSet::shouldSendStartupHrnr() {
-  if (hasCompletedReceiveSetup()) {
-    return false;
+void TagSet::onStartupHrnrSent() {
+  bool cancelNow = false;
+  {
+    std::scoped_lock lock(stateLock_);
+    if (hasCompletedReceiveSetup()) {
+      cancelNow = !allTagsInState(IBV_QPS_ERR, lock);
+    } else {
+      startupHrnrSent_ = true;
+    }
   }
-  std::scoped_lock lock(stateLock_);
-  if (hasCompletedReceiveSetup()) {
-    return false;
+  if (cancelNow) {
+    rnrCancelCallback_(
+        kMetaRoceInitialTag, at(kMetaRoceInitialTag).getNextRxCsn() - 1);
   }
-  startupHrnrSent_.store(true, std::memory_order_release);
-  return true;
 }
 
 ibv_qp_state TagSet::setIbvQpState(ibv_qp_state state) {
-  std::scoped_lock lock(stateLock_);
   ibv_qp_state resultingState = IBV_QPS_ERR;
-  for (auto& tag : tags_) {
-    // IBV_QPS_ERR is terminal, so a Tag already there keeps it.
-    if (tag->isInErrorState()) {
-      continue;
-    }
-    if (state == IBV_QPS_ERR) {
-      tag->setErrorStateWithoutNotification();
-      tag->signalMsnSpanRoom();
-      tag->signalReadAtomicRoom();
-    } else {
-      // A concurrent error publication wins over this walk: the
-      // compare-and-set moves only a Tag not already in error, and
-      // either outcome leaves the Tag where it belongs.
-      ibv_qp_state observed = loadQpState(tag->getIbvQp());
-      if (observed != IBV_QPS_ERR &&
-          compareAndSetQpState(tag->getIbvQp(), observed, state)) {
-        resultingState = state;
+  bool cancelStartupHrnr = false;
+  {
+    std::scoped_lock lock(stateLock_);
+    for (auto& tag : tags_) {
+      // IBV_QPS_ERR is terminal, so a Tag already there keeps it.
+      if (tag->isInErrorState()) {
+        continue;
+      }
+      if (state == IBV_QPS_ERR) {
+        tag->setErrorStateWithoutNotification();
+        tag->signalMsnSpanRoom();
+        tag->signalReadAtomicRoom();
+      } else {
+        // A concurrent error publication wins over this walk: the
+        // compare-and-set moves only a Tag not already in error, and
+        // either outcome leaves the Tag where it belongs.
+        ibv_qp_state observed = loadQpState(tag->getIbvQp());
+        if (observed != IBV_QPS_ERR &&
+            compareAndSetQpState(tag->getIbvQp(), observed, state)) {
+          resultingState = state;
+        }
       }
     }
+    if (state == IBV_QPS_ERR) {
+      // The stores above are race-free against the sweep's loads on their
+      // own; this requests that it run, and its release ordering makes the
+      // publication visible to it.
+      notifySenderTagEnteredError();
+    }
+    if (resultingState == IBV_QPS_RTR) {
+      receiveSetupComplete_.store(true, std::memory_order_release);
+      cancelStartupHrnr = startupHrnrSent_;
+    }
   }
-  if (state == IBV_QPS_ERR) {
-    // The stores above are race-free against the sweep's loads on their
-    // own; this requests that it run, and its release ordering makes the
-    // publication visible to it.
-    notifySenderTagEnteredError();
-  }
-  if (resultingState == IBV_QPS_RTR) {
-    receiveSetupComplete_.store(true, std::memory_order_release);
+  if (cancelStartupHrnr) {
+    rnrCancelCallback_(
+        kMetaRoceInitialTag, at(kMetaRoceInitialTag).getNextRxCsn() - 1);
   }
   return resultingState;
 }
