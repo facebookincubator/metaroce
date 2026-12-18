@@ -28,6 +28,9 @@
 #include <libsoftmetaroce/WireChannelFactory.h>
 #include <libsoftmetaroce/test/MockUDPSocket.h>
 
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -39,6 +42,11 @@
 #include <vector>
 
 DEFINE_uint32(qps, 24, "Queue pairs to bring up on IPv6 loopback in sequence");
+DEFINE_uint32(
+    first_completion_qps,
+    16,
+    "Self-loopback QPs per mode (preposted-in-INIT and post-after-RTR) timed "
+    "to first successful send+receive completion (0 skips; real sockets only)");
 DEFINE_bool(
     mock_sockets,
     false,
@@ -314,21 +322,213 @@ void startReceiver(MetaRoceVerbs& verbs, const folly::IPAddressV6& address) {
   (void)verbs.getReceiveLoop(MetaRoceVerbs::gidEntryToIPAddress(entry), entry);
 }
 
+bool canBindUdp6Loopback(uint16_t port) {
+  const int fd = ::socket(AF_INET6, SOCK_DGRAM, 0);
+  if (fd < 0) {
+    return false;
+  }
+  struct sockaddr_in6 addr{};
+  addr.sin6_family = AF_INET6;
+  addr.sin6_addr = in6addr_loopback;
+  addr.sin6_port = htons(port);
+  const bool ok =
+      ::bind(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) == 0;
+  ::close(fd);
+  return ok;
+}
+
+uint16_t pickFreeLoopbackPort() {
+  // Primary and alternate receiver ports sit 16384 apart; probe below 32768.
+  constexpr uint16_t kBasePort = 20000;
+  constexpr uint16_t kPortSpan = 10000;
+  constexpr uint16_t kAlternatePortOffset = 16384;
+  const uint16_t startOffset = static_cast<uint16_t>(::getpid() % kPortSpan);
+  for (uint16_t i = 0; i < kPortSpan; ++i) {
+    const uint16_t port =
+        static_cast<uint16_t>(kBasePort + ((startOffset + i) % kPortSpan));
+    if (canBindUdp6Loopback(port) &&
+        canBindUdp6Loopback(
+            static_cast<uint16_t>(port + kAlternatePortOffset))) {
+      return port;
+    }
+  }
+  LOG(FATAL) << "no free IPv6 loopback UDP port pair found";
+}
+
+struct FirstCompletionSample {
+  Sample postToCqe{};
+  Sample initToCqe{};
+};
+
+FirstCompletionSample measureFirstCompletionOne(
+    Device& dev,
+    struct ibv_mr* sendMr,
+    struct ibv_mr* recvMr,
+    bool prepostRecvInInit) {
+  constexpr uint32_t kMsgBytes = 64;
+  struct ibv_qp_init_attr initAttr{};
+  initAttr.send_cq = dev.cq;
+  initAttr.recv_cq = dev.cq;
+  initAttr.qp_type = IBV_QPT_RC;
+  struct ibv_qp* const qp = dev.verbs.ibv_create_qp(dev.pd, &initAttr);
+  CHECK(qp != nullptr) << "create_qp failed, errno " << errno;
+  dev.qps.push_back(qp);
+
+  struct ibv_qp_attr attr{};
+  attr.qp_state = IBV_QPS_INIT;
+  CHECK_EQ(dev.verbs.ibv_modify_qp(qp, &attr, IBV_QP_STATE), 0);
+
+  struct ibv_sge recvSge{
+      .addr = reinterpret_cast<uint64_t>(recvMr->addr),
+      .length = kMsgBytes,
+      .lkey = recvMr->lkey};
+  struct ibv_recv_wr recvWr{};
+  recvWr.wr_id = 1;
+  recvWr.sg_list = &recvSge;
+  recvWr.num_sge = 1;
+  struct ibv_recv_wr* badRecv = nullptr;
+
+  struct ibv_sge sendSge{
+      .addr = reinterpret_cast<uint64_t>(sendMr->addr),
+      .length = kMsgBytes,
+      .lkey = sendMr->lkey};
+  struct ibv_send_wr sendWr{};
+  sendWr.wr_id = 2;
+  sendWr.sg_list = &sendSge;
+  sendWr.num_sge = 1;
+  sendWr.opcode = IBV_WR_SEND;
+  sendWr.send_flags = IBV_SEND_SIGNALED;
+  struct ibv_send_wr* badSend = nullptr;
+
+  if (prepostRecvInInit) {
+    CHECK_EQ(dev.verbs.ibv_post_recv(qp, &recvWr, &badRecv), 0);
+  }
+
+  attr = {};
+  attr.qp_state = IBV_QPS_RTR;
+  attr.path_mtu = IBV_MTU_4096;
+  attr.dest_qp_num = qp->qp_num;
+  attr.ah_attr.is_global = 1;
+  attr.ah_attr.grh.sgid_index = 0;
+  std::memcpy(
+      attr.ah_attr.grh.dgid.raw,
+      kMeasuredAddress.bytes(),
+      sizeof(attr.ah_attr.grh.dgid.raw));
+
+  const auto initWall0 = std::chrono::steady_clock::now();
+  const double initCpu0 = threadCpuUs();
+  CHECK_EQ(
+      dev.verbs.ibv_modify_qp(
+          qp,
+          &attr,
+          IBV_QP_STATE | IBV_QP_AV | IBV_QP_PATH_MTU | IBV_QP_DEST_QPN |
+              IBV_QP_RQ_PSN),
+      0);
+  attr = {};
+  attr.qp_state = IBV_QPS_RTS;
+  CHECK_EQ(dev.verbs.ibv_modify_qp(qp, &attr, IBV_QP_STATE | IBV_QP_SQ_PSN), 0);
+
+  const auto postWall0 = std::chrono::steady_clock::now();
+  const double postCpu0 = threadCpuUs();
+  if (!prepostRecvInInit) {
+    CHECK_EQ(dev.verbs.ibv_post_recv(qp, &recvWr, &badRecv), 0);
+  }
+  CHECK_EQ(dev.verbs.ibv_post_send(qp, &sendWr, &badSend), 0);
+
+  int completed = 0;
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (completed < 2) {
+    std::array<struct ibv_wc, 4> wcs{};
+    const int n =
+        dev.verbs.ibv_poll_cq(dev.cq, static_cast<int>(wcs.size()), wcs.data());
+    CHECK_GE(n, 0) << "poll_cq failed";
+    for (int i = 0; i < n; ++i) {
+      CHECK_EQ(wcs[i].status, IBV_WC_SUCCESS)
+          << "first completion failed with status " << wcs[i].status;
+      ++completed;
+    }
+    CHECK(std::chrono::steady_clock::now() < deadline)
+        << "timed out waiting for first loopback completion";
+  }
+  const auto doneWall = std::chrono::steady_clock::now();
+  const double doneCpu = threadCpuUs();
+  const std::chrono::duration<double, std::micro> postWall =
+      doneWall - postWall0;
+  const std::chrono::duration<double, std::micro> initWall =
+      doneWall - initWall0;
+  return {
+      .postToCqe = {postWall.count(), doneCpu - postCpu0},
+      .initToCqe = {initWall.count(), doneCpu - initCpu0},
+  };
+}
+
+void runFirstCompletionBench(Device& dev, uint32_t qpsPerMode) {
+  std::array<char, 4096> sendBuf{};
+  std::array<char, 4096> recvBuf{};
+  sendBuf.fill('a');
+  struct ibv_mr* const sendMr = dev.verbs.ibv_reg_mr_internal(
+      dev.pd, sendBuf.data(), sendBuf.size(), IBV_ACCESS_LOCAL_WRITE);
+  struct ibv_mr* const recvMr = dev.verbs.ibv_reg_mr_internal(
+      dev.pd, recvBuf.data(), recvBuf.size(), IBV_ACCESS_LOCAL_WRITE);
+  CHECK(sendMr != nullptr && recvMr != nullptr) << "ibv_reg_mr failed";
+
+  std::vector<Sample> preInitPost;
+  std::vector<Sample> preInitTotal;
+  std::vector<Sample> postRtrPost;
+  std::vector<Sample> postRtrTotal;
+  preInitPost.reserve(qpsPerMode);
+  preInitTotal.reserve(qpsPerMode);
+  postRtrPost.reserve(qpsPerMode);
+  postRtrTotal.reserve(qpsPerMode);
+
+  for (uint32_t i = 0; i < qpsPerMode; ++i) {
+    const auto a = measureFirstCompletionOne(
+        dev, sendMr, recvMr, /*prepostRecvInInit=*/true);
+    preInitPost.push_back(a.postToCqe);
+    preInitTotal.push_back(a.initToCqe);
+    const auto b = measureFirstCompletionOne(
+        dev, sendMr, recvMr, /*prepostRecvInInit=*/false);
+    postRtrPost.push_back(b.postToCqe);
+    postRtrTotal.push_back(b.initToCqe);
+  }
+
+  fmt::print("first-completion (preposted-in-INIT) post->CQE ");
+  reportSamples(preInitPost);
+  fmt::print("first-completion (preposted-in-INIT) INIT->CQE ");
+  reportSamples(preInitTotal);
+  fmt::print("first-completion (post-after-RTR)    post->CQE ");
+  reportSamples(postRtrPost);
+  fmt::print("first-completion (post-after-RTR)    INIT->CQE ");
+  reportSamples(postRtrTotal);
+
+  CHECK_EQ(dev.verbs.ibv_dereg_mr(sendMr), 0);
+  CHECK_EQ(dev.verbs.ibv_dereg_mr(recvMr), 0);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
   folly::Init init(&argc, &argv);
   CHECK_GT(FLAGS_qps, 0);
-  FLAGS_libsoftmetaroce_bind_to_port = 0;
+  const bool runFirstCompletion =
+      !FLAGS_mock_sockets && FLAGS_first_completion_qps > 0;
+  if (runFirstCompletion) {
+    const uint16_t port = pickFreeLoopbackPort();
+    FLAGS_libsoftmetaroce_bind_to_port = port;
+    FLAGS_libsoftmetaroce_send_to_port = port;
+  } else {
+    FLAGS_libsoftmetaroce_bind_to_port = 0;
+  }
   // Owned here, so its sender and receiver threads stop before folly's
   // singletons shut down.
   std::unique_ptr<MetaRoceVerbs> verbs;
   const Sample construction = timed([&] { verbs = makeVerbs(); });
   Device dev(*verbs);
   fmt::print(
-      "{} UDP sockets on ::1; ephemeral primary and fixed alternate receiver "
-      "port; no work requests posted\n",
-      FLAGS_mock_sockets ? "Mock" : "Real");
+      "{} UDP sockets on ::1; {} primary and fixed alternate receiver port\n",
+      FLAGS_mock_sockets ? "Mock" : "Real",
+      runFirstCompletion ? "matched loopback" : "ephemeral");
   fmt::print(
       "Verbs construction: {:.1f} us wall {:.1f} us caller CPU; "
       "device, CQ and PD ready before QP creation\n",
@@ -351,10 +551,14 @@ int main(int argc, char** argv) {
   }
   std::vector<std::array<Sample, kSteps>> runs;
   runs.reserve(FLAGS_qps);
-  dev.qps.reserve(FLAGS_qps);
+  dev.qps.reserve(
+      FLAGS_qps + (runFirstCompletion ? 2 * FLAGS_first_completion_qps : 0));
   for (uint32_t i = 0; i < FLAGS_qps; ++i) {
     runs.push_back(bringUpOne(dev));
   }
   report(runs, inspectFlows(dev));
+  if (runFirstCompletion) {
+    runFirstCompletionBench(dev, FLAGS_first_completion_qps);
+  }
   return 0;
 }
