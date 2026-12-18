@@ -685,6 +685,13 @@ bool Qp::isRemotePortActive(uint16_t remotePortIdx, uint16_t activePortSet)
   return ((activePortSet >> remotePortId) & 1) != 0;
 }
 
+void Qp::onLocalEgressDrop(uint16_t flowId, uint16_t fsn) {
+  if (isTearingDown() || flowId >= txFlows_.size()) {
+    return;
+  }
+  txFlows_[flowId].requeueLocallyDroppedFrame(fsn);
+}
+
 void Qp::setupFlows(
     uint32_t txFlowCount,
     uint32_t rxFlowCount,

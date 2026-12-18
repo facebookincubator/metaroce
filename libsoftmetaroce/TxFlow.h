@@ -91,6 +91,8 @@ class TxFlow : public Flow {
       FsnState state;
       // Counted as lost or exempt until the frame retires.
       bool lossAccounted;
+      // Queued retry came from onLocalEgressDrop, so dequeue skips loss debit.
+      bool localDropQueued;
       constexpr bool isAcked() const {
         return state == FsnState::ACKED;
       }
@@ -205,6 +207,8 @@ class TxFlow : public Flow {
       bool isRtoEvent,
       uint32_t newlyAckedDuringRto = 0);
 
+  void requeueLocallyDroppedFrame(uint16_t fsn);
+
   [[nodiscard]] uint32_t computeRttNs(uint32_t timestampNs, uint32_t nowNs)
       const;
   // Caller must serialize with TX visits and hold sndCur, except for an
@@ -277,6 +281,14 @@ class TxFlow : public Flow {
       uint16_t fsn,
       TxState::TrackerState& ts,
       std::bitset<kMetaRoceTagCount>& tagsWithAbandonedFrames,
+      const SndCurWriteLock& sndCurHeld);
+  [[nodiscard]] bool enqueueRetxFrame(
+      uint16_t fsn,
+      const TxState::TrackerState& ts,
+      Wqe& retxWqe,
+      uint32_t retxRateHints,
+      bool isTimeout,
+      const Tag::ScopedLock& tagGuard,
       const SndCurWriteLock& sndCurHeld);
   [[nodiscard]] bool enqueueRetxOrAbandonFrame(
       uint16_t fsn,

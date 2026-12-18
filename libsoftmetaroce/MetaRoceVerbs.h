@@ -270,6 +270,11 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
   void setActivePortSet(uint16_t portSet) {
     activePortSet_.store(portSet, std::memory_order_relaxed);
   }
+  // Requeues an unacknowledged data frame dropped by a local egress queue
+  // without counting congestion loss; update setActivePortSet() first when
+  // failing over off a down local port. `localQpNum` is the 24-bit wire QP
+  // number.
+  void onLocalEgressDrop(uint32_t localQpNum, uint16_t flowId, uint16_t fsn);
   [[nodiscard]] size_t getPortCount() const {
     return portInterfaces_.size();
   }

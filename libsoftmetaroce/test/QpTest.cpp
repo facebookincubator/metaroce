@@ -13182,6 +13182,447 @@ TEST_F(QpTest, HrnrProbingRtoIgnoresStaleRetryAndQueuesSingleProbeOnce) {
       << "only the single probe FSN 2 may have been queued";
 }
 
+TEST_F(QpTest, LocalEgressDropRequeuesUnackedFrameOnceAndIgnoresResolved) {
+  ScopedSuppressedTxTimers suppressTimers;
+  createAlwaysSendingMockCongestionController(qp);
+  LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
+  qp.setupFlows(1, 1, mockSender);
+  auto* const flow = qp.getTxFlowById(0);
+  ASSERT_NE(flow, nullptr);
+
+  auto payload = std::make_unique<char[]>(mtu);
+  const WqeData oneFrameSend{
+      .workType = Wqe::WorkType::kSend,
+      .msgSizeBytes = mtu,
+      .address = payload.get()};
+  ASSERT_NE(postWqeHelper(&qp, oneFrameSend), nullptr);
+  auto sent = flow->getNextPacketToSend();
+  ASSERT_TRUE(sent && sent->packet) << "precondition: initial frame goes out";
+  auto* const sentData = dynamic_cast<DataPacket*>(sent->packet.get());
+  ASSERT_NE(sentData, nullptr);
+  const uint16_t fsn = sentData->getDataHeader().getFsn();
+
+  qp.onLocalEgressDrop(/*flowId=*/0, fsn);
+  qp.onLocalEgressDrop(/*flowId=*/0, fsn);
+
+  auto replay = qp.getNextDataPacketToSend();
+  ASSERT_TRUE(replay && replay->packet)
+      << "the sender visit must emit the queued local-drop replay";
+  auto* const replayData = dynamic_cast<DataPacket*>(replay->packet.get());
+  ASSERT_NE(replayData, nullptr);
+  EXPECT_EQ(replayData->getDataHeader().getFsn(), fsn)
+      << "replaying under a different FSN would leave the receiver's sequence "
+         "gap unclosed";
+  EXPECT_TRUE(replayData->getDataHeader().getIsRetransmit())
+      << "the retransmit bit identifies the replayed frame as a retry on the "
+         "wire";
+  EXPECT_FALSE(replayData->getDataHeader().getIsTimeout())
+      << "marking a local-drop replay as a timeout would misreport an RTO to "
+         "the peer";
+  EXPECT_EQ(qp.getNextDataPacketToSend(), nullptr)
+      << "a duplicate local-drop notification for the same FSN must not emit a "
+         "second copy";
+
+  qp.onLocalEgressDrop(/*flowId=*/0, fsn);
+  auto secondReplay = qp.getNextDataPacketToSend();
+  ASSERT_TRUE(secondReplay && secondReplay->packet)
+      << "dropping the replay after it leaves the retx queue must allow "
+         "re-queueing the FSN again instead of suppressing repeat drops";
+
+  const AckHeader ack =
+      AckHeader::AckHeaderBuilder()
+          .setCumulativeFsn(fsn)
+          .setMaxRcvdFsn(fsn)
+          .setAckStatus(AckStatus::ACK)
+          .setTimestamp(replayData->getDataHeader().getTimestamp())
+          .build();
+  flow->processAckPacket(ack, simulatedProcessedAtNs(ack.getTimestamp()));
+  qp.onLocalEgressDrop(/*flowId=*/0, fsn);
+  EXPECT_EQ(qp.getNextDataPacketToSend(), nullptr)
+      << "a local-drop notification arriving after the frame is acknowledged "
+         "must be ignored";
+}
+
+TEST_F(
+    QpTest,
+    LocalEgressDropReplaysOnSurvivingPortAndPreservesCongestionWindow) {
+  ScopedSuppressedTxTimers suppressTimers;
+  std::atomic<uint16_t> localActivePortSet{0x3};
+  Qp multiPortQp(
+      /*qpNum=*/100,
+      retxTimer,
+      arbiter,
+      executor,
+      mrs,
+      &cq,
+      ibvQp,
+      /*rcnRateHint=*/nullptr,
+      /*sqSigAll=*/false,
+      /*maxInlineData=*/0,
+      /*sendQueueDepth=*/100,
+      /*receiveQueueDepth=*/100,
+      /*sharedReceiveQueue=*/nullptr,
+      {},
+      /*ackArbiter=*/nullptr,
+      &localActivePortSet);
+  multiPortQp.setMtu(mtu);
+  multiPortQp.setRemoteQpNum(100);
+  ibv_gid_entry gid0{};
+  gid0.gid_index = 0;
+  ibv_gid_entry gid1{};
+  gid1.gid_index = 1;
+  multiPortQp.addPortPair(
+      /*localPortId=*/0,
+      folly::IPAddress("fc00::1"),
+      gid0,
+      /*remotePortId=*/0,
+      folly::IPAddress("fc00::101"));
+  multiPortQp.addPortPair(
+      /*localPortId=*/1,
+      folly::IPAddress("fc00::2"),
+      gid1,
+      /*remotePortId=*/1,
+      folly::IPAddress("fc00::102"));
+  auto ccPtr = std::make_unique<NiceMock<MockCongestionController>>();
+  auto* const mockCc = ccPtr.get();
+  ON_CALL(*mockCc, getAvailableWindowSize(_)).WillByDefault(Return(100));
+  EXPECT_CALL(*mockCc, onPacketLoss(_, _)).Times(0);
+  multiPortQp.setCongestionController(std::move(ccPtr));
+
+  LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
+  mockSender.setLimitNumSockets(LimitedTestSender::kMaxSocketsNoLimit);
+  multiPortQp.setupFlows(1, 1, mockSender);
+  auto* const flow = multiPortQp.getTxFlowById(0);
+  ASSERT_NE(flow, nullptr);
+
+  auto payload = std::make_unique<char[]>(4 * mtu);
+  const WqeData fourFrameSend{
+      .workType = Wqe::WorkType::kSend,
+      .msgSizeBytes = static_cast<uint32_t>(4 * mtu),
+      .address = payload.get()};
+  ASSERT_NE(postWqeHelper(&multiPortQp, fourFrameSend), nullptr);
+
+  std::vector<uint16_t> sentFsns;
+  std::optional<folly::IPAddress> firstRemote;
+  uint32_t lastTs = 0;
+  for (int i = 0; i < 4; ++i) {
+    auto sent = flow->getNextPacketToSend();
+    ASSERT_TRUE(sent && sent->packet)
+        << "precondition: all four frames transmit initially";
+    if (!firstRemote.has_value()) {
+      firstRemote = sent->remoteAddr;
+    }
+    auto* const data = dynamic_cast<DataPacket*>(sent->packet.get());
+    ASSERT_NE(data, nullptr);
+    sentFsns.push_back(data->getDataHeader().getFsn());
+    lastTs = data->getDataHeader().getTimestamp();
+  }
+  ASSERT_EQ(*firstRemote, folly::IPAddress("fc00::101"))
+      << "precondition: the dropped frame initially left on port 0";
+  ASSERT_EQ(
+      mockSender.getAddressFromSocketId(flow->getSocketId()),
+      folly::IPAddress("fc00::1"))
+      << "precondition: the initial flow socket is bound to local port 0";
+
+  localActivePortSet.store(0x2, std::memory_order_relaxed);
+  multiPortQp.onLocalEgressDrop(/*flowId=*/0, sentFsns[0]);
+  auto replay = multiPortQp.getNextDataPacketToSend();
+  ASSERT_TRUE(replay && replay->packet)
+      << "local drop on down port 0 must replay the frame";
+  EXPECT_EQ(replay->remoteAddr, folly::IPAddress("fc00::102"))
+      << "replay after local port 0 goes down must route onto surviving port 1";
+  EXPECT_EQ(
+      mockSender.getAddressFromSocketId(flow->getSocketId()),
+      folly::IPAddress("fc00::2"))
+      << "replay after local port 0 goes down must use a socket bound to "
+         "surviving local port 1";
+  auto* const replayData = dynamic_cast<DataPacket*>(replay->packet.get());
+  ASSERT_NE(replayData, nullptr);
+  EXPECT_EQ(replayData->getDataHeader().getFsn(), sentFsns[0])
+      << "replay must preserve the dropped frame's FSN";
+  Mock::VerifyAndClearExpectations(mockCc);
+
+  EXPECT_CALL(*mockCc, onPacketLoss(0, _)).Times(1);
+  BitVector<AckHeader::kAckTrackerBits> fsnBits;
+  fsnBits.setBit(1);
+  fsnBits.setBit(2);
+  fsnBits.setBit(3);
+  const AckHeader sack =
+      AckHeader::AckHeaderBuilder()
+          .setCumulativeFsn(static_cast<uint16_t>(sentFsns[0] - 1))
+          .setMaxRcvdFsn(sentFsns[3])
+          .setAckStatus(AckStatus::ACK_OUT_OF_ORDER)
+          .setFsnBitVector(fsnBits)
+          .setTimestamp(lastTs)
+          .build();
+  flow->processAckPacket(sack, simulatedProcessedAtNs(lastTs));
+  auto sackRetx = multiPortQp.getNextDataPacketToSend();
+  ASSERT_TRUE(sackRetx && sackRetx->packet)
+      << "SACK must still recover a locally replayed frame if the replay is "
+         "lost in the network";
+  auto* const sackRetxData = dynamic_cast<DataPacket*>(sackRetx->packet.get());
+  ASSERT_NE(sackRetxData, nullptr);
+  EXPECT_EQ(sackRetxData->getDataHeader().getFsn(), sentFsns[0])
+      << "SACK recovery must retransmit the still-missing FSN";
+  Mock::VerifyAndClearExpectations(mockCc);
+
+  multiPortQp.onLocalEgressDrop(/*flowId=*/0, sentFsns[1]);
+  multiPortQp.onLocalEgressDrop(/*flowId=*/0,
+                                static_cast<uint16_t>(sentFsns[3] + 5));
+  multiPortQp.onLocalEgressDrop(/*flowId=*/9, sentFsns[0]);
+  EXPECT_EQ(multiPortQp.getNextDataPacketToSend(), nullptr)
+      << "SACKed-but-unretired, out-of-window, and invalid-flow drops must not "
+         "produce transmissions";
+}
+
+TEST_F(QpTest, LocalEgressDropAndSackDeduplicatePendingRetry) {
+  ScopedSuppressedTxTimers suppressTimers;
+  const auto makeSackForTail = [](const std::vector<uint16_t>& fsns,
+                                  uint32_t ts) {
+    BitVector<AckHeader::kAckTrackerBits> fsnBits;
+    fsnBits.setBit(1);
+    fsnBits.setBit(2);
+    fsnBits.setBit(3);
+    return AckHeader::AckHeaderBuilder()
+        .setCumulativeFsn(static_cast<uint16_t>(fsns[0] - 1))
+        .setMaxRcvdFsn(fsns[3])
+        .setAckStatus(AckStatus::ACK_OUT_OF_ORDER)
+        .setFsnBitVector(fsnBits)
+        .setTimestamp(ts)
+        .build();
+  };
+
+  // Case 1: local drop before SACK.
+  {
+    Qp localFirstQp{101, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
+    localFirstQp.setMtu(mtu);
+    localFirstQp.setRemoteQpNum(201);
+    localFirstQp.addPortPair(
+        folly::IPAddress("fc00::1"),
+        makeUdpEntry(),
+        folly::IPAddress("fc00::101"));
+    auto ccPtr = std::make_unique<NiceMock<MockCongestionController>>();
+    auto* const mockCc = ccPtr.get();
+    ON_CALL(*mockCc, getAvailableWindowSize(_)).WillByDefault(Return(100));
+    EXPECT_CALL(*mockCc, onPacketLoss(_, _)).Times(0);
+    localFirstQp.setCongestionController(std::move(ccPtr));
+
+    LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
+    localFirstQp.setupFlows(1, 1, mockSender);
+    auto* const flow = localFirstQp.getTxFlowById(0);
+    ASSERT_NE(flow, nullptr);
+
+    auto payload = std::make_unique<char[]>(4 * mtu);
+    ASSERT_NE(
+        postWqeHelper(
+            &localFirstQp,
+            {.workType = Wqe::WorkType::kSend,
+             .msgSizeBytes = static_cast<uint32_t>(4 * mtu),
+             .address = payload.get()}),
+        nullptr);
+    std::vector<uint16_t> fsns;
+    uint32_t lastTs = 0;
+    for (int i = 0; i < 4; ++i) {
+      auto sent = flow->getNextPacketToSend();
+      ASSERT_TRUE(sent && sent->packet)
+          << "precondition: all four initial frames transmit";
+      auto* const data = dynamic_cast<DataPacket*>(sent->packet.get());
+      ASSERT_NE(data, nullptr);
+      fsns.push_back(data->getDataHeader().getFsn());
+      lastTs = data->getDataHeader().getTimestamp();
+    }
+
+    localFirstQp.onLocalEgressDrop(/*flowId=*/0, fsns[0]);
+    flow->processAckPacket(
+        makeSackForTail(fsns, lastTs), simulatedProcessedAtNs(lastTs));
+
+    auto retry = localFirstQp.getNextDataPacketToSend();
+    ASSERT_TRUE(retry && retry->packet)
+        << "the pending local-drop replay must still transmit once";
+    auto* const retryData = dynamic_cast<DataPacket*>(retry->packet.get());
+    ASSERT_NE(retryData, nullptr);
+    EXPECT_EQ(retryData->getDataHeader().getFsn(), fsns[0])
+        << "the single queued retry must resend FSN 0";
+    EXPECT_EQ(localFirstQp.getNextDataPacketToSend(), nullptr)
+        << "a SACK arriving while a local-drop replay is already queued must "
+           "not enqueue a second copy of the same FSN";
+  }
+
+  // Case 2: SACK before local drop.
+  {
+    Qp sackFirstQp{102, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
+    sackFirstQp.setMtu(mtu);
+    sackFirstQp.setRemoteQpNum(202);
+    sackFirstQp.addPortPair(
+        folly::IPAddress("fc00::1"),
+        makeUdpEntry(),
+        folly::IPAddress("fc00::101"));
+    auto ccPtr = std::make_unique<NiceMock<MockCongestionController>>();
+    auto* const mockCc = ccPtr.get();
+    ON_CALL(*mockCc, getAvailableWindowSize(_)).WillByDefault(Return(100));
+    EXPECT_CALL(*mockCc, onPacketLoss(_, _)).Times(1);
+    sackFirstQp.setCongestionController(std::move(ccPtr));
+
+    LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
+    sackFirstQp.setupFlows(1, 1, mockSender);
+    auto* const flow = sackFirstQp.getTxFlowById(0);
+    ASSERT_NE(flow, nullptr);
+
+    auto payload = std::make_unique<char[]>(4 * mtu);
+    ASSERT_NE(
+        postWqeHelper(
+            &sackFirstQp,
+            {.workType = Wqe::WorkType::kSend,
+             .msgSizeBytes = static_cast<uint32_t>(4 * mtu),
+             .address = payload.get()}),
+        nullptr);
+    std::vector<uint16_t> fsns;
+    uint32_t lastTs = 0;
+    for (int i = 0; i < 4; ++i) {
+      auto sent = flow->getNextPacketToSend();
+      ASSERT_TRUE(sent && sent->packet)
+          << "precondition: all four initial frames transmit";
+      auto* const data = dynamic_cast<DataPacket*>(sent->packet.get());
+      ASSERT_NE(data, nullptr);
+      fsns.push_back(data->getDataHeader().getFsn());
+      lastTs = data->getDataHeader().getTimestamp();
+    }
+
+    flow->processAckPacket(
+        makeSackForTail(fsns, lastTs), simulatedProcessedAtNs(lastTs));
+    sackFirstQp.onLocalEgressDrop(/*flowId=*/0, fsns[0]);
+
+    auto retry = sackFirstQp.getNextDataPacketToSend();
+    ASSERT_TRUE(retry && retry->packet)
+        << "the SACK-queued retry must transmit once";
+    auto* const retryData = dynamic_cast<DataPacket*>(retry->packet.get());
+    ASSERT_NE(retryData, nullptr);
+    EXPECT_EQ(retryData->getDataHeader().getFsn(), fsns[0])
+        << "the single queued retry must resend FSN 0";
+    EXPECT_EQ(sackFirstQp.getNextDataPacketToSend(), nullptr)
+        << "a local-drop notification arriving while a SACK retry is already "
+           "queued must not enqueue a second copy of the same FSN";
+  }
+}
+
+TEST_F(
+    QpTest,
+    RtoWithPendingLocalDropRetriesOtherLostFsnWithoutDuplicatingDrop) {
+  ScopedSuppressedTxTimers suppressTimers;
+  createAlwaysSendingMockCongestionController(qp);
+  LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
+  qp.setupFlows(1, 1, mockSender);
+  auto* const flow = qp.getTxFlowById(0);
+  ASSERT_NE(flow, nullptr);
+
+  auto payload = std::make_unique<char[]>(2 * mtu);
+  ASSERT_NE(
+      postWqeHelper(
+          &qp,
+          {.workType = Wqe::WorkType::kSend,
+           .msgSizeBytes = static_cast<uint32_t>(2 * mtu),
+           .address = payload.get()}),
+      nullptr);
+  std::vector<uint16_t> fsns;
+  for (int i = 0; i < 2; ++i) {
+    auto sent = flow->getNextPacketToSend();
+    ASSERT_TRUE(sent && sent->packet)
+        << "precondition: both initial frames transmit";
+    auto* const data = dynamic_cast<DataPacket*>(sent->packet.get());
+    ASSERT_NE(data, nullptr);
+    fsns.push_back(data->getDataHeader().getFsn());
+  }
+
+  qp.onLocalEgressDrop(/*flowId=*/0, fsns[1]);
+  EXPECT_EQ(flow->prepareRetxPacketsIfAny(/*isRtoEvent=*/true), 1u)
+      << "RTO must enqueue the unqueued lost FSN 0 while skipping already-"
+         "queued FSN 1";
+
+  std::vector<uint16_t> retriedFsns;
+  while (auto pkt = qp.getNextDataPacketToSend()) {
+    auto* const data = dynamic_cast<DataPacket*>(pkt->packet.get());
+    ASSERT_NE(data, nullptr);
+    retriedFsns.push_back(data->getDataHeader().getFsn());
+  }
+  const std::vector<uint16_t> expected{fsns[0], fsns[1]};
+  EXPECT_EQ(retriedFsns, expected)
+      << "TX must emit the RTO-queued oldest frame (FSN 0) and the pre-queued "
+         "local drop (FSN 1) once each in FSN order";
+}
+
+TEST_F(QpTest, FiniteCapRtoWithPendingLocalDropRetriesOldestLostFsn) {
+  gflags::FlagSaver flagSaver;
+  gflags::SetCommandLineOption("libsoftmetaroce_rto_retransmission_count", "1");
+  ScopedSuppressedTxTimers suppressTimers;
+  auto ccPtr = std::make_unique<NiceMock<MockCongestionController>>();
+  auto* const mockCc = ccPtr.get();
+  ON_CALL(*mockCc, getAvailableWindowSize(_)).WillByDefault(Return(100));
+  EXPECT_CALL(
+      *mockCc,
+      onPacketLoss(
+          0,
+          AllOf(
+              Field(&CongestionController::LossEvent::numLostPackets, 1u),
+              Field(
+                  &CongestionController::LossEvent::lossType,
+                  CongestionController::LossEvent::LossType::RTO))))
+      .Times(1);
+  qp.setCongestionController(std::move(ccPtr));
+  LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
+  qp.setupFlows(1, 1, mockSender);
+  auto* const flow = qp.getTxFlowById(0);
+  ASSERT_NE(flow, nullptr);
+
+  auto payload = std::make_unique<char[]>(2 * mtu);
+  ASSERT_NE(
+      postWqeHelper(
+          &qp,
+          {.workType = Wqe::WorkType::kSend,
+           .msgSizeBytes = static_cast<uint32_t>(2 * mtu),
+           .address = payload.get()}),
+      nullptr);
+  std::vector<uint16_t> fsns;
+  for (int i = 0; i < 2; ++i) {
+    auto sent = flow->getNextPacketToSend();
+    ASSERT_TRUE(sent && sent->packet)
+        << "precondition: both initial frames transmit";
+    auto* const data = dynamic_cast<DataPacket*>(sent->packet.get());
+    ASSERT_NE(data, nullptr);
+    fsns.push_back(data->getDataHeader().getFsn());
+  }
+
+  qp.onLocalEgressDrop(/*flowId=*/0, fsns[1]);
+  EXPECT_EQ(flow->prepareRetxPacketsIfAny(/*isRtoEvent=*/true), 1u)
+      << "a pending local replay for FSN 1 must not consume the cap-1 RTO slot "
+         "for the older lost FSN 0";
+  EXPECT_TRUE(flow->getTxState().rtoRecoveryEnd.has_value())
+      << "finite-cap RTO must arm ACK-driven RTO continuation";
+
+  auto first = qp.getNextDataPacketToSend();
+  ASSERT_TRUE(first && first->packet)
+      << "TX must emit RTO-queued oldest lost FSN 0 first";
+  auto* const firstData = dynamic_cast<DataPacket*>(first->packet.get());
+  ASSERT_NE(firstData, nullptr);
+  EXPECT_EQ(firstData->getDataHeader().getFsn(), fsns[0])
+      << "FSN-ordered queue must emit oldest lost FSN 0 before FSN 1";
+  EXPECT_TRUE(firstData->getDataHeader().getIsTimeout())
+      << "FSN 0 must be sent as a timeout retransmission";
+
+  auto second = qp.getNextDataPacketToSend();
+  ASSERT_TRUE(second && second->packet)
+      << "TX must emit the pre-queued local drop FSN 1 second";
+  auto* const secondData = dynamic_cast<DataPacket*>(second->packet.get());
+  ASSERT_NE(secondData, nullptr);
+  EXPECT_EQ(secondData->getDataHeader().getFsn(), fsns[1])
+      << "FSN 1 must follow FSN 0";
+  EXPECT_FALSE(secondData->getDataHeader().getIsTimeout())
+      << "FSN 1 must remain the non-timeout local replay";
+
+  EXPECT_EQ(qp.getNextDataPacketToSend(), nullptr)
+      << "no duplicate frame may follow FSN 1";
+  Mock::VerifyAndClearExpectations(mockCc);
+}
+
 /*
  * An ack covers frames from every tag sharing the flow, so it is not filtered
  * by the tag it happens to carry. A failing tag's frames need it: acknowledged

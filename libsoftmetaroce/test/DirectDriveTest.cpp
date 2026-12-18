@@ -749,4 +749,44 @@ TEST(DirectDriveTest, SetActivePortSetPropagatesToQpAndOutgoingAcks) {
          "setActivePortSet() so the sender updates remoteActivePortSet_";
 }
 
+TEST(DirectDriveTest, OnLocalEgressDropReplaysFrameWithoutWaitingForRto) {
+  SimulatedHost senderHost("fc00::1");
+  SimulatedHost receiverHost("fc00::2");
+
+  ASSERT_NO_FATAL_FAILURE(senderHost.createResources());
+  ASSERT_NO_FATAL_FAILURE(receiverHost.createResources());
+  ASSERT_NO_FATAL_FAILURE(
+      senderHost.connectTo(receiverHost.address, receiverHost.qp->qp_num));
+  ASSERT_NO_FATAL_FAILURE(
+      receiverHost.connectTo(senderHost.address, senderHost.qp->qp_num));
+
+  ASSERT_NO_FATAL_FAILURE(receiverHost.postReceive(/*wrId=*/301));
+  ASSERT_NO_FATAL_FAILURE(senderHost.postSend(/*wrId=*/302));
+  senderHost.executor.drain();
+  ASSERT_FALSE(senderHost.outbox.empty())
+      << "precondition: sender emits the initial data frames";
+
+  const uint32_t localQpNum = senderHost.qp->qp_num & kQpIdMask;
+  while (!senderHost.outbox.empty()) {
+    CapturedFrame dropped = std::move(senderHost.outbox.front());
+    senderHost.outbox.pop_front();
+    const auto* droppedData =
+        dynamic_cast<const DataPacket*>(dropped.packet.get());
+    ASSERT_NE(droppedData, nullptr);
+    const uint16_t flowId = droppedData->getBaseHeader().getFlowId();
+    const uint16_t fsn = droppedData->getDataHeader().getFsn();
+    senderHost.verbs->onLocalEgressDrop(localQpNum, flowId, fsn);
+  }
+  pumpLink(senderHost, receiverHost);
+
+  ibv_wc wc{};
+  ASSERT_EQ(senderHost.verbs->ibv_poll_cq(senderHost.cq, 1, &wc), 1)
+      << "the replayed frame must complete the send without waiting for an RTO";
+  EXPECT_EQ(wc.wr_id, 302u)
+      << "the completion must report the posted send work request's id";
+  EXPECT_EQ(wc.status, IBV_WC_SUCCESS)
+      << "local-drop replay must deliver the send cleanly rather than flushing "
+         "it in error";
+}
+
 } // namespace libsoftmetaroce

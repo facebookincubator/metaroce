@@ -650,6 +650,18 @@ void MetaRoceVerbs::useGidTable(std::vector<ibv_gid_entry> gidTable) {
   devices_.push_back(makeLsmrDevice());
 }
 
+void MetaRoceVerbs::onLocalEgressDrop(
+    uint32_t localQpNum,
+    uint16_t flowId,
+    uint16_t fsn) {
+  auto locked = qpNumToQp_.rlock();
+  auto it = locked->find(localQpNum);
+  if (it == locked->end() || !it->second->hasCompletedReceiveSetup()) {
+    return;
+  }
+  it->second->onLocalEgressDrop(flowId, fsn);
+}
+
 void MetaRoceVerbs::publishTagConfig(const AppliedTagConfig& config) {
   if (!config.hasAppliedValue()) {
     return;

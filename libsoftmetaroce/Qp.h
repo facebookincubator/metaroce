@@ -444,6 +444,8 @@ class Qp {
         : 0;
   }
 
+  void onLocalEgressDrop(uint16_t flowId, uint16_t fsn);
+
   // Canonical topology API. The ids are the externally meaningful logical
   // ports; reusing an id with a different address/GID is rejected.
   void addPortPair(

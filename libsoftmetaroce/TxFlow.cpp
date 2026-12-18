@@ -396,6 +396,8 @@ std::unique_ptr<DataPacket> TxFlow::tryGetRetransmissionPacket(
       continue;
     }
     auto& trackerEntry = txState_.tracker.at(*offsetInTracker);
+    const bool isLocalDropReplay =
+        std::exchange(trackerEntry.localDropQueued, false);
     if (trackerEntry.isResolved()) {
       VLOG(2) << "Dropping queued retx packet for qp: " << qp_.getLocalQpNum()
               << " fsn: " << fsn << " whose frame is already resolved";
@@ -420,7 +422,8 @@ std::unique_ptr<DataPacket> TxFlow::tryGetRetransmissionPacket(
     }
 
     bool batchFull = false;
-    if (!trackerEntry.lossAccounted && qp_.congestionController_ &&
+    if (!isLocalDropReplay && !trackerEntry.lossAccounted &&
+        qp_.congestionController_ &&
         qp_.getHrnrState() == HrnrState::NORMAL_TX) {
       trackerEntry.lossAccounted = true;
       auto& pending = retxPacket->getDataHeader().getIsTimeout()
@@ -449,6 +452,9 @@ std::unique_ptr<DataPacket> TxFlow::tryGetRetransmissionPacket(
 void TxFlow::purgeRetxPktsToSend() {
   auto lockedSndCur = txState_.sndCur.wlock();
   retxPktsToSend_.wlock()->clear();
+  for (auto& entry : txState_.tracker) {
+    entry.localDropQueued = false;
+  }
   reportSelectedLosses(lockedSndCur);
 }
 
@@ -615,6 +621,7 @@ std::unique_ptr<DataPacket> TxFlow::getNextPacketToSendFromWqe(
   txState_.tracker.push_back(
       {PacketId(&wqe, tagNum, posn, sendPayloadSize),
        FsnState::UNACKED,
+       false,
        false});
 
   resetRtoExpiryAndArmIfSooner(sndCurHeld);
@@ -1474,24 +1481,19 @@ bool TxFlow::retainPendingRetxOrAbandonFrame(
   return liveRetxWqeOrAbandon(
              fsn, ts, tagsWithAbandonedFrames, tagGuard, sndCurHeld) != nullptr;
 }
-bool TxFlow::enqueueRetxOrAbandonFrame(
+
+bool TxFlow::enqueueRetxFrame(
     uint16_t fsn,
-    TxState::TrackerState& ts,
+    const TxState::TrackerState& ts,
+    Wqe& retxWqe,
     uint32_t retxRateHints,
     bool isTimeout,
-    std::bitset<kMetaRoceTagCount>& tagsWithAbandonedFrames,
-    const SndCurWriteLock& sndCurHeld) {
-  Tag& tag = qp_.existingTag(ts.id.tagNum);
-  auto tagGuard = tag.scopedLock();
-  Wqe* const retxWqePtr = liveRetxWqeOrAbandon(
-      fsn, ts, tagsWithAbandonedFrames, tagGuard, sndCurHeld);
-  if (retxWqePtr == nullptr) {
-    return false;
-  }
+    const Tag::ScopedLock& tagGuard,
+    const SndCurWriteLock& /*sndCurHeld*/) {
   if (retxPktsToSend_.rlock()->contains(fsn)) {
     return false;
   }
-  Wqe& retxWqe = *retxWqePtr;
+  Tag& tag = tagGuard.tag();
 
   // A blocked msn still retransmits: either answer retires the frame.
   if (isBlockedMsn(tag, retxWqe.getMsn().value())) {
@@ -1521,6 +1523,23 @@ bool TxFlow::enqueueRetxOrAbandonFrame(
       /*isTimeout=*/isTimeout,
       retxRateHints);
   return retxPktsToSend_.wlock()->insert(std::move(retxPacket));
+}
+
+bool TxFlow::enqueueRetxOrAbandonFrame(
+    uint16_t fsn,
+    TxState::TrackerState& ts,
+    uint32_t retxRateHints,
+    bool isTimeout,
+    std::bitset<kMetaRoceTagCount>& tagsWithAbandonedFrames,
+    const SndCurWriteLock& sndCurHeld) {
+  auto tagGuard = qp_.existingTag(ts.id.tagNum).scopedLock();
+  Wqe* const retxWqePtr = liveRetxWqeOrAbandon(
+      fsn, ts, tagsWithAbandonedFrames, tagGuard, sndCurHeld);
+  if (retxWqePtr == nullptr) {
+    return false;
+  }
+  return enqueueRetxFrame(
+      fsn, ts, *retxWqePtr, retxRateHints, isTimeout, tagGuard, sndCurHeld);
 }
 
 void TxFlow::onFramesAbandoned(
@@ -1623,6 +1642,50 @@ uint16_t TxFlow::prepareRetxPacketsIfAny(
   // expecting RTO to put it back, without depending on an ack arriving.
   qp_.signalReadyAsync();
   return retxCount;
+}
+
+void TxFlow::requeueLocallyDroppedFrame(uint16_t fsn) {
+  if (qp_.isTearingDown()) {
+    return;
+  }
+  const uint32_t retxRateHints = computeRateHints(
+      qp_.congestionController_ ? qp_.congestionController_->getQwnd() : 0);
+  bool queued = false;
+  {
+    auto lockedSndCur = txState_.sndCur.wlock();
+    if (disabled_) {
+      return;
+    }
+    const auto offsetInTracker = getTrackerOffset(fsn, lockedSndCur);
+    if (!offsetInTracker.has_value()) {
+      return;
+    }
+    auto& ts = txState_.tracker.at(*offsetInTracker);
+    if (ts.isResolved()) {
+      return;
+    }
+    Tag& tag = qp_.existingTag(ts.id.tagNum);
+    auto tagGuard = tag.scopedLock();
+    Wqe& retxWqe = *CHECK_NOTNULL(ts.id.wqe);
+    // Leave frame abandonment and window retirement to the TX owner.
+    if (tag.mustStopRetransmitting(retxWqe, tagGuard)) {
+      return;
+    }
+    queued = enqueueRetxFrame(
+        fsn,
+        ts,
+        retxWqe,
+        retxRateHints,
+        /*isTimeout=*/false,
+        tagGuard,
+        lockedSndCur);
+    if (queued) {
+      ts.localDropQueued = true;
+    }
+  }
+  if (queued) {
+    qp_.signalReadyAsync();
+  }
 }
 
 std::optional<SackRetransmissionMode> parseSackRetransmissionMode(
