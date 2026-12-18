@@ -39,7 +39,7 @@ class RxFlowTable {
     folly::IPAddress remoteAddr;
   };
 
-  RxFlowTable() = default;
+  explicit RxFlowTable(Qp& qp) noexcept : qp_(qp) {}
   RxFlowTable(const RxFlowTable&) = delete;
   RxFlowTable& operator=(const RxFlowTable&) = delete;
   RxFlowTable(RxFlowTable&&) = delete;
@@ -47,7 +47,7 @@ class RxFlowTable {
   ~RxFlowTable() = default;
 
   void reserve(uint32_t rxFlowCount);
-  void setup(Qp& qp, const std::vector<uint16_t>& ackSocketIds);
+  void setup(const std::vector<uint16_t>& initialAckSocketIds);
 
   [[nodiscard]] bool empty() const noexcept {
     return flows_.empty();
@@ -66,7 +66,9 @@ class RxFlowTable {
   [[nodiscard]] std::unique_ptr<struct EgressPacket> nextAckToSend();
 
  private:
-  // Runtime state.
+  [[nodiscard]] RxFlow* FOLLY_NULLABLE findReadyFlowFrom(uint16_t startFlowId);
+
+  Qp& qp_;
   std::vector<RxFlow> flows_;
   uint16_t nextFlowIdToAckOn_{0};
 };

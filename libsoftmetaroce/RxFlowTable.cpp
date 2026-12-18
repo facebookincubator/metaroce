@@ -26,16 +26,16 @@ void RxFlowTable::reserve(uint32_t rxFlowCount) {
   flows_.reserve(rxFlowCount);
 }
 
-void RxFlowTable::setup(Qp& qp, const std::vector<uint16_t>& ackSocketIds) {
+void RxFlowTable::setup(const std::vector<uint16_t>& initialAckSocketIds) {
   CHECK(flows_.empty()) << "RxFlowTable::setup() must run at most once";
-  const auto rxFlowCount = static_cast<uint32_t>(ackSocketIds.size());
+  const auto rxFlowCount = static_cast<uint32_t>(initialAckSocketIds.size());
   flows_.reserve(rxFlowCount);
   for (uint32_t flowId = 0; flowId < rxFlowCount; ++flowId) {
     flows_.emplace_back(
-        qp,
+        qp_,
         static_cast<uint16_t>(flowId),
-        ackSocketIds[flowId],
-        qp.portPairIdxForFlow(flowId));
+        initialAckSocketIds[flowId],
+        qp_.portPairIdxForFlow(flowId));
   }
 }
 
@@ -59,13 +59,33 @@ std::optional<RxFlowTable::AckRoute> RxFlowTable::rnrCancelRoute() const {
   };
 }
 
+RxFlow* FOLLY_NULLABLE RxFlowTable::findReadyFlowFrom(uint16_t startFlowId) {
+  const size_t flowCount = flows_.size();
+  DCHECK_LT(startFlowId, flowCount);
+  for (size_t id = startFlowId; id < flowCount; ++id) {
+    if (flows_[id].hasPendingAck()) {
+      return &flows_[id];
+    }
+  }
+  for (size_t id = 0; id < startFlowId; ++id) {
+    if (flows_[id].hasPendingAck()) {
+      return &flows_[id];
+    }
+  }
+  return nullptr;
+}
+
 std::unique_ptr<struct EgressPacket> RxFlowTable::nextAckToSend() {
-  for (size_t i = 0; i < flows_.size(); ++i) {
-    auto egressPacket = flows_[nextFlowIdToAckOn_].getNextAckToSend();
+  const uint32_t flowCount = size();
+  for (uint32_t attempt = 0; attempt < flowCount; ++attempt) {
+    RxFlow* const readyFlow = findReadyFlowFrom(nextFlowIdToAckOn_);
+    if (readyFlow == nullptr) {
+      return nullptr;
+    }
     nextFlowIdToAckOn_ =
-        static_cast<uint16_t>((nextFlowIdToAckOn_ + 1) % flows_.size());
-    if (egressPacket && egressPacket->packet) {
-      return egressPacket;
+        static_cast<uint16_t>((readyFlow->getFlowId() + 1) % flowCount);
+    if (auto pkt = readyFlow->getNextAckToSend(); pkt && pkt->packet) {
+      return pkt;
     }
   }
   return nullptr;

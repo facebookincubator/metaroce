@@ -277,6 +277,7 @@ Qp::Qp(
       localQpNum_{qpNum},
       remoteQpNum_{0},
       gsoEnabled_{FLAGS_libsoftmetaroce_send == "gso"},
+      rxFlows_{*this},
       qpRtt_(
           RttEstimate{
               .estRttNs = FLAGS_libsoftmetaroce_initial_est_rtt_us * kNsPerUs,
@@ -768,7 +769,7 @@ void Qp::setupFlows(
                  << flowId << "; in unit testing, this is fine.";
     }
   }
-  rxFlows_.setup(*this, ackSocketIds);
+  rxFlows_.setup(ackSocketIds);
 }
 
 void Qp::setHrnrState(HrnrState newState) {

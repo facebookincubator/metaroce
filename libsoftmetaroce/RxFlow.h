@@ -104,6 +104,10 @@ class RxFlow : public Flow {
   // Publishes an ACK, noting the UDP source port of the packet it acknowledges.
   void setPendingAck(AckHeader ackHeader, uint16_t ingressSourcePort);
 
+  [[nodiscard]] bool hasPendingAck() const noexcept {
+    return ackSeq_.load(std::memory_order_acquire) != 0;
+  }
+
   std::unique_ptr<struct EgressPacket> getNextAckToSend();
 
  private:
