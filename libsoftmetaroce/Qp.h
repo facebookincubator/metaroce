@@ -44,6 +44,7 @@
 #include <libsoftmetaroce/RcnRateHint.h>
 #include <libsoftmetaroce/RnrState.h>
 #include <libsoftmetaroce/RttEstimate.h>
+#include <libsoftmetaroce/RxFlowTable.h>
 #include <libsoftmetaroce/Tag.h>
 #include <libsoftmetaroce/TagSet.h>
 #include <libsoftmetaroce/Timer.h>
@@ -127,6 +128,7 @@ class Qp {
 
   friend class TxFlow;
   friend class RxFlow;
+  friend class RxFlowTable;
   [[nodiscard]] static std::unique_ptr<DataPacket> buildDataPacket(
       uint16_t flowId,
       uint32_t localQpNum,
@@ -957,7 +959,7 @@ class Qp {
   // Set by the BRNR backoff timer, consumed by the sender at its arbiter visit.
   std::atomic<bool> rnrRetryExceededPending_{false};
   std::vector<TxFlow> txFlows_;
-  std::vector<RxFlow> rxFlows_;
+  RxFlowTable rxFlows_;
   // Lock-free inbox of received events for the sender to drain at its next
   // arbiter visit; enabled at setupFlows when --libsoftmetaroce_single_owner_tx
   // is set.
@@ -969,7 +971,6 @@ class Qp {
   uint16_t nextFlowIdToSendOn_{0};
   // Consecutive sends already held on nextFlowIdToSendOn_; reset on advance.
   uint32_t sendsOnHeldFlow_{0};
-  uint16_t nextFlowIdToAckOn_{0};
   uint64_t hrnrPacketsReceived_{0};
   HrnrState hrnrState_{HrnrState::NORMAL_TX};
   // Deadline (ClockSource ns) after which the sender leaves HRNR_BLOCKED_TX

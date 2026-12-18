@@ -768,10 +768,7 @@ void Qp::setupFlows(
                  << flowId << "; in unit testing, this is fine.";
     }
   }
-  for (uint32_t flowId = 0; flowId < rxFlowCount; flowId++) {
-    rxFlows_.emplace_back(
-        *this, flowId, ackSocketIds[flowId], portPairIdxForFlow(flowId));
-  }
+  rxFlows_.setup(*this, ackSocketIds);
 }
 
 void Qp::setHrnrState(HrnrState newState) {
@@ -1240,34 +1237,26 @@ std::unique_ptr<struct EgressPacket> Qp::getNextAckOrRnrCancelToSend() {
   }
   if (takenCancel.has_value()) {
     const PendingRnrCancel pending = *takenCancel;
-    auto* const rxFlow = getRxFlowById(nextFlowIdToAckOn_);
-    if (!rxFlow) {
-      LOG(ERROR) << "internal error: rnrCancel: unknown rx flowId "
-                 << nextFlowIdToAckOn_ << " (should never happen)";
+    const auto route = rxFlows_.rnrCancelRoute();
+    if (!route.has_value()) {
+      LOG(ERROR) << "internal error: rnrCancel with no configured rx flows "
+                    "(should never happen)";
       return std::unique_ptr<struct EgressPacket>();
     }
     auto rnrCancelPacket = buildRnrCancelPacket(
-        nextFlowIdToAckOn_,
+        route->flowId,
         localQpNum_,
         remoteQpNum_,
         pending.tag,
         pending.postedCsn);
     return std::make_unique<struct EgressPacket>(
         std::move(rnrCancelPacket),
-        getSender().getSendSocket(
-            rxFlow->getSocketId(), EgressPacket::Kind::Ack),
-        rxFlow->getRemoteAddr(),
+        getSender().getSendSocket(route->socketId, EgressPacket::Kind::Ack),
+        route->remoteAddr,
         localQpNum_,
         EgressPacket::RxmitType::None);
   }
-  for (size_t i = 0; i < rxFlows_.size(); ++i) {
-    auto egressPacket = rxFlows_[nextFlowIdToAckOn_].getNextAckToSend();
-    nextFlowIdToAckOn_ = (nextFlowIdToAckOn_ + 1) % rxFlows_.size();
-    if (egressPacket && egressPacket->packet) {
-      return egressPacket;
-    }
-  }
-  return std::unique_ptr<struct EgressPacket>();
+  return rxFlows_.nextAckToSend();
 }
 
 std::unique_ptr<struct EgressPacket> Qp::getNextPacketToSend() {
@@ -1447,10 +1436,7 @@ void Qp::foldQwndBlockedTime(bool windowBlocked) {
 }
 
 [[nodiscard]] RxFlow* FOLLY_NULLABLE Qp::getRxFlowById(uint16_t flowId) {
-  if (flowId >= rxFlows_.size()) {
-    return nullptr;
-  }
-  return &rxFlows_[flowId];
+  return rxFlows_.find(flowId);
 }
 
 [[nodiscard]] TxFlow* FOLLY_NULLABLE Qp::getTxFlowById(uint16_t flowId) {
@@ -1465,7 +1451,7 @@ uint32_t Qp::getNumTxFlows() const {
 }
 
 uint32_t Qp::getNumRxFlows() const {
-  return (uint32_t)rxFlows_.size();
+  return rxFlows_.size();
 }
 
 void Qp::abandonFramesOfFailingWqes() {
