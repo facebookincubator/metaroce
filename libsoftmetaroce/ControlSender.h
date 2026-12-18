@@ -42,6 +42,12 @@ class ControlSender : public folly::NonCopyableNonMovable {
  public:
   explicit ControlSender(DatagramSocketMaker socketMaker);
 
+  // Creates and binds the send-only channel for localAddr if it does not yet
+  // exist. Throws if channel creation or binding fails.
+  void prepareChannel(
+      const folly::IPAddress& localAddr,
+      const ibv_gid_entry& entry = ibv_gid_entry{});
+
   // Sends packet to dest from the send-only channel bound to localAddr,
   // creating and binding that channel on first use. Throws if channel creation
   // or binding fails; otherwise returns WireChannel::write()'s result.

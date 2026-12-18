@@ -63,6 +63,13 @@ WireChannel& ControlSender::getChannelForAddress(
   return channelRef;
 }
 
+void ControlSender::prepareChannel(
+    const folly::IPAddress& localAddr,
+    const ibv_gid_entry& entry) {
+  auto pool = channels_.lock();
+  getChannelForAddress(pool, localAddr, entry);
+}
+
 ssize_t ControlSender::send(
     const folly::IPAddress& localAddr,
     const ibv_gid_entry& entry,

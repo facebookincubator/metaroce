@@ -4206,6 +4206,9 @@ class RefusedBindVerbsTest : public ::testing::Test {
 TEST_F(
     RefusedBindVerbsTest,
     AReceiverThatCannotBindFailsTheAddressVectorWithItsErrno) {
+  // Let the control reply channel bind first so the refusal hits the receive
+  // loop itself.
+  bindsBeforeRefusal_ = 1;
   bindErrno_ = EADDRINUSE;
   errno = 0;
   EXPECT_EQ(addPeer(qp_), EADDRINUSE)
@@ -4223,7 +4226,29 @@ TEST_F(
          "the peer once the port is free";
 }
 
+TEST_F(
+    RefusedBindVerbsTest,
+    AControlChannelThatCannotBindFailsTheAddressVectorWithItsErrno) {
+  bindErrno_ = EACCES;
+  errno = 0;
+  EXPECT_EQ(addPeer(qp_), EACCES)
+      << "a control-channel bind failure during receive-loop setup must "
+         "propagate as an errno return rather than throwing across the C API";
+  EXPECT_EQ(errno, EACCES)
+      << "C-style callers rely on errno to diagnose the refused control bind";
+  EXPECT_EQ(qp_->state, IBV_QPS_INIT)
+      << "the refusal leaves the queue pair in INIT";
+
+  bindErrno_ = 0;
+  EXPECT_EQ(addPeer(qp_), 0)
+      << "a refused control bind starts no receive loop, so a later retry "
+         "succeeds cleanly";
+}
+
 TEST_F(RefusedBindVerbsTest, PingReturnsFailureWhenReceiverCannotBind) {
+  // Let the control reply channel bind first so the refusal hits the receive
+  // loop itself.
+  bindsBeforeRefusal_ = 1;
   bindErrno_ = EADDRINUSE;
   EXPECT_EQ(
       verbs_.sendPing(
@@ -4918,6 +4943,101 @@ TEST(MetaRoceVerbsTest, AnAlternatePortFailingToBindForAnyOtherReasonThrows) {
       << "only a port already in use is expected there, so any other bind "
          "failure reaches the caller rather than leaving a receiver that "
          "looks healthy";
+}
+
+TEST(MetaRoceVerbsTest, GetReceiveLoopPreparesControlChannelBeforeFirstReply) {
+  std::mutex mu;
+  std::vector<folly::SocketAddress> boundAddrs;
+  int writes = 0;
+  auto recordingSocketMaker = [&](folly::EventBase* evb) {
+    auto socket = std::make_unique<NiceMock<MockUDPSocket>>(evb);
+    ON_CALL(*socket, bindImpl(_))
+        .WillByDefault([&mu, &boundAddrs](const folly::SocketAddress& addr) {
+          std::lock_guard<std::mutex> lock(mu);
+          boundAddrs.push_back(addr);
+        });
+    ON_CALL(*socket, write(_, _))
+        .WillByDefault([&mu, &writes](
+                           const folly::SocketAddress&,
+                           const std::unique_ptr<folly::IOBuf>& buf) {
+          std::lock_guard<std::mutex> lock(mu);
+          ++writes;
+          return static_cast<ssize_t>(buf->computeChainDataLength());
+        });
+    return std::make_pair(
+        std::move(socket), std::unique_ptr<Modifier>(nullptr));
+  };
+
+  const folly::IPAddressV6 localAddr("fc00::1");
+  libsoftmetaroce::MetaRoceVerbs verbs(recordingSocketMaker);
+  ASSERT_NE(verbs.getReceiveLoop(localAddr), nullptr);
+
+  size_t bindsAfterSetup = 0;
+  size_t controlChannelBinds = 0;
+  std::optional<size_t> firstControlBindIdx;
+  std::optional<size_t> firstReceiveBindIdx;
+  {
+    std::lock_guard<std::mutex> lock(mu);
+    bindsAfterSetup = boundAddrs.size();
+    for (size_t i = 0; i < boundAddrs.size(); ++i) {
+      const auto& addr = boundAddrs[i];
+      if (addr.getIPAddress() != localAddr) {
+        continue;
+      }
+      if (addr.getPort() >= SourcePortCounter::kFirstPort &&
+          addr.getPort() != kMetaRoceBindToPortAlternate) {
+        ++controlChannelBinds;
+        if (!firstControlBindIdx.has_value()) {
+          firstControlBindIdx = i;
+        }
+      } else if (!firstReceiveBindIdx.has_value()) {
+        firstReceiveBindIdx = i;
+      }
+    }
+  }
+  EXPECT_EQ(controlChannelBinds, 1u)
+      << "setting up a receive loop must prepare one control channel on that "
+         "local address so the first reply does not bind on the receive thread";
+  ASSERT_TRUE(firstControlBindIdx.has_value())
+      << "precondition: the control channel bind must be recorded to check its "
+         "order against the receive loop";
+  ASSERT_TRUE(firstReceiveBindIdx.has_value())
+      << "precondition: the receive loop bind must be recorded to check its "
+         "order against the control channel";
+  EXPECT_LT(*firstControlBindIdx, *firstReceiveBindIdx)
+      << "the control channel must bind before the receive loop starts "
+         "listening so the first incoming packet finds it ready";
+
+  auto dataPacket = std::make_unique<DataPacket>(
+      BaseHeader::BaseHeaderBuilder()
+          .setOpcode(
+              BaseHeader::Opcode(BaseHeader::Opcode::OperationType::SEND))
+          .setVersion(kMetaRoceProtocolVersion)
+          .setFlowId(0)
+          .setDstQp(999)
+          .setSrcQp(42)
+          .build(),
+      DataHeader::DataHeaderBuilder()
+          .setFsn(0)
+          .setUna(0)
+          .setPosn(0)
+          .setMsn(0)
+          .setCsn(0)
+          .setTimestamp(0)
+          .build());
+  verbs.receiver().onPacket(
+      std::make_unique<IngressPacket>(
+          std::move(dataPacket), folly::SocketAddress("fc00::2", 50000), 0),
+      localAddr,
+      ibv_gid_entry{});
+
+  std::lock_guard<std::mutex> lock(mu);
+  ASSERT_EQ(writes, 1)
+      << "precondition: an incoming packet for an unknown QP must emit an HRNR "
+         "reply through the control sender";
+  EXPECT_EQ(boundAddrs.size(), bindsAfterSetup)
+      << "the first HRNR reply must reuse the prepared control channel rather "
+         "than binding a socket on the receive thread";
 }
 
 TEST(MetaRoceVerbsTest, StandaloneDestructor) {

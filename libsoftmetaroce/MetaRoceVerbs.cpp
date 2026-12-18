@@ -493,9 +493,12 @@ std::optional<uint64_t> countOpenDescriptorsFromProcfs() {
 // grace period.
 void growDescriptorTableForSockets(size_t localAddressCount) {
   // The sender's data and ACK sockets, each reader thread's socket per local
-  // address for the main and alternate receivers, and a margin.
+  // address for the main and alternate receivers, one control-sender socket
+  // per local address, and a margin.
   const uint64_t sockets = 2 * uint64_t{Sender::kMaxNumSockets} +
-      2 * uint64_t{FLAGS_libsoftmetaroce_recv_threads} * localAddressCount + 64;
+      (2 * uint64_t{FLAGS_libsoftmetaroce_recv_threads} + 1) *
+          localAddressCount +
+      64;
   const auto openCount = countOpenDescriptorsFromProcfs();
   struct rlimit limit{};
   if (!openCount || ::getrlimit(RLIMIT_NOFILE, &limit) != 0) {

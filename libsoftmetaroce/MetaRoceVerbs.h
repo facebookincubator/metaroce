@@ -334,6 +334,9 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
       return primaryReceiveLoop_.get();
     }
 
+    // Bind the reply channel before the receive loop starts listening.
+    controlSender_->prepareChannel(receiverAddr, entry);
+
     // Add every GID to one receive loop to share one set of reader threads
     // across local addresses.
     if (primaryReceiveLoop_) {

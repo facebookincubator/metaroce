@@ -102,6 +102,48 @@ TEST(ControlSenderTest, ReusesOneChannelPerLocalAddress) {
       << "every send must reach the channel bound to its local address";
 }
 
+TEST(ControlSenderTest, PrepareChannelBindsOnceAndReusesOnSend) {
+  std::vector<folly::SocketAddress> boundAddrs;
+  int writes = 0;
+  ControlSender sockets([&](folly::EventBase* evb) {
+    auto sock = std::make_unique<NiceMock<MockUDPSocket>>(evb);
+    ON_CALL(*sock, bindImpl(_))
+        .WillByDefault([&boundAddrs](const folly::SocketAddress& addr) {
+          boundAddrs.push_back(addr);
+        });
+    ON_CALL(*sock, write(_, _))
+        .WillByDefault([&writes](
+                           const folly::SocketAddress&,
+                           const std::unique_ptr<folly::IOBuf>& buf) {
+          ++writes;
+          return static_cast<ssize_t>(buf->computeChainDataLength());
+        });
+    return DatagramSocketWithModifier{
+        std::make_unique<UdpDatagramSocket>(std::move(sock)), nullptr};
+  });
+
+  const folly::IPAddress localAddr("fc00::1");
+  const folly::SocketAddress dest("fc00::2", 0xace);
+
+  sockets.prepareChannel(localAddr);
+  ASSERT_EQ(boundAddrs.size(), 1u)
+      << "prepareChannel must bind a control channel ahead of the first reply";
+  EXPECT_EQ(boundAddrs[0].getIPAddress(), localAddr)
+      << "the prepared control channel must bind the requested local address";
+  EXPECT_GE(boundAddrs[0].getPort(), SourcePortCounter::kFirstPort)
+      << "the prepared control channel must bind a port in the TX range";
+
+  sockets.prepareChannel(localAddr);
+  EXPECT_EQ(boundAddrs.size(), 1u)
+      << "repeating prepareChannel on the same address must reuse the channel";
+
+  EXPECT_GT(sockets.send(localAddr, ibv_gid_entry{}, dest, makeHrnrPacket()), 0)
+      << "sending on a prepared address must write to the prepared channel";
+  EXPECT_EQ(boundAddrs.size(), 1u)
+      << "the first send after prepareChannel must not bind a second channel";
+  EXPECT_EQ(writes, 1) << "the send must reach the prepared control channel";
+}
+
 TEST(ControlSenderTest, SendReplyDoesNotThrowOnBindFailure) {
   ControlSender sockets([](folly::EventBase* evb) {
     auto sock = std::make_unique<NiceMock<MockUDPSocket>>(evb);
