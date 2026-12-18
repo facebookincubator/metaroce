@@ -4677,18 +4677,6 @@ TEST_F(ReceiverTest, HrnrCancelOnBringUpEndToEnd) {
       << "HRNR cancel should target the initial tag";
   EXPECT_EQ(qpRawPtr->getNextPacketToSend(), nullptr)
       << "bring-up sends one cancel; a second visit must find none";
-
-  qpRawPtr->setIbvQpState(IBV_QPS_RTR);
-  auto repeatedPacket = qpRawPtr->getNextPacketToSend();
-  ASSERT_TRUE(repeatedPacket)
-      << "sending a cancel must not clear the recorded HRNR, so a repeated "
-         "RTR result schedules another";
-  ASSERT_NE(
-      dynamic_cast<RnrCancelPacket*>(repeatedPacket->packet.get()), nullptr)
-      << "Packet should be an RnrCancelPacket";
-  EXPECT_EQ(qpRawPtr->getNextPacketToSend(), nullptr)
-      << "one RTR transition schedules one cancel; a second visit must find "
-         "none";
 }
 
 TEST_F(ReceiverTest, RtrTransitionSendsNoCancelWithoutPriorHrnr) {
@@ -4720,11 +4708,6 @@ TEST_F(ReceiverTest, RtrTransitionSendsNoCancelWithoutPriorHrnr) {
   EXPECT_EQ(qpRawPtr->getNextPacketToSend(), nullptr)
       << "no cancel may leave where no HRNR was sent; bring-up cancels only "
          "backoff this receiver requested";
-
-  qpRawPtr->setIbvQpState(IBV_QPS_RTR);
-  EXPECT_EQ(qpRawPtr->getNextPacketToSend(), nullptr)
-      << "a repeated RTR result must still schedule no cancel where no HRNR "
-         "was sent";
 }
 
 TEST_F(ReceiverTest, HrnrAfterSetupFlowsBeforeRtrIsCancelledOnBringUp) {

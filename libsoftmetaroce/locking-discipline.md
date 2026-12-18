@@ -246,9 +246,9 @@ semaphore.
 7. **Record a startup HRNR under `stateLock_`, and schedule its cancel
    only from an RTR result.** The lock serializes the recording with the
    walk that publishes setup: a recording made before the walk is visible
-   to the RTR result, and a check after publication is refused. The flag
-   is never cleared, so a later RTR result schedules another cancel, and
-   `Qp` schedules it after the transition returns.
+   to the RTR result, and a check after publication is refused. `Qp`
+   schedules the cancel after `TagSet::setIbvQpState()` returns, outside
+   `stateLock_`.
 
 ## Testing lock order
 
