@@ -769,7 +769,7 @@ void Qp::setupFlows(
                  << flowId << "; in unit testing, this is fine.";
     }
   }
-  rxFlows_.setup(ackSocketIds);
+  rxFlows_.setup(std::move(ackSocketIds));
 }
 
 void Qp::setHrnrState(HrnrState newState) {
@@ -1437,7 +1437,7 @@ void Qp::foldQwndBlockedTime(bool windowBlocked) {
 }
 
 [[nodiscard]] RxFlow* FOLLY_NULLABLE Qp::getRxFlowById(uint16_t flowId) {
-  return rxFlows_.find(flowId);
+  return rxFlows_.getOrCreate(flowId);
 }
 
 [[nodiscard]] TxFlow* FOLLY_NULLABLE Qp::getTxFlowById(uint16_t flowId) {
@@ -1453,6 +1453,10 @@ uint32_t Qp::getNumTxFlows() const {
 
 uint32_t Qp::getNumRxFlows() const {
   return rxFlows_.size();
+}
+
+uint32_t Qp::getAllocatedRxFlowCountForTest() const {
+  return rxFlows_.allocatedCountForTest();
 }
 
 void Qp::abandonFramesOfFailingWqes() {

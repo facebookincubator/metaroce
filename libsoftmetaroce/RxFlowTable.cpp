@@ -19,57 +19,82 @@
 #include <glog/logging.h>
 #include <libsoftmetaroce/EgressPacket.h>
 #include <libsoftmetaroce/Qp.h>
+#include <algorithm>
+#include <utility>
 
 namespace libsoftmetaroce {
 
 void RxFlowTable::reserve(uint32_t rxFlowCount) {
-  flows_.reserve(rxFlowCount);
+  flows_.wlock()->reserve(rxFlowCount);
 }
 
-void RxFlowTable::setup(const std::vector<uint16_t>& initialAckSocketIds) {
-  CHECK(flows_.empty()) << "RxFlowTable::setup() must run at most once";
-  const auto rxFlowCount = static_cast<uint32_t>(initialAckSocketIds.size());
-  flows_.reserve(rxFlowCount);
-  for (uint32_t flowId = 0; flowId < rxFlowCount; ++flowId) {
-    flows_.emplace_back(
-        qp_,
-        static_cast<uint16_t>(flowId),
-        initialAckSocketIds[flowId],
-        qp_.portPairIdxForFlow(flowId));
-  }
+void RxFlowTable::setup(std::vector<uint16_t> initialAckSocketIds) {
+  auto flows = flows_.wlock();
+  CHECK(flows->empty() && initialAckSocketIds_.empty())
+      << "RxFlowTable::setup() must run at most once";
+  flows->resize(initialAckSocketIds.size());
+  initialAckSocketIds_ = std::move(initialAckSocketIds);
 }
 
-RxFlow* FOLLY_NULLABLE RxFlowTable::find(uint16_t flowId) {
-  if (flowId >= flows_.size()) {
+RxFlow* FOLLY_NULLABLE RxFlowTable::getOrCreate(uint16_t flowId) {
+  if (flowId >= size()) {
     return nullptr;
   }
-  return &flows_[flowId];
+  {
+    auto flows = flows_.rlock();
+    if (RxFlow* const existing = (*flows)[flowId].get()) {
+      return existing;
+    }
+  }
+
+  auto flows = flows_.wlock();
+  if (RxFlow* const existing = (*flows)[flowId].get()) {
+    return existing;
+  }
+  (*flows)[flowId] = std::make_unique<RxFlow>(
+      qp_,
+      flowId,
+      initialAckSocketIds_[flowId],
+      qp_.portPairIdxForFlow(flowId));
+  return (*flows)[flowId].get();
 }
 
 std::optional<RxFlowTable::AckRoute> RxFlowTable::rnrCancelRoute() const {
-  if (flows_.empty()) {
+  if (empty()) {
     return std::nullopt;
   }
   const uint16_t flowId = nextFlowIdToAckOn_;
-  const RxFlow& flow = flows_[flowId];
+  uint16_t socketId = 0;
+  {
+    auto flows = flows_.rlock();
+    const RxFlow* const flow = (*flows)[flowId].get();
+    socketId =
+        flow != nullptr ? flow->getSocketId() : initialAckSocketIds_[flowId];
+  }
+  const uint16_t remotePortIdx =
+      qp_.getPortPair(qp_.portPairIdxForFlow(flowId)).remotePortIdx;
   return AckRoute{
       .flowId = flowId,
-      .socketId = flow.getSocketId(),
-      .remoteAddr = flow.getRemoteAddr(),
+      .socketId = socketId,
+      .remoteAddr = qp_.getRemotePortAddr(remotePortIdx),
   };
 }
 
-RxFlow* FOLLY_NULLABLE RxFlowTable::findReadyFlowFrom(uint16_t startFlowId) {
-  const size_t flowCount = flows_.size();
+RxFlow* FOLLY_NULLABLE
+RxFlowTable::findReadyFlowFrom(uint16_t startFlowId) const {
+  auto flows = flows_.rlock();
+  const size_t flowCount = flows->size();
   DCHECK_LT(startFlowId, flowCount);
   for (size_t id = startFlowId; id < flowCount; ++id) {
-    if (flows_[id].hasPendingAck()) {
-      return &flows_[id];
+    if (RxFlow* const flow = (*flows)[id].get();
+        flow != nullptr && flow->hasPendingAck()) {
+      return flow;
     }
   }
   for (size_t id = 0; id < startFlowId; ++id) {
-    if (flows_[id].hasPendingAck()) {
-      return &flows_[id];
+    if (RxFlow* const flow = (*flows)[id].get();
+        flow != nullptr && flow->hasPendingAck()) {
+      return flow;
     }
   }
   return nullptr;
@@ -89,6 +114,14 @@ std::unique_ptr<struct EgressPacket> RxFlowTable::nextAckToSend() {
     }
   }
   return nullptr;
+}
+
+uint32_t RxFlowTable::allocatedCountForTest() const {
+  auto flows = flows_.rlock();
+  return static_cast<uint32_t>(std::count_if(
+      flows->begin(), flows->end(), [](const std::unique_ptr<RxFlow>& flow) {
+        return flow != nullptr;
+      }));
 }
 
 } // namespace libsoftmetaroce

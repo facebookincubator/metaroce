@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include <folly/synchronization/Baton.h>
 #include <gtest/gtest.h>
 #include <libsoftmetaroce/EgressPacket.h>
 #include <libsoftmetaroce/Qp.h>
@@ -24,7 +25,9 @@
 #include <libsoftmetaroce/test/MockUDPSocket.h>
 #include <libsoftmetaroce/test/QpTestBase.h>
 #include <libsoftmetaroce/test/TxTimerSuppressor.h>
+#include <atomic>
 #include <memory>
+#include <thread>
 #include <utility>
 
 namespace libsoftmetaroce {
@@ -65,8 +68,12 @@ TEST_F(RxFlowTableTest, SparseAckScanFindsHighFlowAndRoundRobinsAcrossWrap) {
 
   EXPECT_EQ(qp.getNumRxFlows(), 64u)
       << "peers rely on getNumRxFlows advertising the configured flow limit";
+  EXPECT_EQ(qp.getAllocatedRxFlowCountForTest(), 0u)
+      << "idle QPs save receive-flow memory by deferring RxFlow construction";
   EXPECT_EQ(qp.getRxFlowById(64), nullptr)
       << "callers rely on null to reject out-of-range receive flow ids";
+  EXPECT_EQ(qp.getAllocatedRxFlowCountForTest(), 0u)
+      << "rejecting an out-of-range flow id must leave every slot unallocated";
 
   qp.scheduleRnrCancelPacket(kMetaRoceInitialTag, /*postedCsn=*/3);
   auto cancelPacket = qp.getNextAckOrRnrCancelToSend();
@@ -77,9 +84,15 @@ TEST_F(RxFlowTableTest, SparseAckScanFindsHighFlowAndRoundRobinsAcrossWrap) {
   ASSERT_NE(cancel, nullptr);
   EXPECT_EQ(cancel->getRnrCancelHeader().getFlowsAvailable(), 64u)
       << "RNR-Cancel must report the configured receive flow count";
+  EXPECT_EQ(qp.getAllocatedRxFlowCountForTest(), 0u)
+      << "sending an RNR-Cancel from setup routing must not allocate a flow";
 
   RxFlow* const highFlow = qp.getRxFlowById(51);
   ASSERT_NE(highFlow, nullptr);
+  EXPECT_EQ(qp.getNumRxFlows(), 64u)
+      << "allocating one flow must preserve the configured 64-flow limit";
+  EXPECT_EQ(qp.getAllocatedRxFlowCountForTest(), 1u)
+      << "first access on one flow id must allocate only that flow";
 
   const AckHeader ack = makeAck();
   highFlow->setPendingAck(ack, kIngressSourcePort);
@@ -94,6 +107,8 @@ TEST_F(RxFlowTableTest, SparseAckScanFindsHighFlowAndRoundRobinsAcrossWrap) {
   // cursor 13 (51 before 12).
   RxFlow* const lowFlow = qp.getRxFlowById(12);
   ASSERT_NE(lowFlow, nullptr);
+  EXPECT_EQ(qp.getAllocatedRxFlowCountForTest(), 2u)
+      << "touching a second flow id must allocate only those two slots";
   lowFlow->setPendingAck(ack, kIngressSourcePort);
   highFlow->setPendingAck(ack, kIngressSourcePort);
 
@@ -158,6 +173,8 @@ TEST_F(RxFlowTableTest, RnrCancelAfterAckSendAdvancesCursorToSecondPort) {
   ASSERT_NE(flow0, nullptr);
   ASSERT_NE(flow0->getRemoteAddr(), txFlow1->getRemoteAddr())
       << "precondition: flows 0 and 1 map to distinct remote port addresses";
+  ASSERT_EQ(qp.getAllocatedRxFlowCountForTest(), 1u)
+      << "precondition: only flow 0 is allocated before emitting its ACK";
 
   flow0->setPendingAck(makeAck(), kIngressSourcePort);
   ASSERT_TRUE(qp.getNextAckOrRnrCancelToSend())
@@ -176,6 +193,102 @@ TEST_F(RxFlowTableTest, RnrCancelAfterAckSendAdvancesCursorToSecondPort) {
       mockSender_.getSendSocket(
           txFlow1->getSocketId(), EgressPacket::Kind::Ack))
       << "RNR-Cancel on flow 1 must use flow 1's setup ACK socket";
+  EXPECT_EQ(qp.getAllocatedRxFlowCountForTest(), 1u)
+      << "routing RNR-Cancel over flow 1 must leave flow 1 unallocated";
+}
+
+TEST_F(RxFlowTableTest, ConcurrentLazyRxFlowCreationAndAckSend) {
+  constexpr uint32_t kRxFlows = 64;
+  mockSender_.setLimitNumSockets(LimitedTestSender::kMaxSocketsNoLimit);
+  qp.setupFlows(4, kRxFlows, mockSender_);
+
+  const AckHeader ack = makeAck();
+
+  folly::Baton<> startBaton;
+  std::atomic<bool> receiverFinished{false};
+  uint32_t emittedCount = 0;
+
+  std::thread receiverThread([&]() {
+    startBaton.wait();
+    for (uint32_t i = 0; i < kRxFlows; ++i) {
+      // Stride coprime to kRxFlows so first-access allocations interleave out
+      // of order with the sender's round-robin scan.
+      const uint16_t flowId = static_cast<uint16_t>((i * 19) % kRxFlows);
+      {
+        const Qp::ReceiveLock receiveLock(qp.receiveLock());
+        RxFlow* const flow = qp.getRxFlowById(flowId);
+        CHECK_NOTNULL(flow)->setPendingAck(ack, kIngressSourcePort);
+      }
+      if ((i % 8) == 0) {
+        qp.scheduleRnrCancelPacket(
+            kMetaRoceInitialTag, static_cast<uint16_t>(i));
+      }
+    }
+    receiverFinished.store(true, std::memory_order_release);
+  });
+
+  startBaton.post();
+  while (!receiverFinished.load(std::memory_order_acquire)) {
+    if (qp.getNextAckOrRnrCancelToSend() != nullptr) {
+      ++emittedCount;
+    }
+  }
+  receiverThread.join();
+
+  for (uint32_t i = 0; i < kRxFlows * 2; ++i) {
+    if (qp.getNextAckOrRnrCancelToSend() != nullptr) {
+      ++emittedCount;
+    }
+  }
+
+  EXPECT_EQ(qp.getAllocatedRxFlowCountForTest(), kRxFlows)
+      << "touching every flow id across the stride must allocate all 64 flows";
+  EXPECT_EQ(emittedCount, kRxFlows + (kRxFlows / 8))
+      << "every published flow ACK and scheduled RNR-Cancel must emit once";
+  EXPECT_EQ(qp.getNextAckOrRnrCancelToSend(), nullptr)
+      << "once all pending ACKs and cancels emit, the ACK path settles to null";
+
+  // Second concurrent pass on a changed UDP source port rotates each flow's
+  // ACK socket while RNR-Cancels read the table.
+  folly::Baton<> secondStartBaton;
+  std::atomic<bool> secondPassFinished{false};
+  uint32_t secondPassEmitted = 0;
+
+  std::thread secondReceiver([&]() {
+    secondStartBaton.wait();
+    for (uint32_t i = 0; i < kRxFlows; ++i) {
+      const uint16_t flowId = static_cast<uint16_t>((i * 23) % kRxFlows);
+      {
+        const Qp::ReceiveLock receiveLock(qp.receiveLock());
+        RxFlow* const flow = qp.getRxFlowById(flowId);
+        CHECK_NOTNULL(flow)->setPendingAck(ack, kIngressSourcePort + 1);
+      }
+      if ((i % 8) == 0) {
+        qp.scheduleRnrCancelPacket(
+            kMetaRoceInitialTag, static_cast<uint16_t>(kRxFlows + i));
+      }
+    }
+    secondPassFinished.store(true, std::memory_order_release);
+  });
+
+  secondStartBaton.post();
+  while (!secondPassFinished.load(std::memory_order_acquire)) {
+    if (qp.getNextAckOrRnrCancelToSend() != nullptr) {
+      ++secondPassEmitted;
+    }
+  }
+  secondReceiver.join();
+
+  for (uint32_t i = 0; i < kRxFlows * 2; ++i) {
+    if (qp.getNextAckOrRnrCancelToSend() != nullptr) {
+      ++secondPassEmitted;
+    }
+  }
+
+  EXPECT_EQ(secondPassEmitted, kRxFlows + (kRxFlows / 8))
+      << "source-port rotation pass must emit every flow ACK and RNR-Cancel";
+  EXPECT_EQ(qp.getNextAckOrRnrCancelToSend(), nullptr)
+      << "after the second pass drains, the ACK path settles to null";
 }
 
 } // namespace libsoftmetaroce

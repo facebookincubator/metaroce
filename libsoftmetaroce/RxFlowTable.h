@@ -18,6 +18,7 @@
 
 #include <folly/CppAttributes.h>
 #include <folly/IPAddress.h>
+#include <folly/Synchronized.h>
 #include <libsoftmetaroce/RxFlow.h>
 #include <cstdint>
 #include <memory>
@@ -29,8 +30,7 @@ namespace libsoftmetaroce {
 struct EgressPacket;
 class Qp;
 
-// Receive-flow table for one Qp, owning the per-flow RxFlow instances and the
-// round-robin cursor for outbound ACKs and RNR-Cancels.
+// Lazy receive-flow table for one Qp, constructing each RxFlow on first access.
 class RxFlowTable {
  public:
   struct AckRoute {
@@ -47,29 +47,40 @@ class RxFlowTable {
   ~RxFlowTable() = default;
 
   void reserve(uint32_t rxFlowCount);
-  void setup(const std::vector<uint16_t>& initialAckSocketIds);
+  void setup(std::vector<uint16_t> initialAckSocketIds);
 
   [[nodiscard]] bool empty() const noexcept {
-    return flows_.empty();
+    return initialAckSocketIds_.empty();
   }
 
   [[nodiscard]] uint32_t size() const noexcept {
-    return static_cast<uint32_t>(flows_.size());
+    return static_cast<uint32_t>(initialAckSocketIds_.size());
   }
 
-  // Returns nullptr when flowId >= size().
-  [[nodiscard]] RxFlow* FOLLY_NULLABLE find(uint16_t flowId);
+  // Returns nullptr when flowId >= size(), creating the flow on first access.
+  // Returned pointers remain valid until this table is destroyed.
+  [[nodiscard]] RxFlow* FOLLY_NULLABLE getOrCreate(uint16_t flowId);
 
   // Caller must own the Qp's ACK-egress turn; rnrCancelRoute returns
   // std::nullopt when size() == 0.
   [[nodiscard]] std::optional<AckRoute> rnrCancelRoute() const;
   [[nodiscard]] std::unique_ptr<struct EgressPacket> nextAckToSend();
 
- private:
-  [[nodiscard]] RxFlow* FOLLY_NULLABLE findReadyFlowFrom(uint16_t startFlowId);
+  [[nodiscard]] uint32_t allocatedCountForTest() const;
 
+ private:
+  [[nodiscard]] RxFlow* FOLLY_NULLABLE
+  findReadyFlowFrom(uint16_t startFlowId) const;
+
+  // Injected dependencies.
   Qp& qp_;
-  std::vector<RxFlow> flows_;
+
+  // Runtime state.
+  // Populated once in setup().
+  std::vector<uint16_t> initialAckSocketIds_;
+  // Leaf r/w lock; released before RxFlow::getNextAckToSend().
+  folly::Synchronized<std::vector<std::unique_ptr<RxFlow>>> flows_;
+  // Owned by the Qp's ACK-egress turn.
   uint16_t nextFlowIdToAckOn_{0};
 };
 

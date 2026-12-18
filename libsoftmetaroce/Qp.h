@@ -725,6 +725,8 @@ class Qp {
 
   [[nodiscard]] uint32_t getNumRxFlows() const;
 
+  [[nodiscard]] uint32_t getAllocatedRxFlowCountForTest() const;
+
   // Tells the sender a Tag has stopped being able to serve, so its next visit
   // reconsiders whether any is left. Called where a Tag is destroyed; the
   // error transition raises it from inside the TagSet.
