@@ -550,17 +550,11 @@ Qp::~Qp() {
   return watchdog_.hasExpired();
 }
 
-std::vector<uint16_t> Qp::buildFlowIdToPortPairIdxMap(uint32_t maxFlowCount) {
-  std::vector<uint16_t> result;
-  result.reserve(maxFlowCount);
+uint16_t Qp::portPairIdxForFlow(uint32_t flowId) const {
   CHECK(!portPairs_.empty());
-  for (uint32_t flowId = 0; flowId < maxFlowCount; flowId++) {
-    result.push_back(
-        static_cast<uint16_t>(
-            (getPortPairRotation() + flowId) %
-            static_cast<uint32_t>(portPairs_.size())));
-  }
-  return result;
+  return static_cast<uint16_t>(
+      (getPortPairRotation() + flowId) %
+      static_cast<uint32_t>(portPairs_.size()));
 }
 
 uint32_t Qp::getPortPairRotation() const {
@@ -714,8 +708,6 @@ void Qp::setupFlows(
   if (isRateLimited()) {
     refreshPacerRate();
   }
-  const auto maxFlowCount = std::max(txFlowCount, rxFlowCount);
-  const auto portMap = buildFlowIdToPortPairIdxMap(maxFlowCount);
   if (congestionController_) {
     // A gso burst to one path rides a single datagram.
     congestionController_->setPortPairCount(
@@ -723,12 +715,12 @@ void Qp::setupFlows(
   }
 
   struct PortSockets {
-    std::vector<uint16_t> socketIds;
+    folly::small_vector<uint16_t, 8> socketIds;
     size_t nextShared{0};
   };
-  std::vector<PortSockets> socketsByPort(localPorts_.size());
+  folly::small_vector<PortSockets, 8> socketsByPort(localPorts_.size());
   auto localPortIdxOf = [&](uint32_t flowId) {
-    return portPairs_.at(portMap[flowId]).localPortIdx;
+    return portPairs_.at(portPairIdxForFlow(flowId)).localPortIdx;
   };
 
   // Every socket is taken before any flow is built, so a failure to take one
@@ -766,7 +758,7 @@ void Qp::setupFlows(
         flowId,
         txSocketIds[flowId],
         &retxTimer_,
-        portMap[flowId],
+        portPairIdxForFlow(flowId),
         sackRetxConfig,
         initialMdevRttNs);
     if (congestionController_) {
@@ -777,7 +769,8 @@ void Qp::setupFlows(
     }
   }
   for (uint32_t flowId = 0; flowId < rxFlowCount; flowId++) {
-    rxFlows_.emplace_back(*this, flowId, ackSocketIds[flowId], portMap[flowId]);
+    rxFlows_.emplace_back(
+        *this, flowId, ackSocketIds[flowId], portPairIdxForFlow(flowId));
   }
 }
 

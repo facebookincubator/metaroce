@@ -880,7 +880,7 @@ class Qp {
   // Assigns each flowId a configured pair by rotating through portPairs_. When
   // there are more pairs than flows, the surplus pairs get no flow at setup
   // and remain available as failover targets.
-  std::vector<uint16_t> buildFlowIdToPortPairIdxMap(uint32_t maxFlowCount);
+  [[nodiscard]] uint16_t portPairIdxForFlow(uint32_t flowId) const;
   [[nodiscard]] uint32_t getPortPairRotation() const;
 
   // Resolve a logical port id to the dense storage index used in PortPair.
