@@ -15,15 +15,22 @@
  */
 
 #include <folly/IPAddress.h>
+#include <folly/ScopeGuard.h>
 #include <folly/SocketAddress.h>
 #include <folly/portability/GMock.h>
+#include <gflags/gflags.h>
 #include <gtest/gtest.h>
 #include <libsoftmetaroce/Constants.h>
 #include <libsoftmetaroce/ControlSender.h>
+#include <libsoftmetaroce/DatagramSocket.h>
+#include <libsoftmetaroce/Ecn.h>
+#include <libsoftmetaroce/EgressProfile.h>
 #include <libsoftmetaroce/SourcePortCounter.h>
 #include <libsoftmetaroce/UdpDatagramSocket.h>
+#include <libsoftmetaroce/UdpEncapsulation.h>
 #include <libsoftmetaroce/codec/AckHeader.h>
 #include <libsoftmetaroce/codec/BaseHeader.h>
+#include <libsoftmetaroce/codec/MetaRoceCodec.h>
 #include <libsoftmetaroce/codec/Packet.h>
 #include <libsoftmetaroce/test/MockUDPSocket.h>
 #include <libsoftmetaroce/test/SourcePortRecorder.h>
@@ -160,6 +167,114 @@ TEST(ControlSenderTest, SendReplyDoesNotThrowOnBindFailure) {
       makeHrnrPacket()))
       << "receiver reply paths are noexcept and must not propagate socket "
          "bind failures";
+}
+
+class RecordingTosDatagramSocket final : public DatagramSocket {
+ public:
+  explicit RecordingTosDatagramSocket(std::vector<uint8_t>& recordedTos)
+      : recordedTos_(recordedTos) {}
+
+  void resumeRead(ReadHandler*) override {}
+  void pauseRead() override {}
+  ssize_t write(const folly::SocketAddress&, std::unique_ptr<folly::IOBuf> data)
+      override {
+    return static_cast<ssize_t>(data->computeChainDataLength());
+  }
+  void bind(const folly::SocketAddress&) override {}
+  void close() override {}
+  void setTosOrTrafficClass(uint8_t tos) override {
+    recordedTos_.push_back(tos);
+  }
+
+ private:
+  std::vector<uint8_t>& recordedTos_;
+};
+
+// Records setClassOfService() into the active test's vector without needing
+// CAP_NET_RAW for a real ESUN packet socket.
+std::vector<uint8_t>*& activeRecordedCos() {
+  static std::vector<uint8_t>* sink = nullptr;
+  return sink;
+}
+
+class RecordingCosEncapsulation final : public UdpEncapsulation {
+ public:
+  void setClassOfService(uint8_t cos) noexcept override {
+    if (auto* sink = activeRecordedCos(); sink != nullptr) {
+      sink->push_back(cos);
+    }
+  }
+};
+
+uint32_t recordingCosGidType() {
+  static const uint32_t kGidType = [] {
+    constexpr uint32_t kRegisteredType = 42000;
+    const bool registered = defaultEgressRegistry().registerProfile(
+        kRegisteredType,
+        EgressProfile{
+            .socketKind = SocketKind::UDP,
+            .makeCodec = [] { return std::make_unique<MetaRoceCodec>(); },
+            .makeEncapsulation =
+                [](const ibv_gid_entry&) {
+                  return std::make_unique<RecordingCosEncapsulation>();
+                },
+            .validateMtu = [](const ibv_gid_entry&, uint16_t) { return true; },
+        });
+    CHECK(registered);
+    return kRegisteredType;
+  }();
+  return kGidType;
+}
+
+TEST(ControlSenderTest, ConfiguresAckDscpAndEsunCosOnCreatedChannels) {
+  const gflags::FlagSaver flagSaver;
+
+  std::vector<uint8_t> recordedTos;
+  std::vector<uint8_t> recordedCos;
+  activeRecordedCos() = &recordedCos;
+  SCOPE_EXIT {
+    activeRecordedCos() = nullptr;
+  };
+
+  ControlSender sockets([&recordedTos](folly::EventBase*) {
+    return DatagramSocketWithModifier{
+        std::make_unique<RecordingTosDatagramSocket>(recordedTos), nullptr};
+  });
+
+  ibv_gid_entry entry{};
+  entry.gid_type = recordingCosGidType();
+
+  sockets.prepareChannel(folly::IPAddress("fc00::1"), entry);
+
+  constexpr uint32_t kCustomAckDscp = 34;
+  constexpr uint32_t kCustomEsunAckCos = 6;
+  FLAGS_libsoftmetaroce_ack_dscp = kCustomAckDscp;
+  FLAGS_libsoftmetaroce_esun_ack_cos = kCustomEsunAckCos;
+
+  EXPECT_GT(
+      sockets.send(
+          folly::IPAddress("fc00::2"),
+          entry,
+          folly::SocketAddress("fc00::3", 0xace),
+          makeHrnrPacket()),
+      0)
+      << "precondition: lazy channel creation via send must succeed to record "
+         "its configured traffic class";
+
+  const std::vector<uint8_t> expectedTos{
+      static_cast<uint8_t>((kDefaultAckDscp << 2) | kEcnECT0),
+      static_cast<uint8_t>((kCustomAckDscp << 2) | kEcnECT0),
+  };
+  const std::vector<uint8_t> expectedCos{
+      kDefaultEsunAckCos,
+      static_cast<uint8_t>(kCustomEsunAckCos),
+  };
+  EXPECT_EQ(recordedTos, expectedTos)
+      << "control channels must set the ACK DSCP with ECT(0) so replies "
+         "share the priority class of RNR-Cancel and flow ACKs";
+  EXPECT_EQ(recordedCos, expectedCos)
+      << "control channels must set the ESUN ACK class of service so replies "
+         "share the framing priority of RNR-Cancel and flow ACKs";
 }
 
 } // namespace

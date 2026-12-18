@@ -15,6 +15,7 @@
  */
 
 #include <libsoftmetaroce/ControlSender.h>
+#include <libsoftmetaroce/Ecn.h>
 #include <libsoftmetaroce/WireChannelFactory.h>
 
 #include <folly/String.h>
@@ -57,6 +58,11 @@ WireChannel& ControlSender::getChannelForAddress(
 
   pool->sourcePorts.bindNext(channelRef, localAddr);
   channelRef.setDontFragment();
+  // Control shares the ACK traffic class.
+  channelRef.setTosOrTrafficClass(
+      static_cast<uint8_t>((FLAGS_libsoftmetaroce_ack_dscp << 2) | kEcnECT0));
+  channelRef.setEsunCos(
+      static_cast<uint8_t>(FLAGS_libsoftmetaroce_esun_ack_cos));
   pool->channels.emplace(localAddr, std::move(channel));
   LOG(INFO) << "ControlSender channel created on " << localAddr;
 
