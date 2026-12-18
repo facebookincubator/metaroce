@@ -244,12 +244,10 @@ semaphore.
    validate membership. A received packet reads Tags only once its QP has
    flows: until then a Tag can still be added.
 7. **Record a startup HRNR under `stateLock_` after `writeReply` returns.**
-   The lock serializes `TagSet::onStartupHrnrSent()` with the walk that
-   publishes RTR in `TagSet::setIbvQpState()`: an HRNR recorded before RTR is
-   canceled by `setIbvQpState()`, while one whose reply completes after RTR
-   observes `receiveSetupComplete_` and schedules its own cancel unless every
-   Tag is in error. Both invoke `rnrCancelCallback_` after releasing
-   `stateLock_` and after `writeReply` returns.
+   Recording the HRNR and publishing RTR both check for a pending startup
+   cancel under that lock. The thread that sees both events consumes the
+   pending cancel if any Tag is not in error, then invokes
+   `rnrCancelCallback_` after releasing `stateLock_`.
 
 ## Testing lock order
 

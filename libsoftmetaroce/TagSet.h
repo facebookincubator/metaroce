@@ -155,8 +155,7 @@ class TagSet {
   // returns ERR.
   ibv_qp_state setIbvQpState(ibv_qp_state state);
 
-  // Records that a startup HRNR left the responder and schedules its cancel
-  // immediately if RTR already completed while the reply was in flight.
+  // Call after the startup HRNR reply write returns.
   void onStartupHrnrSent();
   [[nodiscard]] bool hasCompletedReceiveSetup() const {
     return receiveSetupComplete_.load(std::memory_order_acquire);
@@ -243,6 +242,9 @@ class TagSet {
   [[nodiscard]] bool allTagsInState(
       ibv_qp_state state,
       const StateLock& stateLockHeld) const;
+  [[nodiscard]] bool takePendingStartupCancel(const StateLock& stateLockHeld);
+  // Signals the arbiter; call after releasing stateLock_.
+  void scheduleStartupRnrCancel();
   [[nodiscard]] std::optional<Tag::HeldWqe> peekNextWqe();
   [[nodiscard]] std::optional<Tag::HeldWqe> findNextWqeToSend();
   static Tag& asSchedulable(TagsByNum::value_type& entry);
@@ -264,8 +266,8 @@ class TagSet {
   mutable folly::MicroLock stateLock_;
   // Set, under stateLock_, when RTR is established.
   std::atomic<bool> receiveSetupComplete_{false};
-  // Guarded by stateLock_; set when a startup HRNR completes before RTR.
-  bool startupHrnrSent_{false};
+  // Guarded by stateLock_. Multiple replies written before RTR share a cancel.
+  bool startupCancelPending_{false};
   // Serializes the sender's turns with the retransmit timer's peek.
   folly::MicroLock schedulerLock_;
   // Raised when a Tag enters the error state, cleared by the sweep that fails

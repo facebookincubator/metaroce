@@ -1407,6 +1407,20 @@ TEST_F(TagSetTest, SetIbvQpStateReturnsRequestedStateIfApplied) {
          "it must report ERR";
 }
 
+TEST_F(TagSetTest, StartupHrnrWrittenAfterRtrGetsAnotherCancel) {
+  tagSet_->add(kMetaRoceInitialTag, cqs_[0].get(), ibvQp_);
+  tagSet_->setIbvQpState(IBV_QPS_INIT);
+
+  tagSet_->onStartupHrnrSent();
+  tagSet_->setIbvQpState(IBV_QPS_RTR);
+  ASSERT_THAT(rnrCancels_, SizeIs(1))
+      << "RTR must cancel the HRNR written before the QP was ready";
+
+  tagSet_->onStartupHrnrSent();
+  EXPECT_THAT(rnrCancels_, SizeIs(2))
+      << "a later reply can restart peer backoff after the first cancel";
+}
+
 TEST_F(TagSetTest, SetIbvQpStateMultipleTags) {
   struct ibv_qp mockQp1 = makeMockQp(IBV_QPS_RESET);
   struct ibv_qp mockQp2 = makeMockQp(IBV_QPS_RESET);

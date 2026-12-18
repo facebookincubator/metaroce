@@ -536,19 +536,29 @@ bool TagSet::allTagsInState(
   });
 }
 
-void TagSet::onStartupHrnrSent() {
-  bool cancelNow = false;
-  {
-    std::scoped_lock lock(stateLock_);
-    if (hasCompletedReceiveSetup()) {
-      cancelNow = !allTagsInState(IBV_QPS_ERR, lock);
-    } else {
-      startupHrnrSent_ = true;
-    }
+bool TagSet::takePendingStartupCancel(const StateLock& stateHold) {
+  if (!startupCancelPending_ || !hasCompletedReceiveSetup() ||
+      allTagsInState(IBV_QPS_ERR, stateHold)) {
+    return false;
   }
-  if (cancelNow) {
-    rnrCancelCallback_(
-        kMetaRoceInitialTag, at(kMetaRoceInitialTag).getNextRxCsn() - 1);
+  startupCancelPending_ = false;
+  return true;
+}
+
+void TagSet::scheduleStartupRnrCancel() {
+  rnrCancelCallback_(
+      kMetaRoceInitialTag, at(kMetaRoceInitialTag).getNextRxCsn() - 1);
+}
+
+void TagSet::onStartupHrnrSent() {
+  bool cancelStartupHrnr = false;
+  {
+    StateLock stateHold(stateLock_);
+    startupCancelPending_ = true;
+    cancelStartupHrnr = takePendingStartupCancel(stateHold);
+  }
+  if (cancelStartupHrnr) {
+    scheduleStartupRnrCancel();
   }
 }
 
@@ -556,7 +566,7 @@ ibv_qp_state TagSet::setIbvQpState(ibv_qp_state state) {
   ibv_qp_state resultingState = IBV_QPS_ERR;
   bool cancelStartupHrnr = false;
   {
-    std::scoped_lock lock(stateLock_);
+    StateLock stateHold(stateLock_);
     for (auto& tag : tags_) {
       // IBV_QPS_ERR is terminal, so a Tag already there keeps it.
       if (tag->isInErrorState()) {
@@ -585,12 +595,11 @@ ibv_qp_state TagSet::setIbvQpState(ibv_qp_state state) {
     }
     if (resultingState == IBV_QPS_RTR) {
       receiveSetupComplete_.store(true, std::memory_order_release);
-      cancelStartupHrnr = startupHrnrSent_;
+      cancelStartupHrnr = takePendingStartupCancel(stateHold);
     }
   }
   if (cancelStartupHrnr) {
-    rnrCancelCallback_(
-        kMetaRoceInitialTag, at(kMetaRoceInitialTag).getNextRxCsn() - 1);
+    scheduleStartupRnrCancel();
   }
   return resultingState;
 }
