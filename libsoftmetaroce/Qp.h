@@ -126,6 +126,7 @@ class Qp {
     uint16_t postedCsn;
   };
 
+  friend class Flow;
   friend class TxFlow;
   friend class RxFlow;
   friend class RxFlowTable;

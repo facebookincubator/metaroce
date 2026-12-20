@@ -192,6 +192,7 @@ set(LSMR_LIB_SRCS
     EsunEncapsulation.cpp
     EsunProfile.cpp
     EthernetEncapsulation.cpp
+    Flow.cpp
     GidDiscovery.cpp
     HighResTimer.cpp
     MemoryRegions.cpp

@@ -69,8 +69,14 @@ class Flow {
   inline uint16_t getLocalPortIdx() const;
   inline uint16_t getRemotePortIdx() const;
   inline uint16_t getOriginalRemotePortIdx() const;
+  void maybeFailoverPort(bool allowRestore = true);
 
  protected:
+  [[nodiscard]] uint16_t findAlternatePortPair(
+      uint16_t localActivePortSet,
+      uint16_t remoteActivePortSet,
+      bool sameLocalOnly) const;
+
   // Injected dependency.
   Qp& qp_;
 
