@@ -80,6 +80,8 @@ class EgressRegistry {
 
   // Falls back to the UDP profile for an unregistered gid_type.
   [[nodiscard]] EgressProfile getProfile(uint32_t gidType) const;
+  // Returns gidType if registered, otherwise kGidTypeMetaRoceUdp.
+  [[nodiscard]] uint32_t resolveGidType(uint32_t gidType) const;
 
   [[nodiscard]] bool validateMtu(const ibv_gid_entry& entry, uint16_t mtu)
       const;

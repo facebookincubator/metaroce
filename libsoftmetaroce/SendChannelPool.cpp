@@ -19,6 +19,7 @@
 #include <gflags/gflags.h>
 #include <glog/logging.h>
 #include <libsoftmetaroce/Ecn.h>
+#include <libsoftmetaroce/EgressProfile.h>
 #include <libsoftmetaroce/WireChannelFactory.h>
 #include <algorithm>
 #include <stdexcept>
@@ -46,16 +47,51 @@ SendChannelPool::~SendChannelPool() {
   }
 }
 
+SendChannelPool::ChannelKey SendChannelPool::makeChannelKey(
+    const folly::IPAddress& localAddr,
+    const ibv_gid_entry& entry) {
+  const uint32_t resolvedGidType =
+      defaultEgressRegistry().resolveGidType(entry.gid_type);
+  const uint32_t ifindex =
+      resolvedGidType == kGidTypeMetaRoceUdp ? 0u : entry.ndev_ifindex;
+  return ChannelKey{localAddr, resolvedGidType, ifindex};
+}
+
 uint16_t SendChannelPool::selectChannelId(
     const folly::IPAddress& localAddr,
     const ibv_gid_entry& entry) {
+  const ChannelKey key = makeChannelKey(localAddr, entry);
   // Channel creation/selection can run concurrently (verbs-thread setup vs
   // retx-timer repath), so serialize the whole check-then-create/select.
   auto assignment = channelAssignment_.lock();
   if (hasRoomForChannel(assignment)) {
-    return createChannelWithLocalAddr(assignment, localAddr, entry);
+    return createChannelWithLocalAddr(assignment, key, entry);
   }
-  return selectNextChannelId(findAddressChannels(assignment, localAddr));
+  return selectNextChannelId(findAddressChannels(assignment, key));
+}
+
+std::optional<uint16_t> SendChannelPool::trySelectChannelId(
+    const folly::IPAddress& localAddr,
+    const ibv_gid_entry& entry) {
+  const ChannelKey key = makeChannelKey(localAddr, entry);
+  auto assignment = channelAssignment_.lock();
+  if (auto* const existing = findAddressChannelsOrNull(assignment, key)) {
+    return selectNextChannelId(*existing);
+  }
+  if (!hasRoomForChannel(assignment)) {
+    LOG_FIRST_N(WARNING, 10)
+        << "No send channel available for " << localAddr << " (gid_type "
+        << key.resolvedGidType << ", ifindex " << entry.ndev_ifindex
+        << ") and pool is at capacity";
+    return std::nullopt;
+  }
+  try {
+    return createChannelWithLocalAddr(assignment, key, entry);
+  } catch (const std::exception& ex) {
+    LOG_FIRST_N(WARNING, 10) << "Unable to create send channel for "
+                             << localAddr << ": " << ex.what();
+    return std::nullopt;
+  }
 }
 
 void SendChannelPool::setMaxChannels(size_t maxChannels) {
@@ -73,7 +109,7 @@ bool SendChannelPool::hasRoomForChannel(
 folly::IPAddress SendChannelPool::getAddressFromChannelId(
     const uint16_t channelId) {
   auto assignment = channelAssignment_.lock();
-  return getAddressChannelsFromChannelId(assignment, channelId).localAddr;
+  return getAddressChannelsFromChannelId(assignment, channelId).key.localAddr;
 }
 
 uint16_t SendChannelPool::getAlternateChannel(const uint16_t channelId) {
@@ -100,8 +136,9 @@ uint16_t SendChannelPool::getAlternateChannelImpl(
     if (!hasRoomForChannel(assignment)) {
       return channelId;
     }
+    const auto key = byAddress.key;
     const auto gid = byAddress.firstGid;
-    return createChannelWithLocalAddr(assignment, byAddress.localAddr, gid);
+    return createChannelWithLocalAddr(assignment, key, gid);
   }
   uint16_t nextChannelId = selectNextChannelId(byAddress);
   if (nextChannelId == channelId) {
@@ -122,20 +159,24 @@ SendChannelPool::getAddressChannelsFromChannelId(
   return assignment->addressChannels[addressIdx];
 }
 
+SendChannelPool::AddressChannels* FOLLY_NULLABLE
+SendChannelPool::findAddressChannelsOrNull(
+    LockedChannelAssignment& assignment,
+    const ChannelKey& key) {
+  const auto it = std::ranges::find(
+      assignment->addressChannels, key, &AddressChannels::key);
+  return it == assignment->addressChannels.end() ? nullptr : &*it;
+}
+
 SendChannelPool::AddressChannels& SendChannelPool::findAddressChannels(
     LockedChannelAssignment& assignment,
-    const folly::IPAddress& localAddr) {
-  const auto it = std::ranges::find_if(
-      assignment->addressChannels,
-      [&localAddr](const AddressChannels& byAddress) {
-        return byAddress.localAddr == localAddr;
-      });
-  if (it == assignment->addressChannels.end()) {
-    throw std::length_error(
-        "No sockets available for address " + localAddr.str() +
-        " and no more sockets can be created.");
+    const ChannelKey& key) {
+  if (auto* const found = findAddressChannelsOrNull(assignment, key)) {
+    return *found;
   }
-  return *it;
+  throw std::length_error(
+      "No sockets available for address " + key.localAddr.str() +
+      " and no more sockets can be created.");
 }
 
 uint16_t SendChannelPool::selectNextChannelId(AddressChannels& byAddress) {
@@ -149,7 +190,7 @@ uint16_t SendChannelPool::selectNextChannelId(AddressChannels& byAddress) {
 
 uint16_t SendChannelPool::createChannelWithLocalAddr(
     LockedChannelAssignment& assignment,
-    folly::IPAddress localAddr,
+    const ChannelKey& key,
     const ibv_gid_entry& entry) {
   // The caller checked hasRoomForChannel() under this lock; channels_ is fixed
   // storage.
@@ -158,18 +199,15 @@ uint16_t SendChannelPool::createChannelWithLocalAddr(
   // the new entry's index; entries are never removed.
   const uint16_t channelId = assignment->channelCount;
   channels_[channelId] =
-      makeChannelPair(assignment->sourcePorts, localAddr, entry);
+      makeChannelPair(assignment->sourcePorts, key.localAddr, entry);
   ++assignment->channelCount;
-  const auto it = std::ranges::find_if(
-      assignment->addressChannels,
-      [&localAddr](const AddressChannels& byAddress) {
-        return byAddress.localAddr == localAddr;
-      });
+  const auto it = std::ranges::find(
+      assignment->addressChannels, key, &AddressChannels::key);
   if (it == assignment->addressChannels.end()) {
     assignment->addressIdxByChannel[channelId] =
         static_cast<uint16_t>(assignment->addressChannels.size());
     assignment->addressChannels.push_back(
-        AddressChannels{localAddr, entry, {channelId}, 0});
+        AddressChannels{key, entry, {channelId}, 0});
   } else {
     assignment->addressIdxByChannel[channelId] =
         static_cast<uint16_t>(it - assignment->addressChannels.begin());

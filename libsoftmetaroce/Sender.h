@@ -94,6 +94,12 @@ class Sender : public folly::NonCopyableNonMovable {
     return channelPool_.selectChannelId(localAddr, entry);
   }
 
+  [[nodiscard]] std::optional<uint16_t> trySelectSendChannelId(
+      const folly::IPAddress& localAddr,
+      const ibv_gid_entry& entry) {
+    return channelPool_.trySelectChannelId(localAddr, entry);
+  }
+
   // Lock-free hot path: delegates to SendChannelPool::getChannel().
   WireChannel* getSendSocket(uint16_t socketId, EgressPacket::Kind kind) {
     return channelPool_.getChannel(socketId, kind);

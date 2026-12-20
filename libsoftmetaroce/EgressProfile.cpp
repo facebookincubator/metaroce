@@ -164,6 +164,11 @@ EgressProfile EgressRegistry::getProfile(uint32_t gidType) const {
   return udpIt->second;
 }
 
+uint32_t EgressRegistry::resolveGidType(uint32_t gidType) const {
+  const auto profiles = profiles_.rlock();
+  return profiles->contains(gidType) ? gidType : kGidTypeMetaRoceUdp;
+}
+
 bool EgressRegistry::validateMtu(const ibv_gid_entry& entry, uint16_t mtu)
     const {
   return getProfile(entry.gid_type).validateMtu(entry, mtu);

@@ -3221,4 +3221,161 @@ TEST(SenderSendWaiterTest, ParallelSenderDrainsDataAndAckArbiters) {
   EXPECT_EQ(ackWrites.load(), 2u) << "ACK loop must emit all queued frames";
 }
 
+TEST(
+    SendChannelPoolTest,
+    TrySelectChannelIdReusesExistingChannelBeforeCreating) {
+  SourcePortRecorder ports;
+  auto baseMaker = ports.socketMaker();
+  bool failCreation = false;
+  size_t makerCalls = 0;
+  SendChannelPool pool(
+      [&failCreation, &makerCalls, baseMaker = std::move(baseMaker)](
+          folly::EventBase* evb) {
+        ++makerCalls;
+        if (failCreation) {
+          throw std::runtime_error("injected socket creation failure");
+        }
+        return baseMaker(evb);
+      },
+      /*parallelSend=*/false);
+  pool.setMaxChannels(4);
+
+  const folly::IPAddress addrA("fc00::1");
+  const folly::IPAddress addrB("fc00::2");
+  const folly::IPAddress addrC("fc00::3");
+  const ibv_gid_entry gid{};
+
+  const uint16_t idA = pool.selectChannelId(addrA, gid);
+  const size_t makerCallsAfterA = makerCalls;
+
+  failCreation = true;
+  EXPECT_EQ(pool.trySelectChannelId(addrA, gid), idA)
+      << "trySelectChannelId must reuse an already-bound channel on addrA even "
+         "below capacity when creating a new socket would fail";
+  EXPECT_EQ(makerCalls, makerCallsAfterA)
+      << "reusing an existing channel must not invoke the socket maker";
+  EXPECT_EQ(pool.trySelectChannelId(addrB, gid), std::nullopt)
+      << "creation failure on an unbound address must return nullopt without "
+         "throwing";
+
+  failCreation = false;
+  const auto createdB = pool.trySelectChannelId(addrB, gid);
+  ASSERT_TRUE(createdB.has_value())
+      << "unbound address must create a channel when capacity allows";
+  EXPECT_NE(*createdB, idA)
+      << "the newly bound channel on addrB must be distinct from addrA";
+  EXPECT_EQ(pool.getAddressFromChannelId(*createdB), addrB)
+      << "the newly bound channel must map to addrB";
+
+  pool.setMaxChannels(2);
+  EXPECT_EQ(pool.trySelectChannelId(addrC, gid), std::nullopt)
+      << "at capacity, an unbound address must return nullopt without throwing";
+}
+
+TEST(
+    SendChannelPoolTest,
+    TrySelectChannelIdDistinguishesProfilesAtSameAddress) {
+  constexpr uint32_t kProfileAGidType = 0xFFFF'FF10;
+  constexpr uint32_t kProfileBGidType = 0xFFFF'FF11;
+  static std::vector<std::pair<uint32_t, uint32_t>> createdProfiles;
+  static const bool registered = [] {
+    auto makeProfile = [](uint32_t gidType) {
+      auto profile = defaultEgressRegistry().getProfile(kGidTypeMetaRoceUdp);
+      profile.makeEncapsulation =
+          [gidType, makeEncapsulation = std::move(profile.makeEncapsulation)](
+              const ibv_gid_entry& entry) {
+            createdProfiles.emplace_back(gidType, entry.ndev_ifindex);
+            return makeEncapsulation(entry);
+          };
+      return defaultEgressRegistry().registerProfile(
+          gidType, std::move(profile));
+    };
+    return makeProfile(kProfileAGidType) && makeProfile(kProfileBGidType);
+  }();
+  ASSERT_TRUE(registered)
+      << "precondition: two distinct UDP profiles can observe GID entries";
+  createdProfiles.clear();
+
+  SourcePortRecorder ports;
+  SendChannelPool pool(ports.socketMaker(), /*parallelSend=*/false);
+  pool.setMaxChannels(4);
+
+  const folly::IPAddress sharedAddr("fc00::1");
+  const ibv_gid_entry gidA{.gid_type = kProfileAGidType, .ndev_ifindex = 1};
+  const ibv_gid_entry gidB{.gid_type = kProfileBGidType, .ndev_ifindex = 1};
+  const ibv_gid_entry gidAOtherIf{
+      .gid_type = kProfileAGidType, .ndev_ifindex = 2};
+
+  const uint16_t idA = pool.selectChannelId(sharedAddr, gidA);
+  createdProfiles.clear();
+
+  const auto idB = pool.trySelectChannelId(sharedAddr, gidB);
+  ASSERT_TRUE(idB.has_value())
+      << "a different gid_type at the same IP must create a matching channel "
+         "when capacity allows";
+  EXPECT_NE(*idB, idA)
+      << "trySelectChannelId must not reuse a channel from another gid_type at "
+         "the same IP";
+  EXPECT_THAT(
+      createdProfiles,
+      ElementsAre(
+          std::pair{kProfileBGidType, 1u}, std::pair{kProfileBGidType, 1u}))
+      << "both DATA and ACK channels must be built with profile B";
+
+  createdProfiles.clear();
+  const auto idAOtherIf = pool.trySelectChannelId(sharedAddr, gidAOtherIf);
+  ASSERT_TRUE(idAOtherIf.has_value())
+      << "a different ndev_ifindex at the same IP must create a matching "
+         "channel when capacity allows";
+  EXPECT_NE(*idAOtherIf, idA)
+      << "trySelectChannelId must not reuse a channel from another "
+         "ndev_ifindex at the same IP";
+  EXPECT_THAT(
+      createdProfiles,
+      ElementsAre(
+          std::pair{kProfileAGidType, 2u}, std::pair{kProfileAGidType, 2u}))
+      << "both DATA and ACK channels must be built with interface 2";
+
+  createdProfiles.clear();
+  EXPECT_EQ(pool.trySelectChannelId(sharedAddr, gidA), idA)
+      << "matching (localAddr, gid_type, ndev_ifindex) must reuse its bound "
+         "channel";
+  EXPECT_TRUE(createdProfiles.empty())
+      << "exact endpoint match must reuse without building another channel";
+
+  pool.setMaxChannels(3);
+  const ibv_gid_entry gidBOtherIf{
+      .gid_type = kProfileBGidType, .ndev_ifindex = 2};
+  EXPECT_THROW(pool.selectChannelId(sharedAddr, gidBOtherIf), std::length_error)
+      << "at capacity, selectChannelId must reject an unmatched profile and "
+         "interface at sharedAddr";
+  EXPECT_EQ(pool.trySelectChannelId(sharedAddr, gidBOtherIf), std::nullopt)
+      << "at capacity, trySelectChannelId must return nullopt for an unmatched "
+         "profile and interface at sharedAddr";
+}
+
+TEST(SendChannelPoolTest, BuiltInUdpReusesChannelAcrossDifferentIfindexes) {
+  SourcePortRecorder ports;
+  SendChannelPool pool(ports.socketMaker(), /*parallelSend=*/false);
+  pool.setMaxChannels(1);
+
+  const folly::IPAddress sharedAddr("fc00::1");
+  const ibv_gid_entry udpIf1{
+      .gid_type = kGidTypeMetaRoceUdp, .ndev_ifindex = 1};
+  const ibv_gid_entry udpIf2{
+      .gid_type = kGidTypeMetaRoceUdp, .ndev_ifindex = 2};
+  const ibv_gid_entry unknownFallbackIf3{.gid_type = 0, .ndev_ifindex = 3};
+
+  const uint16_t id = pool.selectChannelId(sharedAddr, udpIf1);
+  EXPECT_EQ(pool.selectChannelId(sharedAddr, udpIf2), id)
+      << "at capacity, built-in UDP setup must reuse the bound IP channel "
+         "across different ndev_ifindex values";
+  EXPECT_EQ(pool.trySelectChannelId(sharedAddr, udpIf2), id)
+      << "built-in UDP failover must reuse the bound IP channel across "
+         "different ndev_ifindex values";
+  EXPECT_EQ(pool.trySelectChannelId(sharedAddr, unknownFallbackIf3), id)
+      << "unregistered gid_type falling back to built-in UDP must share its "
+         "canonical IP channel";
+}
+
 } // namespace libsoftmetaroce

@@ -1127,6 +1127,48 @@ TEST_P(RtoRepathTest, RepathedRetransmissionsChargeEachFrameOnce) {
          "repath is not what this case covers";
 }
 
+TEST_P(RtoRepathTest, RtoFailoverReusesBoundChannelWhenNewSocketCreationFails) {
+  testQp = makeQp(distinctPairs(2), /*qpNum=*/8, /*numFlows=*/2);
+  auto* const flow0 = testQp->getTxFlowById(0);
+  auto* const flow1 = testQp->getTxFlowById(1);
+  ASSERT_NE(flow0, nullptr);
+  ASSERT_NE(flow1, nullptr);
+  ASSERT_EQ(flow0->getRemoteAddr(), remotes[0])
+      << "precondition: flow 0 starts on pair 0";
+  ASSERT_EQ(flow1->getRemoteAddr(), remotes[1])
+      << "precondition: flow 1 starts on pair 1 and binds a channel on local 1";
+  const uint16_t boundLocal1Socket = flow1->getSocketId();
+
+  ASSERT_TRUE(sendFrames(1, /*numFlows=*/1))
+      << "precondition: one outstanding frame on flow 0 arms its RTO timer";
+
+  // Reach the threshold (2 RTOs) so local 0 creates its alternate entropy
+  // socket before injecting creation failure on the pair-failover RTO (3rd).
+  ASSERT_TRUE(advanceTimeouts(2))
+      << "precondition: flow 0 reaches the RTO repath threshold";
+  ASSERT_TRUE(flow0->getNextPacketToSend())
+      << "precondition: threshold RTO emits with rotated source port on local 0";
+
+  const size_t creationsBefore = socketCreations;
+  failNextSocketCreation = true;
+  ASSERT_TRUE(advanceTimeouts(1))
+      << "third RTO must fire to trigger port-pair failover";
+  auto packet = flow0->getNextPacketToSend();
+  ASSERT_TRUE(packet && packet->packet)
+      << "flow 0 must emit on the failover port pair";
+  EXPECT_EQ(packet->remoteAddr, remotes[1])
+      << "RTO port-pair failover must move onto pair 1 even when new socket "
+         "creation would fail";
+  EXPECT_EQ(flow0->getSocketId(), boundLocal1Socket)
+      << "RTO port-pair failover must reuse the channel already bound on "
+         "local 1";
+  EXPECT_EQ(socketCreations, creationsBefore)
+      << "reusing an existing channel on local 1 must not create another "
+         "socket";
+  EXPECT_EQ(socketCreationFailures, 0u)
+      << "reusing an existing channel must not attempt a failing socket bind";
+}
+
 INSTANTIATE_TEST_SUITE_P(OwnershipModes, RtoRepathTest, Bool());
 
 } // namespace libsoftmetaroce

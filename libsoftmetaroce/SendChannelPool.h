@@ -32,6 +32,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -66,9 +67,19 @@ class SendChannelPool : public folly::NonCopyableNonMovable {
   // [1, kMaxChannels]). Takes effect for subsequent allocations.
   void setMaxChannels(size_t maxChannels);
 
-  // Creates a pair while capacity allows; otherwise reuses the next pair on
-  // localAddr in round-robin order.
+  // Creates a pair while capacity allows; at capacity, reuses the next pair
+  // matching localAddr and entry's resolved profile (and ndev_ifindex outside
+  // the built-in UDP profile) in round-robin order, or throws std::length_error
+  // if none exists.
   uint16_t selectChannelId(
+      const folly::IPAddress& localAddr,
+      const ibv_gid_entry& entry);
+
+  // Reuses an existing channel matching localAddr and entry's resolved profile
+  // (and ndev_ifindex outside the built-in UDP profile) when one is bound;
+  // otherwise creates a pair if capacity allows, returning std::nullopt without
+  // throwing at capacity or when channel creation fails.
+  [[nodiscard]] std::optional<uint16_t> trySelectChannelId(
       const folly::IPAddress& localAddr,
       const ibv_gid_entry& entry);
 
@@ -109,8 +120,17 @@ class SendChannelPool : public folly::NonCopyableNonMovable {
   }
 
  private:
-  struct AddressChannels {
+  // Endpoint key for channel reuse; ifindex is canonicalized to 0 for the
+  // built-in UDP profile, which ignores ndev_ifindex.
+  struct ChannelKey {
     folly::IPAddress localAddr;
+    uint32_t resolvedGidType;
+    uint32_t ifindex;
+    bool operator==(const ChannelKey&) const = default;
+  };
+
+  struct AddressChannels {
+    ChannelKey key;
     // The first pair's GID is used to create an alternate while it is alone.
     ibv_gid_entry firstGid;
     std::vector<uint16_t> channelIds;
@@ -151,9 +171,17 @@ class SendChannelPool : public folly::NonCopyableNonMovable {
       LockedChannelAssignment& assignment,
       uint16_t channelId);
 
+  static ChannelKey makeChannelKey(
+      const folly::IPAddress& localAddr,
+      const ibv_gid_entry& entry);
+
+  static AddressChannels* FOLLY_NULLABLE findAddressChannelsOrNull(
+      LockedChannelAssignment& assignment,
+      const ChannelKey& key);
+
   static AddressChannels& findAddressChannels(
       LockedChannelAssignment& assignment,
-      const folly::IPAddress& localAddr);
+      const ChannelKey& key);
 
   static uint16_t selectNextChannelId(AddressChannels& byAddress);
 
@@ -167,7 +195,7 @@ class SendChannelPool : public folly::NonCopyableNonMovable {
    */
   uint16_t createChannelWithLocalAddr(
       LockedChannelAssignment& assignment,
-      folly::IPAddress localAddr,
+      const ChannelKey& key,
       const ibv_gid_entry& entry);
 
   PerCosChannels makeChannelPair(

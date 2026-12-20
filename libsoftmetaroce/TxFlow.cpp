@@ -1944,16 +1944,12 @@ void TxFlow::tryMoveToFailoverPortPair(uint32_t priorMoves) {
   const auto& newPair = qp_.portPairs_.at(newPairIdx);
   if (newPair.localPortIdx != oldPair.localPortIdx) {
     const auto& newLocalPort = qp_.localPorts_.at(newPair.localPortIdx);
-    try {
-      socketId_ = qp_.getSender().selectSendChannelId(
-          newLocalPort.addr, newLocalPort.gid);
-    } catch (const std::exception& ex) {
-      LOG_FIRST_N(WARNING, 10)
-          << "QP " << qp_.getLocalQpNum() << " flow " << flowId_
-          << ": could not acquire a socket for RTO pair " << newPairIdx << ": "
-          << ex.what();
+    const auto selected = qp_.getSender().trySelectSendChannelId(
+        newLocalPort.addr, newLocalPort.gid);
+    if (!selected.has_value()) {
       return;
     }
+    socketId_ = *selected;
   }
   portPairIdx_ = newPairIdx;
   LOG(INFO) << "QP " << qp_.getLocalQpNum() << " flow " << flowId_
@@ -2084,15 +2080,12 @@ void TxFlow::maybeFailoverPort() {
   const auto& newPair = qp_.portPairs_.at(newPairIdx);
   if (newPair.localPortIdx != pair.localPortIdx) {
     const auto& newLocalPort = qp_.localPorts_.at(newPair.localPortIdx);
-    try {
-      socketId_ = qp_.getSender().selectSendChannelId(
-          newLocalPort.addr, newLocalPort.gid);
-    } catch (const std::exception& ex) {
-      VLOG(2) << "QP " << qp_.getLocalQpNum() << " flow " << flowId_
-              << ": unable to acquire socket for APS failover to pair "
-              << newPairIdx << ": " << ex.what();
+    const auto selected = qp_.getSender().trySelectSendChannelId(
+        newLocalPort.addr, newLocalPort.gid);
+    if (!selected.has_value()) {
       return;
     }
+    socketId_ = *selected;
   }
   portPairIdx_ = newPairIdx;
   LOG(INFO) << "QP " << qp_.getLocalQpNum() << " flow " << flowId_

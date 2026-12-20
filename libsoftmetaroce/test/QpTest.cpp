@@ -13623,6 +13623,79 @@ TEST_F(QpTest, FiniteCapRtoWithPendingLocalDropRetriesOldestLostFsn) {
   Mock::VerifyAndClearExpectations(mockCc);
 }
 
+TEST_F(QpTest, TxFlowFailoverReusesBoundChannelWhenNewSocketCreationFails) {
+  ScopedSuppressedTxTimers suppressTimers;
+  const auto local0 = folly::IPAddress("fc00::1");
+  const auto local1 = folly::IPAddress("fc00::2");
+  const auto remote0 = folly::IPAddress("fc00::101");
+  const auto remote1 = folly::IPAddress("fc00::102");
+  const auto entry = makeUdpEntry();
+
+  std::atomic<uint16_t> localAps{0x3};
+  Qp multiQp{
+      30,
+      retxTimer,
+      arbiter,
+      executor,
+      mrs,
+      &cq,
+      ibvQp,
+      nullptr,
+      false,
+      0,
+      kMaxQpWorkRequests,
+      kMaxQpWorkRequests,
+      nullptr,
+      {},
+      nullptr,
+      &localAps};
+  multiQp.setMtu(mtu);
+  multiQp.addPortPair(0, local0, entry, 0, remote0);
+  multiQp.addPortPair(1, local1, entry, 1, remote1);
+  createAlwaysSendingMockCongestionController(multiQp);
+
+  bool failSocketCreation = false;
+  LimitedTestSender sender(
+      arbiter,
+      [&failSocketCreation, maker = mockUDPSocketMaker](folly::EventBase* evb) {
+        if (failSocketCreation) {
+          throw std::runtime_error("injected socket creation failure");
+        }
+        return maker(evb);
+      });
+  sender.setLimitNumSockets(8);
+  multiQp.setupFlows(2, 0, sender);
+
+  TxFlow* const flow0 = multiQp.getTxFlowById(0);
+  TxFlow* const flow1 = multiQp.getTxFlowById(1);
+  ASSERT_NE(flow0, nullptr);
+  ASSERT_NE(flow1, nullptr);
+  const bool flow0OnLocal0 = flow0->getRemoteAddr() == remote0;
+  TxFlow* const downFlow = flow0OnLocal0 ? flow0 : flow1;
+  TxFlow* const healthyFlow = flow0OnLocal0 ? flow1 : flow0;
+  const uint16_t healthySock = healthyFlow->getSocketId();
+
+  failSocketCreation = true;
+  localAps.store(0x2, std::memory_order_relaxed);
+
+  auto payload = std::make_unique<char[]>(mtu);
+  ASSERT_NE(
+      postWqeHelper(
+          &multiQp,
+          {.workType = Wqe::WorkType::kSend,
+           .msgSizeBytes = mtu,
+           .address = payload.get()}),
+      nullptr);
+  auto egress = downFlow->getNextPacketToSend();
+  ASSERT_TRUE(egress && egress->packet)
+      << "precondition: send emits on the failed-over flow";
+  EXPECT_EQ(egress->remoteAddr, remote1)
+      << "failover must move off down local0 onto healthy local1 even when new "
+         "socket creation fails";
+  EXPECT_EQ(downFlow->getSocketId(), healthySock)
+      << "failover must reuse the channel already bound on local1";
+}
+
 /*
  * An ack covers frames from every tag sharing the flow, so it is not filtered
  * by the tag it happens to carry. A failing tag's frames need it: acknowledged
