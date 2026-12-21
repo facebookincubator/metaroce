@@ -1070,22 +1070,24 @@ void TxFlow::processAckPacket(const AckHeader& ack, uint32_t nowNs) {
   }
 
   if (!before(ack.getCumulativeFsn(), txState_.sndNxt)) {
-    LOG(WARNING) << "discarding impossible ack";
+    LOG(WARNING) << "discarding ack on flow " << flowId_ << ": cumulative fsn "
+                 << ack.getCumulativeFsn()
+                 << " is at or after the next transmit fsn " << txState_.sndNxt;
     return;
   }
 
   if (before(ack.getMaxRcvdFsn(), ack.getCumulativeFsn())) {
-    LOG(WARNING) << "discarding invalid ack";
+    LOG(WARNING) << "discarding ack on flow " << flowId_ << ": max fsn "
+                 << ack.getMaxRcvdFsn() << " precedes cumulative fsn "
+                 << ack.getCumulativeFsn();
     return;
   }
 
-  // Discard malicious or buggy acks where max is impossibly large
-  // (receiver claims to have received packets we haven't sent yet)
   if (!before(ack.getMaxRcvdFsn(), txState_.sndNxt)) {
-    LOG_FIRST_N(ERROR, 5)
-        << "POTENTIAL MALFUNCTION! Discarding malicious packet. Receiver is claiming to have received "
-        << ack.getMaxRcvdFsn() << " on flow " << flowId_
-        << " even though snd nxt is " << txState_.sndNxt;
+    LOG_FIRST_N(ERROR, 5) << "discarding ack on flow " << flowId_
+                          << ": max fsn " << ack.getMaxRcvdFsn()
+                          << " is at or after the next transmit fsn "
+                          << txState_.sndNxt;
     return;
   }
 
