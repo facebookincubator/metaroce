@@ -2025,9 +2025,9 @@ int MetaRoceVerbs::ibv_modify_qp(
       return withErrno(logUnexpectedFailure("ibv_modify_qp addPortPair"));
     }
 
-    LOG(INFO) << "Added port pair with remote addr " << remoteAddr.str()
-              << " and local gid idx " << (int)sgid_index << " ("
-              << localAddr.str() << ") to QP " << qpNum;
+    VLOG(1) << "Added port pair with remote addr " << remoteAddr.str()
+            << " and local gid idx " << (int)sgid_index << " ("
+            << localAddr.str() << ") to QP " << qpNum;
     tag.setServiceLevel(serviceLevel);
   }
   if (attr_mask & IBV_QP_DEST_QPN) {
@@ -2182,9 +2182,8 @@ int MetaRoceVerbs::ibv_modify_qp(
           return withErrno(ENOSPC);
         }
 
-        LOG(INFO) << "Setup flows for QP " << qpAndTagToQp(ibvqp->qp_num)
-                  << " with " << qp->getLocalAddrs().size()
-                  << " local addresses";
+        VLOG(1) << "Setup flows for QP " << qpAndTagToQp(ibvqp->qp_num)
+                << " with " << qp->getLocalAddrs().size() << " local addresses";
         qp->startProcessingWqes();
       }
       // Ordered before the state commits, since a Tag can post a send as soon
@@ -2647,8 +2646,8 @@ struct ibv_qp* FOLLY_NULLABLE MetaRoceVerbs::ibv_create_qp_ex(
   freeIbvQp.dismiss();
   releaseSharedReceiveQueue.dismiss();
   containLogFailure([&] {
-    LOG(INFO) << "Added Tag: " << (uint32_t)qpAndTagToTag(addedQp.qp_num)
-              << " to QP: " << qpAndTagToQp(addedQp.qp_num);
+    VLOG(1) << "Added Tag: " << (uint32_t)qpAndTagToTag(addedQp.qp_num)
+            << " to QP: " << qpAndTagToQp(addedQp.qp_num);
   });
   publishTagConfig(
       {.localQpNum = qpNum,
