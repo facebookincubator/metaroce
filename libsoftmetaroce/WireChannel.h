@@ -44,6 +44,8 @@ DECLARE_string(libsoftmetaroce_send);
 
 namespace libsoftmetaroce {
 
+class EsunEncapsulation;
+
 class WireChannel : private DatagramSocket::ReadHandler {
  public:
   // Primary constructor: takes a DatagramSocket directly.
@@ -225,6 +227,7 @@ class WireChannel : private DatagramSocket::ReadHandler {
   std::unique_ptr<Encapsulation> encapsulation_;
   std::unique_ptr<Codec> codec_;
   RawEncapsulation* rawEncap_{nullptr};
+  EsunEncapsulation* esunEncap_{nullptr};
   std::unique_ptr<DatagramSocket> datagramSocket_;
   std::unique_ptr<folly::IOBuf> recvBuffer_;
   // Non-null only in parallel send; serializes this socket's cmsg-set + write.

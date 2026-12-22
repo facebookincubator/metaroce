@@ -74,6 +74,18 @@ class EsunEncapsulationTest : public ::testing::Test {
     return buffer;
   }
 
+  std::unique_ptr<folly::IOBuf> frameWithLabel(
+      std::string_view payload,
+      std::optional<uint32_t> icrc,
+      uint16_t flowLabel) {
+    folly::IOBufQueue queue{folly::IOBufQueue::cacheChainLength()};
+    queue.append(folly::IOBuf::copyBuffer(payload));
+    encapsulation_.frameOutgoingWithLabel(queue, icrc, flowLabel);
+    auto buffer = queue.move();
+    buffer->coalesce();
+    return buffer;
+  }
+
   folly::MacAddress srcMac_{"00:11:22:33:44:55"};
   folly::MacAddress dstMac_{"66:77:88:99:aa:bb"};
   EsunEncapsulation encapsulation_{srcMac_, dstMac_, testHeader()};
@@ -259,6 +271,63 @@ TEST_F(EsunEncapsulationTest, IcrcCoversThePduAndMinimumFramePadding) {
     EXPECT_EQ(Icrc::computeICRC(cursor), Icrc::kExpectedIcrcValue)
         << "the mCRC must cover both the " << payloadSize
         << "-byte PDU and any zero padding before it";
+  }
+}
+
+TEST_F(EsunEncapsulationTest, SuppliedLabelsPreserveTemplateAndMcrc) {
+  const std::array<uint8_t, 4> configuredBytes{0x97, 0x12, 0x34, 0x9b};
+  auto encoded =
+      folly::IOBuf::copyBuffer(configuredBytes.data(), configuredBytes.size());
+  folly::io::Cursor configuredCursor(encoded.get());
+  encapsulation_ =
+      EsunEncapsulation(srcMac_, dstMac_, EsunHeader(configuredCursor));
+
+  for (const auto originalIcrc :
+       {std::optional<uint32_t>{}, std::optional<uint32_t>{0x89abcdef}}) {
+    const auto baseline = frame("pdu", originalIcrc);
+    for (const auto label : {uint16_t{0x5678}, uint16_t{0}}) {
+      SCOPED_TRACE(label);
+      auto framed = frameWithLabel("pdu", originalIcrc, label);
+      folly::io::Cursor cursor(framed.get());
+      cursor.skip(kEthernetHeaderSize);
+      const EsunHeader header(cursor);
+      EXPECT_TRUE(header.isFlowLabelValid())
+          << "the fabric must honor an explicitly supplied label, including zero";
+      EXPECT_EQ(header.flowLabel(), label)
+          << "ESUN framing must encode the supplied label unchanged";
+      EXPECT_EQ(
+          headerBytes(header),
+          (std::array<uint8_t, 4>{
+              0xb7,
+              static_cast<uint8_t>(label >> 8),
+              static_cast<uint8_t>(label),
+              0x9b}))
+          << "per-packet entropy must preserve every other encoded header bit";
+      ASSERT_EQ(framed->length(), baseline->length())
+          << "changing entropy must preserve the transport and padding sizes";
+      constexpr auto kOuterSize = kEthernetHeaderSize + EsunHeader::kSizeBytes;
+      EXPECT_EQ(
+          std::memcmp(
+              framed->data() + kOuterSize,
+              baseline->data() + kOuterSize,
+              framed->length() - kOuterSize),
+          0)
+          << "label changes must preserve PDU, padding, and computed or supplied mCRC";
+      EXPECT_EQ(headerBytes(encapsulation_.header()), configuredBytes)
+          << "one packet must not change the header shared by later sends";
+    }
+    const auto ordinary = frame("pdu", originalIcrc);
+    ASSERT_EQ(ordinary->length(), baseline->length())
+        << "ordinary framing must keep the configured framing size";
+    EXPECT_EQ(
+        std::memcmp(ordinary->data(), baseline->data(), baseline->length()), 0)
+        << "ordinary framing after a flow's frame must use the configured "
+           "template";
+    folly::io::Cursor ordinaryCursor(ordinary.get());
+    ordinaryCursor.skip(kEthernetHeaderSize);
+    EXPECT_EQ(headerBytes(EsunHeader(ordinaryCursor)), configuredBytes)
+        << "ordinary framing must keep the configured flow label and its "
+           "validity bit, unlike a flow whose label is zero";
   }
 }
 

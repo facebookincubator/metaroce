@@ -38,19 +38,23 @@
 #include <chrono>
 #include <functional>
 #include <optional>
+#include <set>
+#include <utility>
 
 using namespace testing;
 namespace libsoftmetaroce {
 
-std::unique_ptr<DataPacket> makeDataPacket() {
+std::unique_ptr<DataPacket> makeDataPacket(
+    uint16_t flowId = 0,
+    uint32_t sourceQp = 1) {
   auto base =
       BaseHeader::BaseHeaderBuilder()
           .setOpcode(
               BaseHeader::Opcode(BaseHeader::Opcode::OperationType::SEND))
           .setVersion(1)
-          .setFlowId(0)
+          .setFlowId(flowId)
           .setDstQp(1)
-          .setSrcQp(1)
+          .setSrcQp(sourceQp)
           .build();
   auto data = DataHeader::DataHeaderBuilder()
                   .setFsn(0)
@@ -403,6 +407,97 @@ TEST(WireChannelEsunTest, HeaderEcnOverridesSocketEcnBits) {
       << "the received frame's ECN should replace only the socket TOS low two "
          "bits, and should come from the frame rather than the receiving "
          "encapsulation's transmit configuration";
+}
+
+class WireChannelEsunEgressTest : public ::testing::Test {
+ protected:
+  void makeSocket(
+      folly::MacAddress srcMac = folly::MacAddress("02:00:00:00:00:01")) {
+    auto capturing = std::make_unique<CapturingDatagramSocket>();
+    captured_ = capturing.get();
+    socket_ = std::make_unique<WireChannel>(
+        &evb_,
+        std::move(capturing),
+        std::make_unique<EsunEncapsulation>(srcMac, folly::MacAddress()),
+        std::make_unique<MetaRoceCodec>());
+  }
+
+  EsunHeader header(size_t index) const {
+    folly::io::Cursor cursor(captured_->captured.at(index).data.get());
+    cursor.skip(kEthernetHeaderSize);
+    return EsunHeader(cursor);
+  }
+
+  const folly::SocketAddress destination_{
+      RawEncapsulation::linkLocalFromMac(
+          folly::MacAddress("02:00:00:00:00:02")),
+      0};
+  folly::EventBase evb_;
+  CapturingDatagramSocket* captured_{nullptr};
+  std::unique_ptr<WireChannel> socket_;
+};
+
+TEST_F(WireChannelEsunEgressTest, AdjacentQpsHaveDistinctStableFlowLabels) {
+  makeSocket();
+  for (int visit = 0; visit < 2; ++visit) {
+    for (const auto sourceQp : {2u, 3u}) {
+      for (uint16_t flowId = 0; flowId < 4; ++flowId) {
+        socket_->write(destination_, makeDataPacket(flowId, sourceQp));
+      }
+    }
+  }
+  ASSERT_EQ(captured_->captured.size(), 16u)
+      << "need both visits to compare the two QPs' labels";
+
+  std::set<uint16_t> labels;
+  for (size_t i = 0; i < 8; ++i) {
+    SCOPED_TRACE(i);
+    const auto first = header(i);
+    const auto repeated = header(i + 8);
+    EXPECT_TRUE(first.isFlowLabelValid() && repeated.isFlowLabelValid())
+        << "the fabric uses a label only when marked valid";
+    EXPECT_EQ(first.flowLabel(), repeated.flowLabel())
+        << "repeated sends must not change the flow's path entropy";
+    labels.insert(first.flowLabel());
+
+    folly::io::Cursor cursor(captured_->captured[i].data.get());
+    cursor.skip(kEthernetHeaderSize + EsunHeader::kSizeBytes);
+    const BaseHeader base(cursor);
+    EXPECT_EQ(base.getFlowId(), i % 4)
+        << "outer entropy must preserve the logical reliability identifier";
+  }
+  EXPECT_EQ(labels.size(), 8u)
+      << "adjacent QPs must not systematically alias on one MAC pair";
+}
+
+TEST_F(WireChannelEsunEgressTest, SourceMacDistinguishesIdenticalFlows) {
+  makeSocket();
+  socket_->write(destination_, makeDataPacket(/*flowId=*/0, /*sourceQp=*/2));
+  ASSERT_EQ(captured_->captured.size(), 1u)
+      << "need the first sender's frame to compare entropy";
+  const auto first = header(0);
+
+  makeSocket(folly::MacAddress("02:00:00:00:00:03"));
+  socket_->write(destination_, makeDataPacket(/*flowId=*/0, /*sourceQp=*/2));
+  ASSERT_EQ(captured_->captured.size(), 1u)
+      << "need the second sender's frame to compare entropy";
+  const auto second = header(0);
+  EXPECT_TRUE(first.isFlowLabelValid() && second.isFlowLabelValid())
+      << "the fabric uses a label only when marked valid";
+  EXPECT_NE(first.flowLabel(), second.flowLabel())
+      << "senders that reuse QP and flow numbers need distinct hash inputs";
+}
+
+TEST_F(WireChannelEsunEgressTest, RnrCancelCarriesAFlowLabel) {
+  makeSocket();
+  socket_->write(destination_, makeDataPacket());
+  socket_->write(destination_, makeRnrCancelPacket());
+  ASSERT_EQ(captured_->captured.size(), 2u)
+      << "need the data and control frames to compare their labels";
+  EXPECT_TRUE(header(1).isFlowLabelValid())
+      << "control packets need the valid bit to use label-based forwarding";
+  EXPECT_EQ(header(1).flowLabel(), header(0).flowLabel())
+      << "control and data with the same source QP and flow use the same label";
 }
 
 // A serialized RNR-cancel packet must parse back into an RnrCancelPacket;

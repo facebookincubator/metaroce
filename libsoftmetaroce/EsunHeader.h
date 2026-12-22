@@ -103,6 +103,11 @@ class EsunHeader {
   [[nodiscard]] constexpr uint16_t flowLabel() const noexcept {
     return static_cast<uint16_t>(encoded_[1] << 8 | encoded_[2]);
   }
+  void setFlowLabel(uint16_t label) noexcept {
+    encoded_[0] |= 0x20;
+    encoded_[1] = static_cast<uint8_t>(label >> 8);
+    encoded_[2] = static_cast<uint8_t>(label);
+  }
   [[nodiscard]] constexpr uint8_t ttl() const noexcept {
     return (encoded_[3] >> 4) & 0xf;
   }

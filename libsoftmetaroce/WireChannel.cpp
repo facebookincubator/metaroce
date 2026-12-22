@@ -16,9 +16,11 @@
 
 #include "libsoftmetaroce/WireChannel.h"
 #include <folly/ScopeGuard.h>
+#include <folly/hash/Hash.h>
 #include <folly/synchronization/RelaxedAtomic.h>
 #include <gflags/gflags.h>
 #include <libsoftmetaroce/Constants.h>
+#include <libsoftmetaroce/EsunEncapsulation.h>
 #include <libsoftmetaroce/UdpDatagramSocket.h>
 #include <libsoftmetaroce/UdpEncapsulation.h>
 #include <libsoftmetaroce/codec/MetaRoceCodec.h>
@@ -136,6 +138,17 @@ int systemDefaultSndBuf() {
 namespace libsoftmetaroce {
 namespace {
 
+uint16_t selectInitialEsunFlowLabel(
+    const folly::MacAddress& sourceMac,
+    uint32_t sourceQp,
+    uint16_t flowId) noexcept {
+  const auto qpBase = static_cast<uint16_t>(
+      folly::hash::hash_128_to_64(sourceMac.u64HBO(), sourceQp));
+  // An odd stride gives each flow in a QP a distinct 16-bit label.
+  constexpr uint32_t kFlowLabelStride = 0x9e37;
+  return static_cast<uint16_t>(qpBase + kFlowLabelStride * flowId);
+}
+
 constexpr uint8_t applyFramingEcn(
     uint8_t socketTos,
     std::optional<uint8_t> framingEcn) {
@@ -179,6 +192,7 @@ WireChannel::WireChannel(
 
 void WireChannel::initSendAndReceiveFns() {
   rawEncap_ = dynamic_cast<RawEncapsulation*>(encapsulation_.get());
+  esunEncap_ = dynamic_cast<EsunEncapsulation*>(encapsulation_.get());
 
   sendPacketFn_ = [this](
                       const folly::SocketAddress& address,
@@ -208,8 +222,16 @@ void WireChannel::initSendAndReceiveFns() {
     }
 
     // Add framing (mCRC for UDP, Ethernet header for direct L2, etc.)
-    size_t framingBytes =
-        encapsulation_->frameOutgoing(bufferQueue, originalIcrc);
+    size_t framingBytes;
+    if (esunEncap_) {
+      const auto& header = packet->getBaseHeader();
+      const auto flowLabel = selectInitialEsunFlowLabel(
+          esunEncap_->sourceMac(), header.getSrcQp(), header.getFlowId());
+      framingBytes = esunEncap_->frameOutgoingWithLabel(
+          bufferQueue, originalIcrc, flowLabel);
+    } else {
+      framingBytes = encapsulation_->frameOutgoing(bufferQueue, originalIcrc);
+    }
 
     if (batchSendMode_ == BatchSendMode::Gso) {
       // Batching runs only without a modifier, and the per-packet ECN value

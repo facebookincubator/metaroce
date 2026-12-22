@@ -42,6 +42,15 @@ class EsunEncapsulation : public RawEncapsulation {
       folly::IOBufQueue& bufferQueue,
       std::optional<uint32_t> originalIcrc) noexcept override;
 
+  size_t frameOutgoingWithLabel(
+      folly::IOBufQueue& bufferQueue,
+      std::optional<uint32_t> originalIcrc,
+      uint16_t flowLabel) const noexcept;
+
+  [[nodiscard]] folly::MacAddress sourceMac() const noexcept {
+    return srcMac_;
+  }
+
   void setClassOfService(uint8_t cos) noexcept override {
     header_.setClassOfService(cos);
   }
@@ -67,6 +76,11 @@ class EsunEncapsulation : public RawEncapsulation {
   }
 
  private:
+  size_t frameWithHeader(
+      folly::IOBufQueue& bufferQueue,
+      std::optional<uint32_t> originalIcrc,
+      const EsunHeader& header) const noexcept;
+
   folly::MacAddress dstMac_;
   folly::MacAddress srcMac_;
   uint16_t ethertype_;

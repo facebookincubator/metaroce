@@ -38,6 +38,22 @@ EsunEncapsulation::EsunEncapsulation(
 size_t EsunEncapsulation::frameOutgoing(
     folly::IOBufQueue& bufferQueue,
     std::optional<uint32_t> originalIcrc) noexcept {
+  return frameWithHeader(bufferQueue, originalIcrc, header_);
+}
+
+size_t EsunEncapsulation::frameOutgoingWithLabel(
+    folly::IOBufQueue& bufferQueue,
+    std::optional<uint32_t> originalIcrc,
+    uint16_t flowLabel) const noexcept {
+  auto header = header_;
+  header.setFlowLabel(flowLabel);
+  return frameWithHeader(bufferQueue, originalIcrc, header);
+}
+
+size_t EsunEncapsulation::frameWithHeader(
+    folly::IOBufQueue& bufferQueue,
+    std::optional<uint32_t> originalIcrc,
+    const EsunHeader& header) const noexcept {
   DCHECK(!bufferQueue.empty()) << "bufferQueue must hold the serialized packet";
   constexpr size_t kOuterSize = kEthernetHeaderSize + EsunHeader::kSizeBytes;
   const size_t unpaddedFrameSize =
@@ -63,7 +79,7 @@ size_t EsunEncapsulation::frameOutgoing(
   outerAppender.push(dstMac_.bytes(), folly::MacAddress::SIZE);
   outerAppender.push(srcMac_.bytes(), folly::MacAddress::SIZE);
   outerAppender.writeBE<uint16_t>(ethertype_);
-  header_.write(outerAppender);
+  header.write(outerAppender);
 
   auto outerBuffer = outerQueue.move();
   auto payload = bufferQueue.move();
