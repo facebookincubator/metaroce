@@ -483,7 +483,8 @@ std::optional<uint16_t> Tag::processReceiveWqe(
           .second;
   if (!numbered) {
     // Errored under the map lock, the same lock a concurrent post checks it
-    // on. TagSet::processWqes() publishes the transition after this returns.
+    // on. TagSet::processDequeuedWqe() publishes the transition after this
+    // returns.
     setErrorStateWithoutNotification();
     // Released before the retirement guard the flush takes, keeping the
     // semaphore -> guard -> map order.

@@ -365,6 +365,15 @@ struct SimulatedHost {
   }
 
   void connectTo(const folly::IPAddressV6& peerAddr, uint32_t peerQpNum) {
+    ASSERT_NO_FATAL_FAILURE(moveToInit())
+        << "precondition: a connected QP starts from INIT";
+    ASSERT_NO_FATAL_FAILURE(moveToRtr(peerAddr, peerQpNum))
+        << "precondition: a connected QP accepts the peer's data";
+    ASSERT_NO_FATAL_FAILURE(moveToRts())
+        << "precondition: a connected QP can send";
+  }
+
+  void moveToInit() {
     struct ibv_qp_attr initAttr{
         .qp_state = IBV_QPS_INIT,
         .port_num = 1,
@@ -372,7 +381,9 @@ struct SimulatedHost {
     ASSERT_EQ(
         verbs->ibv_modify_qp(qp, &initAttr, IBV_QP_STATE | IBV_QP_PORT), 0)
         << "precondition: QP transitions to INIT";
+  }
 
+  void moveToRtr(const folly::IPAddressV6& peerAddr, uint32_t peerQpNum) {
     struct ibv_qp_attr rtrAttr{
         .qp_state = IBV_QPS_RTR,
         .path_mtu = IBV_MTU_4096,
@@ -390,7 +401,9 @@ struct SimulatedHost {
             IBV_QP_STATE | IBV_QP_AV | IBV_QP_PATH_MTU | IBV_QP_DEST_QPN),
         0)
         << "precondition: QP transitions to RTR";
+  }
 
+  void moveToRts() {
     struct ibv_qp_attr rtsAttr{.qp_state = IBV_QPS_RTS};
     ASSERT_EQ(verbs->ibv_modify_qp(qp, &rtsAttr, IBV_QP_STATE), 0)
         << "precondition: QP transitions to RTS";
@@ -787,6 +800,67 @@ TEST(DirectDriveTest, OnLocalEgressDropReplaysFrameWithoutWaitingForRto) {
   EXPECT_EQ(wc.status, IBV_WC_SUCCESS)
       << "local-drop replay must deliver the send cleanly rather than flushing "
          "it in error";
+}
+
+TEST(DirectDriveTest, AReceivePostedBeforeRtrTakesDataArrivingAtTheRtrCommit) {
+  SimulatedHost senderHost("fc00::1");
+  SimulatedHost receiverHost("fc00::2");
+
+  ASSERT_NO_FATAL_FAILURE(senderHost.createResources())
+      << "precondition: the sender has a QP to send from";
+  ASSERT_NO_FATAL_FAILURE(receiverHost.createResources())
+      << "precondition: the receiver has a QP to receive on";
+  ASSERT_NO_FATAL_FAILURE(
+      senderHost.connectTo(receiverHost.address, receiverHost.qp->qp_num))
+      << "precondition: the sender can send to the receiver's QP";
+  ASSERT_NO_FATAL_FAILURE(senderHost.postSend(/*wrId=*/402))
+      << "precondition: the sender has a SEND to deliver";
+  senderHost.executor.drain();
+  ASSERT_FALSE(senderHost.outbox.empty())
+      << "precondition: the sender emits the SEND's data frames";
+
+  // The receiver's executor is drained only after the data is delivered, so
+  // the WQE processing that RTR starts has not run when the data arrives.
+  ASSERT_NO_FATAL_FAILURE(receiverHost.moveToInit())
+      << "precondition: the receiver's QP accepts receives in INIT";
+  ASSERT_NO_FATAL_FAILURE(receiverHost.postReceive(/*wrId=*/401))
+      << "precondition: the receive is posted before RTR";
+  ASSERT_NO_FATAL_FAILURE(
+      receiverHost.moveToRtr(senderHost.address, senderHost.qp->qp_num))
+      << "precondition: the RTR commit admits the sender's data";
+  while (!senderHost.outbox.empty()) {
+    CapturedFrame frame = std::move(senderHost.outbox.front());
+    senderHost.outbox.pop_front();
+    receiverHost.rxChannel->deliver(
+        std::make_unique<IngressPacket>(
+            std::move(frame.packet), frame.source, kEcnECT0));
+  }
+
+  receiverHost.executor.drain();
+  ASSERT_FALSE(receiverHost.outbox.empty())
+      << "precondition: the receiver replies to the SEND";
+  for (const CapturedFrame& reply : receiverHost.outbox) {
+    const auto* ack = dynamic_cast<const AckPacket*>(reply.packet.get());
+    if (ack == nullptr) {
+      continue;
+    }
+    const AckStatus status = ack->getAckHeader().getAckStatus();
+    EXPECT_NE(status, AckStatus::HRNR)
+        << "an HRNR backs the sender off for milliseconds though the queue "
+           "pair had reached RTR";
+    EXPECT_NE(status, AckStatus::BRNR)
+        << "a BRNR backs the sender off though the client had posted the "
+           "receive the SEND needs";
+  }
+
+  ibv_wc wc{};
+  ASSERT_EQ(receiverHost.verbs->ibv_poll_cq(receiverHost.cq, 1, &wc), 1)
+      << "a client that posts a receive before RTR expects data arriving as "
+         "soon as RTR commits to land in it";
+  EXPECT_EQ(wc.wr_id, 401u)
+      << "the SEND has to complete the receive the client posted before RTR";
+  EXPECT_EQ(wc.status, IBV_WC_SUCCESS)
+      << "the receive posted before RTR has to take the SEND cleanly";
 }
 
 } // namespace libsoftmetaroce

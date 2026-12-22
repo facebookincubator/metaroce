@@ -2184,6 +2184,9 @@ int MetaRoceVerbs::ibv_modify_qp(
 
         VLOG(1) << "Setup flows for QP " << qpAndTagToQp(ibvqp->qp_num)
                 << " with " << qp->getLocalAddrs().size() << " local addresses";
+        // Tags adopt the receives posted before RTR here, so data the queue
+        // pair accepts once RTR commits below finds them.
+        qp->processQueuedReceiveWqesBeforeRtr();
         qp->startProcessingWqes();
       }
       // Ordered before the state commits, since a Tag can post a send as soon

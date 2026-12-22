@@ -140,6 +140,10 @@ class TagSet {
   folly::coro::Task<void> processWqes(
       QpArbiterIface::ReadySignal& readySignal,
       uint16_t mtu);
+  // Runs on the calling thread. Call only before processWqes() starts.
+  void processQueuedReceiveWqesBeforeRtr(
+      QpArbiterIface::ReadySignal& readySignal,
+      uint16_t mtu);
   [[nodiscard]] int getNumPendingRWqes() const;
   [[nodiscard]] int getNumPendingWqes() const;
   [[nodiscard]] bool hasPendingWqes() const;
@@ -244,6 +248,12 @@ class TagSet {
       ibv_qp_state state,
       const StateLock& stateLockHeld) const;
   [[nodiscard]] bool takePendingStartupCancel(const StateLock& stateLockHeld);
+  void processDequeuedWqe(
+      std::unique_ptr<Wqe> wqe,
+      QpArbiterIface::ReadySignal& readySignal,
+      uint16_t mtu,
+      Tag::ScopedLock tagGuard);
+  void notifyWqePostWaiters();
   // Signals the arbiter; call after releasing stateLock_.
   void scheduleStartupRnrCancel();
   [[nodiscard]] std::optional<Tag::HeldWqe> peekNextWqe();

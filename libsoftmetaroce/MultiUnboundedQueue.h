@@ -107,7 +107,24 @@ class MultiUnboundedQueue {
 
     // Convert to scoped_lock to simplify unlocking.
     std::scoped_lock<folly::coro::Mutex> lock{std::adopt_lock, mutex_};
+    co_return dequeueLocked();
+  }
 
+  // Returns nullopt when every queue is empty. Should only be called by one
+  // thread at a time.
+  std::optional<std::pair<K, T>> tryDequeue() {
+    return withCoroMutexHeld(
+        mutex_, [this]() -> std::optional<std::pair<K, T>> {
+          if (readyQueueKeys_.empty() || !countSem_.try_wait()) {
+            return std::nullopt;
+          }
+          return dequeueLocked();
+        });
+  }
+
+ private:
+  // Expects mutex_ held, a ready queue, and its entry's count taken.
+  std::pair<K, T> dequeueLocked() {
     if (nextQueueKeyToSendOn_.has_value()) {
       // Pick the next queue to service according to strict round-robin based
       // on the natural ordering of the queue keys.
@@ -137,9 +154,10 @@ class MultiUnboundedQueue {
     if (queueIt->second->empty()) {
       readyQueueKeys_.erase(nextQueueKeyToSendOn_.value());
     }
-    co_return {keyUsed, std::move(val.value())};
+    return {keyUsed, std::move(val.value())};
   }
 
+ public:
   std::pair<K, T> dequeue() {
     return folly::coro::blockingWait(co_dequeue());
   }

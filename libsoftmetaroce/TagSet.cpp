@@ -246,12 +246,6 @@ folly::coro::Task<void> TagSet::processWqes(
   while (true) {
     co_await folly::coro::co_safe_point;
     auto [tagNum, wqe] = co_await wqeQueue_.co_dequeue();
-    bool hasSendableWork = false;
-    bool tagIsInError = false;
-    bool postErroredTheTag = false;
-    // Read before the post below moves the WQE away.
-    const uint32_t sendablePosnCount = wqe->getSendablePosnCount();
-    std::optional<uint16_t> maybeRnrCancelCsn;
     // A Tag lives in the set until the whole QP is torn down, so a WQE the
     // queue accepted still has one; at() says so by throwing if it does not.
     Tag& tag = at(tagNum);
@@ -286,58 +280,90 @@ folly::coro::Task<void> TagSet::processWqes(
     // Hold the tag across the post so that posting a wqe does not race a tag
     // error raised by a flow that owns the Tag. The client's own transition
     // owns no Tag; the flag it raises is what covers that one.
-    {
-      auto tagGuard = co_await tag.co_scopedLock();
-      const bool wasInError = tag.isInErrorState();
-      if (isReceiveWqe) {
-        std::unique_ptr<ReceiveWqe> receiveWqe(
-            static_cast<ReceiveWqe*>(wqe.release()));
-        maybeRnrCancelCsn =
-            tag.processReceiveWqe(std::move(receiveWqe), mtu, tagGuard);
-      } else {
-        // Release the retirement guard before posting; posting's error path may
-        // acquire it again.
-        {
-          auto retirementGuard = tag.lockForWqeRetirement();
-          tag.retireCompletedTxWqes(retirementGuard);
-        }
-        hasSendableWork = tag.processTransmitWqe(std::move(wqe), tagGuard);
-      }
-      if (hasSendableWork) {
-        // Under the same Tag hold as the post: a sweep that got in between
-        // would subtract these posns before this adds them, underflowing the
-        // unsent count the sender's rate hint reads.
-        unsentPosnCount_.fetch_add(
-            sendablePosnCount, std::memory_order_relaxed);
-      }
-      // Read under the guard the post was made beneath, so it reflects the
-      // state this post left behind rather than a later thread's.
-      tagIsInError = tag.isInErrorState();
-      // The one error transition with no owner to publish it. A tag already in
-      // error needs none: that post reported its own work as it was made.
-      postErroredTheTag = !wasInError && tagIsInError;
-    }
-    // Signals the arbiter, so it stays outside the Tag guard.
-    if (maybeRnrCancelCsn.has_value()) {
-      rnrCancelCallback_(tagNum, *maybeRnrCancelCsn);
-    }
-    if (postErroredTheTag) {
-      notifySenderTagEnteredError();
-    }
-    if (hasSendableWork || tagIsInError) {
-      // Signalled with the Tag guard dropped and no TagSet lock held: the
-      // arbiter waits on both to find WQEs, so signalling under either would
-      // close a cycle.
-      readySignal.postSignal();
-    }
+    processDequeuedWqe(
+        std::move(wqe), readySignal, mtu, co_await tag.co_scopedLock());
     // After the ready signal: a waiter that sees the count move drives the
     // arbiter next, so the QP must already be registered ready.
     if (co_await wqeQueue_.co_empty()) {
-      std::lock_guard<std::mutex> lock(postWqeCvMutex_);
-      postWqeCv_.notify_all();
+      notifyWqePostWaiters();
     }
   }
   co_return;
+}
+
+void TagSet::processQueuedReceiveWqesBeforeRtr(
+    QpArbiterIface::ReadySignal& readySignal,
+    uint16_t mtu) {
+  for (auto entry = wqeQueue_.tryDequeue(); entry.has_value();
+       entry = wqeQueue_.tryDequeue()) {
+    auto& [tagNum, wqe] = *entry;
+    processDequeuedWqe(
+        std::move(wqe), readySignal, mtu, at(tagNum).scopedLock());
+  }
+  if (wqeQueue_.empty()) {
+    notifyWqePostWaiters();
+  }
+}
+
+void TagSet::processDequeuedWqe(
+    std::unique_ptr<Wqe> wqe,
+    QpArbiterIface::ReadySignal& readySignal,
+    uint16_t mtu,
+    Tag::ScopedLock tagGuard) {
+  Tag& tag = tagGuard.tag();
+  bool hasSendableWork = false;
+  bool tagIsInError = false;
+  bool postErroredTheTag = false;
+  // Read before the post below moves the WQE away.
+  const uint32_t sendablePosnCount = wqe->getSendablePosnCount();
+  std::optional<uint16_t> maybeRnrCancelCsn;
+  {
+    const Tag::ScopedLock heldTag = std::move(tagGuard);
+    const bool wasInError = tag.isInErrorState();
+    if (wqe->getWorkType() == Wqe::WorkType::kReceive) {
+      std::unique_ptr<ReceiveWqe> receiveWqe(
+          static_cast<ReceiveWqe*>(wqe.release()));
+      maybeRnrCancelCsn =
+          tag.processReceiveWqe(std::move(receiveWqe), mtu, heldTag);
+    } else {
+      // Release the retirement guard before posting; posting's error path may
+      // acquire it again.
+      {
+        auto retirementGuard = tag.lockForWqeRetirement();
+        tag.retireCompletedTxWqes(retirementGuard);
+      }
+      hasSendableWork = tag.processTransmitWqe(std::move(wqe), heldTag);
+    }
+    if (hasSendableWork) {
+      // Under the same Tag hold as the post: a sweep that got in between
+      // would subtract these posns before this adds them, underflowing the
+      // unsent count the sender's rate hint reads.
+      unsentPosnCount_.fetch_add(sendablePosnCount, std::memory_order_relaxed);
+    }
+    // Read under the guard the post was made beneath, so it reflects the
+    // state this post left behind rather than a later thread's.
+    tagIsInError = tag.isInErrorState();
+    // The one error transition with no owner to publish it. A tag already in
+    // error needs none: that post reported its own work as it was made.
+    postErroredTheTag = !wasInError && tagIsInError;
+  }
+  // Signals the arbiter, so it stays outside the Tag guard.
+  if (maybeRnrCancelCsn.has_value()) {
+    rnrCancelCallback_(tag.getTagNum(), *maybeRnrCancelCsn);
+  }
+  if (postErroredTheTag) {
+    notifySenderTagEnteredError();
+  }
+  if (hasSendableWork || tagIsInError) {
+    // The arbiter takes the Tag guard and the TagSet lock to find WQEs, so
+    // signal with neither held to prevent a cycle.
+    readySignal.postSignal();
+  }
+}
+
+void TagSet::notifyWqePostWaiters() {
+  std::lock_guard<std::mutex> lock(postWqeCvMutex_);
+  postWqeCv_.notify_all();
 }
 
 [[nodiscard]] int TagSet::getNumPendingRWqes() const {

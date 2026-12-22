@@ -409,6 +409,11 @@ class Qp {
     co_await tagSet_.processWqes(readySignal(), mtu_);
   }
 
+  // Call only before startProcessingWqes().
+  void processQueuedReceiveWqesBeforeRtr() {
+    tagSet_.processQueuedReceiveWqesBeforeRtr(readySignal(), mtu_);
+  }
+
   [[nodiscard]] bool postWqe(uint8_t tagNum, std::unique_ptr<Wqe> wqe) {
     // Read before the post below moves the WQE away.
     Wqe& posted = *CHECK_NOTNULL(wqe.get());

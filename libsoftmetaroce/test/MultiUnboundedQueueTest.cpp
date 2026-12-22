@@ -16,7 +16,9 @@
 
 #include <chrono>
 #include <future>
+#include <optional>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <folly/coro/BlockingWait.h>
@@ -81,6 +83,34 @@ TEST_F(MultiUnboundedQueueTest, BasicEnqueueDequeue) {
   EXPECT_EQ(result.second, 42);
 
   EXPECT_TRUE(queue_->empty());
+}
+
+TEST_F(MultiUnboundedQueueTest, TryDequeueTakesInRotationAndReportsEmpty) {
+  queue_->addQueue(0);
+  queue_->addQueue(1);
+  EXPECT_FALSE(queue_->tryDequeue().has_value())
+      << "a caller that must not wait relies on an empty queue reporting "
+         "nothing rather than blocking";
+
+  queue_->enqueue(0, 1);
+  queue_->enqueue(0, 2);
+  queue_->enqueue(1, 3);
+  EXPECT_EQ(queue_->tryDequeue(), std::make_optional(std::make_pair(0, 1)))
+      << "the non-waiting dequeue serves the queues in the same rotation as "
+         "the blocking one";
+  EXPECT_EQ(queue_->tryDequeue(), std::make_optional(std::make_pair(1, 3)))
+      << "the rotation moves to the next queue after each dequeue";
+  EXPECT_EQ(queue_->tryDequeue(), std::make_optional(std::make_pair(0, 2)))
+      << "each queue keeps its own order";
+  EXPECT_FALSE(queue_->tryDequeue().has_value())
+      << "every entry has been taken, so nothing is left to report";
+
+  queue_->enqueue(1, 4);
+  EXPECT_EQ(queue_->dequeue(), std::make_pair(1, 4))
+      << "the blocking dequeue counts on the non-waiting one having taken "
+         "exactly one count per entry";
+  EXPECT_TRUE(queue_->empty())
+      << "every enqueued entry has been dequeued exactly once";
 }
 
 // Test dequeue from empty queue blocks (timeout test)
