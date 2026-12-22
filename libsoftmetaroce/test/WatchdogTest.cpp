@@ -305,19 +305,7 @@ TEST_F(WatchdogTest, WatchdogResetsOnAck) {
   sender = nullptr;
 }
 
-/*
- * Test that when every packet is ACKed with HRNR, after the watchdog interval
- * expires, the completion is raised with kWcRnrRetryExcErr.
- *
- * This test:
- * 1. Creates a QP with 1 path
- * 2. Posts 2 WQEs
- * 3. Responds to every packet with HRNR (Hard Receiver Not Ready)
- * 4. Waits for the watchdog to expire
- * 5. Verifies that the first WQE is completed with kWcRnrRetryExcErr
- *    (not kWcRetryExcErr) since we're in HRNR state
- */
-TEST_F(WatchdogTest, WatchdogExpiresWithHrnrReturnsRnrRetryExcErr) {
+TEST_F(WatchdogTest, HrnrWatchdogExpiryReportsTransportRetryExhaustion) {
   // Disable the send loop so no consumer thread reads hrnrState_ concurrently
   // with the HRNR backoff timer that the HRNR below schedules.
   auto sender =
@@ -370,18 +358,12 @@ TEST_F(WatchdogTest, WatchdogExpiresWithHrnrReturnsRnrRetryExcErr) {
   auto cqe2 = folly::coro::blockingWait(
       folly::coro::timeout(cq_.pollCq(), kTestTimeout));
 
-  // Verify completions
-  // We posted 2 WQEs, so we should have 2 completions:
-  // - 1 with kWcRnrRetryExcErr (the first WQE - RNR retry exceeded because
-  //   we're in HRNR state)
-  // - 1 with kWrFlushErr (the second WQE - flushed)
-  std::set<WorkCompletionStatus> expectedStatuses = {
-      kWcRnrRetryExcErr, kWrFlushErr};
-  std::set<WorkCompletionStatus> actualStatuses = {cqe1.status, cqe2.status};
+  const std::set<WorkCompletionStatus> expectedStatuses = {
+      kWcRetryExcErr, kWrFlushErr};
+  const std::set<WorkCompletionStatus> actualStatuses = {
+      cqe1.status, cqe2.status};
   EXPECT_EQ(actualStatuses, expectedStatuses)
-      << "Should have one kWcRnrRetryExcErr and one kWrFlushErr completion. "
-      << "Got: " << static_cast<int>(cqe1.status) << " and "
-      << static_cast<int>(cqe2.status);
+      << "an HRNR stall exhausts transport retries and flushes later work";
 
   // Verify work request IDs
   std::set<uint64_t> expectedWorkReqIds = {300, 301};

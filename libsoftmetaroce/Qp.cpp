@@ -1578,9 +1578,6 @@ void Qp::processWatchdogExpiry() {
   // work requests by raw pointer, so no thread may free one until the frames
   // it still holds are abandoned.
 
-  // Determine if we're in an RNR state (HRNR or BRNR not in NORMAL_TX)
-  bool isRnrState = (hrnrState_ != HrnrState::NORMAL_TX);
-
   // One: mark the work failing and error the tags. No work request is freed
   // here -- one with a frame in flight is not settled, so it does not retire.
   SenderWake tagErrorWake = SenderWake::NOT_NEEDED;
@@ -1596,8 +1593,8 @@ void Qp::processWatchdogExpiry() {
 
     // Every pending work request: the sweep abandons a frame only of one
     // already failing, and the flush below frees them all.
-    WorkCompletionStatus errorStatus =
-        (isRnrState || tagInBrnr) ? kWcRnrRetryExcErr : kWcRetryExcErr;
+    const WorkCompletionStatus errorStatus =
+        tagInBrnr ? kWcRnrRetryExcErr : kWcRetryExcErr;
     subtractUnsentPosns(tag.markPendingWqesFailing(errorStatus, tagGuard));
     tag.completeSettledFailedWqes(retirementGuard);
 
