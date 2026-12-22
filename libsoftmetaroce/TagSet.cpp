@@ -523,6 +523,13 @@ void TagSet::failWqesOfTagsInError() {
   }
 }
 
+bool TagSet::hasTagInInit() const {
+  StateLock stateHold(stateLock_);
+  return std::any_of(tags_.begin(), tags_.end(), [](const auto& tag) {
+    return loadQpState(tag->getIbvQp()) == IBV_QPS_INIT;
+  });
+}
+
 bool TagSet::allTagsInState(ibv_qp_state state) const {
   std::scoped_lock lock(stateLock_);
   return allTagsInState(state, lock);

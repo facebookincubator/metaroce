@@ -796,6 +796,51 @@ TEST_F(ReceiverTest, SendHrnrForMissingQp) {
   mockReceiver_->simulateReceivePacket(std::move(dataPacket), kEcnECT0);
 }
 
+TEST_F(ReceiverTest, InitQpSendsHrnrToTheIncomingSourceQp) {
+  qpNumToQp_.wlock()->clear();
+  ibvQpStorage.state = IBV_QPS_RESET;
+  auto qp = std::make_unique<Qp>(
+      dstQp, *retxTimer, *arbiter, executor, mrs, cq.get(), &ibvQpStorage);
+  qp->setIbvQpState(IBV_QPS_INIT);
+  ASSERT_EQ(ibvQpStorage.state, IBV_QPS_INIT)
+      << "precondition: the destination QP is in INIT";
+  const auto unconfiguredRemoteQp = qp->getRemoteQpNum();
+  auto* const initQp = qp.get();
+  qpNumToQp_.wlock()->emplace(dstQp, std::move(qp));
+
+  for (const auto configuredRemoteQp : {unconfiguredRemoteQp, srcQp + 1}) {
+    SCOPED_TRACE(configuredRemoteQp);
+    ASSERT_NE(configuredRemoteQp, srcQp)
+        << "precondition: the stored QP number differs from the initiator's";
+    initQp->setRemoteQpNum(configuredRemoteQp);
+
+    std::unique_ptr<folly::IOBuf> reply;
+    EXPECT_CALL(*mockSocket_, write(_, _))
+        .WillOnce([&reply](
+                      const folly::SocketAddress&,
+                      const std::unique_ptr<folly::IOBuf>& buf) {
+          reply = buf->clone();
+          return buf->computeChainDataLength();
+        });
+    mockReceiver_->simulateReceivePacket(
+        buildTestDataPacket(srcQp, dstQp, flowId, fsn, msn), kEcnECT0);
+
+    ASSERT_TRUE(reply) << "the initiator needs an HRNR to back off until RTR";
+    folly::io::Cursor cursor(reply.get());
+    const BaseHeader baseHeader(cursor);
+    ASSERT_TRUE(baseHeader.getOpcode().isAnAck())
+        << "an HRNR must be encoded as an ACK packet";
+    EXPECT_EQ(AckHeader(cursor).getAckStatus(), AckStatus::HRNR)
+        << "the reply must keep the send eligible for retry after bring-up";
+    EXPECT_EQ(baseHeader.getDstQp(), srcQp)
+        << "the HRNR must reach the QP that sent the data";
+    EXPECT_EQ(baseHeader.getSrcQp(), dstQp)
+        << "the initiator must recognize the HRNR as coming from its peer";
+  }
+  EXPECT_EQ(mockReceiver_->receiver().getSrcQpMismatchDiscardCount(), 0)
+      << "data that gets an HRNR is not discarded as a source-QP mismatch";
+}
+
 /*
  * Tests the NAK Flow ID Error mechanism when the receiver has a QP but
  * the flow ID in the incoming packet doesn't exist.
@@ -4646,6 +4691,7 @@ TEST_F(ReceiverTest, HrnrCancelOnBringUpEndToEnd) {
   noFlowsQp->setCongestionController(std::move(congestionController));
 
   auto* qpRawPtr = noFlowsQp.get();
+  qpRawPtr->setIbvQpState(IBV_QPS_INIT);
   qpNumToQp_.wlock()->emplace(noFlowsQpn, std::move(noFlowsQp));
 
   auto dataPacket =
@@ -4653,8 +4699,8 @@ TEST_F(ReceiverTest, HrnrCancelOnBringUpEndToEnd) {
 
   expectReplyStatus(
       AckStatus::HRNR,
-      "a queue pair that has not completed receive setup is not ready yet, "
-      "which the sender can recover from");
+      "a queue pair in INIT can reach RTR, so the sender must be able to "
+      "retry");
 
   mockReceiver_->simulateReceivePacket(std::move(dataPacket), kEcnECT0);
 
@@ -4663,7 +4709,6 @@ TEST_F(ReceiverTest, HrnrCancelOnBringUpEndToEnd) {
   EXPECT_EQ(qpRawPtr->getNextPacketToSend(), nullptr)
       << "no cancel leaves before RTR; setup alone must schedule none";
 
-  qpRawPtr->setIbvQpState(IBV_QPS_INIT);
   qpRawPtr->setIbvQpState(IBV_QPS_RTR);
 
   auto egressPacket = qpRawPtr->getNextPacketToSend();
@@ -4734,6 +4779,7 @@ TEST_F(ReceiverTest, HrnrAfterSetupFlowsBeforeRtrIsCancelledOnBringUp) {
   raceQp->setCongestionController(std::move(congestionController));
 
   auto* qpRawPtr = raceQp.get();
+  qpRawPtr->setIbvQpState(IBV_QPS_INIT);
   qpNumToQp_.wlock()->emplace(raceQpn, std::move(raceQp));
 
   LimitedTestSender raceMockSender(*arbiter, mockUDPSocketMaker);
@@ -4750,12 +4796,11 @@ TEST_F(ReceiverTest, HrnrAfterSetupFlowsBeforeRtrIsCancelledOnBringUp) {
         buildTestDataPacket(srcQp, raceQpn, /*flowId=*/0, fsn, msn), kEcnECT0);
   }
   EXPECT_EQ(replies, std::vector<AckStatus>(3, AckStatus::HRNR))
-      << "every packet arriving before RTR must get an HRNR";
+      << "an INIT QP must send HRNR even after building its flows";
   EXPECT_EQ(qpRawPtr->getNextPacketToSend(), nullptr)
       << "the cancel must wait for RTR publication, not be sent while the "
          "QP is still in INIT";
 
-  qpRawPtr->setIbvQpState(IBV_QPS_INIT);
   qpRawPtr->setIbvQpState(IBV_QPS_RTR);
   auto egressPacket = qpRawPtr->getNextPacketToSend();
   ASSERT_TRUE(egressPacket)
@@ -4837,6 +4882,7 @@ TEST_F(ReceiverTest, HrnrCancelWaitsForInFlightStartupHrnrReply) {
   delayedQp->setCongestionController(std::move(congestionController));
 
   auto* qpRawPtr = delayedQp.get();
+  qpRawPtr->setIbvQpState(IBV_QPS_INIT);
   qpNumToQp_.wlock()->emplace(delayedQpn, std::move(delayedQp));
 
   folly::Baton<> replyEntered;
@@ -4876,7 +4922,6 @@ TEST_F(ReceiverTest, HrnrCancelWaitsForInFlightStartupHrnrReply) {
 
   LimitedTestSender delayedSender(*arbiter, mockUDPSocketMaker);
   qpRawPtr->setupFlows(1, 1, delayedSender);
-  qpRawPtr->setIbvQpState(IBV_QPS_INIT);
   qpRawPtr->setIbvQpState(IBV_QPS_RTR);
 
   EXPECT_EQ(qpRawPtr->getNextPacketToSend(), nullptr)
@@ -4925,6 +4970,7 @@ TEST_F(ReceiverTest, StartupHrnrCompletingAfterErrorSchedulesNoCancel) {
   erroredQp->setCongestionController(std::move(congestionController));
 
   auto* qpRawPtr = erroredQp.get();
+  qpRawPtr->setIbvQpState(IBV_QPS_INIT);
   qpNumToQp_.wlock()->emplace(erroredQpn, std::move(erroredQp));
 
   folly::Baton<> replyEntered;
@@ -4954,7 +5000,6 @@ TEST_F(ReceiverTest, StartupHrnrCompletingAfterErrorSchedulesNoCancel) {
 
   LimitedTestSender erroredSender(*arbiter, mockUDPSocketMaker);
   qpRawPtr->setupFlows(1, 1, erroredSender);
-  qpRawPtr->setIbvQpState(IBV_QPS_INIT);
   qpRawPtr->setIbvQpState(IBV_QPS_RTR);
   qpRawPtr->setIbvQpState(IBV_QPS_ERR);
 
@@ -4966,67 +5011,34 @@ TEST_F(ReceiverTest, StartupHrnrCompletingAfterErrorSchedulesNoCancel) {
          "schedule an RNR-Cancel on an errored QP";
 }
 
-TEST_F(ReceiverTest, DataBeforeSetupWithErroredTagGetsHrnr) {
-  constexpr uint32_t errQpn = 795;
-  struct ibv_qp errIbvQp{};
-  auto errQp = std::make_unique<Qp>(
-      errQpn, *retxTimer, *arbiter, executor, mrs, cq.get(), &errIbvQp);
-  errQp->setMtu(4096);
-  errQp->addPortPair(
-      folly::IPAddress("fc00::1"), folly::IPAddress("fc00::101"));
-  errQp->setRemoteQpNum(srcQp);
+TEST_F(ReceiverTest, DataForResetOrPreRtrErrorQpGetsNoReply) {
+  qpNumToQp_.wlock()->clear();
+  ibvQpStorage.state = IBV_QPS_RESET;
+  auto qp = std::make_unique<Qp>(
+      dstQp, *retxTimer, *arbiter, executor, mrs, cq.get(), &ibvQpStorage);
+  auto* const preRtrQp = qp.get();
+  qpNumToQp_.wlock()->emplace(dstQp, std::move(qp));
 
-  auto congestionController =
-      std::make_unique<NiceMock<MockCongestionController>>();
-  ON_CALL(*congestionController, getAvailableWindowSize(_))
-      .WillByDefault(Return(100));
-  errQp->setCongestionController(std::move(congestionController));
-
-  auto* qpRawPtr = errQp.get();
-  qpNumToQp_.wlock()->emplace(errQpn, std::move(errQp));
-
-  qpRawPtr->setIbvQpState(IBV_QPS_ERR);
-  EXPECT_FALSE(qpRawPtr->hasCompletedReceiveSetup())
-      << "an error reached before setup completes must leave receive "
-         "setup incomplete, or the receiver would read flow tables that "
-         "were never built";
-
-  std::atomic<int> hrnrCount{0};
-  std::atomic<int> otherCount{0};
-  EXPECT_CALL(*mockSocket_, write(_, _))
-      .WillRepeatedly([&](const folly::SocketAddress&,
-                          const std::unique_ptr<folly::IOBuf>& buf) {
-        if (replyStatus(buf) == AckStatus::HRNR) {
-          hrnrCount.fetch_add(1, std::memory_order_relaxed);
-        } else {
-          otherCount.fetch_add(1, std::memory_order_relaxed);
-        }
-        return buf->computeChainDataLength();
-      });
+  std::vector<AckStatus> replies;
+  recordReplyStatuses(replies);
   mockReceiver_->simulateReceivePacket(
-      buildTestDataPacket(srcQp, errQpn, /*flowId=*/0, fsn, msn), kEcnECT0);
-  EXPECT_EQ(hrnrCount.load(std::memory_order_relaxed), 1)
-      << "data for an errored QP before setup must get HRNR, not an error "
-         "NAK for flows that were never built";
-  EXPECT_EQ(otherCount.load(std::memory_order_relaxed), 0)
-      << "no other reply may leave for a QP whose setup never completed";
-  EXPECT_EQ(qpRawPtr->getNextPacketToSend(), nullptr)
-      << "no cancel leaves for a QP that never reached RTR";
+      buildTestDataPacket(srcQp, dstQp, flowId, fsn, msn), kEcnECT0);
+  ASSERT_TRUE(replies.empty())
+      << "a QP in RESET has not started bring-up, so the sender must not "
+         "be asked to back off for it";
 
-  LimitedTestSender errMockSender(*arbiter, mockUDPSocketMaker);
-  qpRawPtr->setupFlows(1, 1, errMockSender);
-  qpRawPtr->setIbvQpState(IBV_QPS_RTR);
-  EXPECT_FALSE(qpRawPtr->hasCompletedReceiveSetup())
-      << "an RTR transition over errored Tags publishes no setup";
+  preRtrQp->setIbvQpState(IBV_QPS_INIT);
+  preRtrQp->setRemoteQpNum(srcQp);
+  preRtrQp->setIbvQpState(IBV_QPS_ERR);
+  ASSERT_EQ(ibvQpStorage.state, IBV_QPS_ERR)
+      << "precondition: the QP entered ERR from INIT";
   mockReceiver_->simulateReceivePacket(
-      buildTestDataPacket(srcQp, errQpn, /*flowId=*/0, fsn, msn), kEcnECT0);
-  EXPECT_EQ(hrnrCount.load(std::memory_order_relaxed), 2)
-      << "data must still get HRNR after a failed RTR transition over "
-         "errored Tags";
-  EXPECT_EQ(otherCount.load(std::memory_order_relaxed), 0)
-      << "no other reply may leave for a QP whose setup never completed";
-  EXPECT_EQ(qpRawPtr->getNextPacketToSend(), nullptr)
-      << "no cancel leaves for a QP that never reached RTR";
+      buildTestDataPacket(srcQp, dstQp, flowId, fsn, msn), kEcnECT0);
+  EXPECT_TRUE(replies.empty())
+      << "a QP that entered ERR before RTR cannot become ready, so the "
+         "sender must not be asked to wait for it";
+  EXPECT_EQ(preRtrQp->getNextPacketToSend(), nullptr)
+      << "a QP that never reached RTR must not send an RNR-Cancel";
 }
 
 TEST_F(ReceiverTest, DataAfterSetupWithErroredTagGetsOperationalErrorNak) {
@@ -5095,6 +5107,7 @@ TEST_F(ReceiverTest, HrnrCancelCarriesThePostedCsn) {
   noFlowsQp->setCongestionController(std::move(congestionController));
 
   auto* qpRawPtr = noFlowsQp.get();
+  qpRawPtr->setIbvQpState(IBV_QPS_INIT);
   qpNumToQp_.wlock()->emplace(noFlowsQpn, std::move(noFlowsQp));
 
   auto tag = qpRawPtr->getTag(kMetaRoceInitialTag);
@@ -5119,7 +5132,6 @@ TEST_F(ReceiverTest, HrnrCancelCarriesThePostedCsn) {
 
   LimitedTestSender hrnrMockSender(*arbiter, mockUDPSocketMaker);
   qpRawPtr->setupFlows(1, 1, hrnrMockSender);
-  qpRawPtr->setIbvQpState(IBV_QPS_INIT);
   qpRawPtr->setIbvQpState(IBV_QPS_RTR);
 
   auto egressPacket = qpRawPtr->getNextPacketToSend();

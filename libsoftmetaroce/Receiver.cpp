@@ -146,7 +146,20 @@ std::unique_ptr<Packet> Receiver::onQpPacket(
 
   const Packet& packet = *CHECK_NOTNULL(ingress.packet.get());
   const auto& rxBaseHeader = packet.getBaseHeader();
+  const auto& opcode = rxBaseHeader.getOpcode();
   const auto qpn = rxBaseHeader.getDstQp();
+  const bool isData = opcode.isData();
+  if (isData && !qp.hasCompletedReceiveSetup()) {
+    if (qp.hasTagInInit()) {
+      LOG_FIRST_N(INFO, 10)
+          << "qp: " << qpn << " is not ready to receive yet, sending HRNR.";
+      return makeHrnr(packet);
+    }
+    // RTR may be published while the receiver waits for the tag state lock.
+    if (!qp.hasCompletedReceiveSetup()) {
+      return nullptr;
+    }
+  }
   const uint32_t srcQp = rxBaseHeader.getSrcQp();
   const uint32_t expectedRemoteQp = qp.getRemoteQpNum();
   if (srcQp != expectedRemoteQp) {
@@ -158,10 +171,9 @@ std::unique_ptr<Packet> Receiver::onQpPacket(
   }
 
   std::unique_ptr<Packet> reply;
-  const auto& opcode = rxBaseHeader.getOpcode();
   if (opcode.isAnAck()) {
     onAck(qp, packet, recvGuard);
-  } else if (opcode.isData()) {
+  } else if (isData) {
     reply = onData(qp, ingress, recvGuard);
   } else if (opcode.isRnrCancel()) {
     onRnrCancel(qp, packet, recvGuard);
@@ -220,12 +232,6 @@ std::unique_ptr<AckPacket> Receiver::onData(
   const auto& rxBaseHeader = packet.getBaseHeader();
   const auto qpn = rxBaseHeader.getDstQp();
 
-  if (!qp.hasCompletedReceiveSetup()) {
-    // The QP has not reached RTR, so its flows may still be building.
-    LOG_FIRST_N(INFO, 10) << "qp: " << qpn
-                          << " is not ready to receive yet, sending HRNR.";
-    return makeHrnr(packet);
-  }
   RxFlow* rxFlow = qp.getRxFlowById(rxBaseHeader.getFlowId());
   if (!rxFlow) {
     const auto numRxFlows = static_cast<uint16_t>(qp.getNumRxFlows());

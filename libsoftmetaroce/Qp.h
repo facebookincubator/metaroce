@@ -344,6 +344,10 @@ class Qp {
     return tagSet_.hasCompletedReceiveSetup();
   }
 
+  [[nodiscard]] bool hasTagInInit() const {
+    return tagSet_.hasTagInInit();
+  }
+
   // Signals inline on an RTR cancel or error transition, so the caller must
   // not hold a Tag semaphore, sndCur or a TagSet lock.
   void setIbvQpState(ibv_qp_state state) {

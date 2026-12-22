@@ -160,6 +160,7 @@ class TagSet {
   [[nodiscard]] bool hasCompletedReceiveSetup() const {
     return receiveSetupComplete_.load(std::memory_order_acquire);
   }
+  [[nodiscard]] bool hasTagInInit() const;
 
   // Track the number of unsent POSNs across all WQEs in this TagSet.
   void addUnsentPosns(uint32_t count);
