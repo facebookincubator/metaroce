@@ -15,12 +15,25 @@
  */
 
 #include <folly/MapUtil.h>
+#include <gflags/gflags.h>
 #include <glog/logging.h>
 #include <libsoftmetaroce/ClockSource.h>
 #include <libsoftmetaroce/Constants.h>
 #include <libsoftmetaroce/PingController.h>
 #include <libsoftmetaroce/Receiver.h>
 #include <mutex>
+
+DEFINE_uint32(
+    libsoftmetaroce_hrnr_backoff_time_exp,
+    libsoftmetaroce::kHrnrBackoffTimeExp,
+    "Backoff time exponent advertised in HRNR replies (0-15).");
+
+static bool validateHrnrBackoffTimeExp(const char* /*name*/, uint32_t value) {
+  return value <= libsoftmetaroce::kMaxRnrBackoffTimeExp;
+}
+DEFINE_validator(
+    libsoftmetaroce_hrnr_backoff_time_exp,
+    &validateHrnrBackoffTimeExp);
 
 namespace libsoftmetaroce {
 
@@ -392,7 +405,11 @@ std::unique_ptr<AckPacket> Receiver::makeInvalidRequestNak(
 }
 
 std::unique_ptr<AckPacket> Receiver::makeHrnr(const Packet& packet) {
-  return makeNak(packet, AckStatus::HRNR, kHrnrBackoffTimeExp, std::nullopt);
+  return makeNak(
+      packet,
+      AckStatus::HRNR,
+      static_cast<uint8_t>(FLAGS_libsoftmetaroce_hrnr_backoff_time_exp),
+      std::nullopt);
 }
 
 std::unique_ptr<PingPacket> Receiver::makePingResponse(

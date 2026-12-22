@@ -84,6 +84,8 @@ static DatagramSocketWithModifier mockUDPSocketMaker(folly::EventBase* evb) {
 
 namespace {
 constexpr uint16_t kMetaRoceSendToPort = 0xace;
+constexpr char kHrnrBackoffTimeExpFlag[] =
+    "libsoftmetaroce_hrnr_backoff_time_exp";
 // Away from zero, so a case must use the base its receives were given.
 constexpr uint16_t kFixtureRxCsn = 101;
 // The two ingress UDP source ports the ACK source-port cases move between.
@@ -839,6 +841,63 @@ TEST_F(ReceiverTest, InitQpSendsHrnrToTheIncomingSourceQp) {
   }
   EXPECT_EQ(mockReceiver_->receiver().getSrcQpMismatchDiscardCount(), 0)
       << "data that gets an HRNR is not discarded as a source-QP mismatch";
+}
+
+TEST_F(ReceiverTest, HrnrRepliesAdvertiseConfiguredBackoff) {
+  gflags::FlagSaver flagSaver;
+  ASSERT_FALSE(
+      gflags::SetCommandLineOption(kHrnrBackoffTimeExpFlag, "5").empty())
+      << "precondition: the responder can be configured to advertise 160 us";
+  createReceiver();
+
+  qpNumToQp_.wlock()->clear();
+  ibvQpStorage.state = IBV_QPS_RESET;
+  auto qp = std::make_unique<Qp>(
+      dstQp, *retxTimer, *arbiter, executor, mrs, cq.get(), &ibvQpStorage);
+  qp->setIbvQpState(IBV_QPS_INIT);
+  qpNumToQp_.wlock()->emplace(dstQp, std::move(qp));
+
+  std::vector<std::unique_ptr<folly::IOBuf>> replies;
+  EXPECT_CALL(*mockSocket_, write(_, _))
+      .Times(2)
+      .WillRepeatedly([&replies](
+                          const folly::SocketAddress&,
+                          const std::unique_ptr<folly::IOBuf>& buf) {
+        replies.push_back(buf->clone());
+        return buf->computeChainDataLength();
+      });
+  mockReceiver_->simulateReceivePacket(
+      buildTestDataPacket(srcQp, dstQp, flowId, fsn, msn), kEcnECT0);
+  mockReceiver_->simulateReceivePacket(
+      buildTestDataPacket(srcQp, dstQp + 1, flowId, fsn, msn), kEcnECT0);
+
+  ASSERT_EQ(replies.size(), 2u)
+      << "both the INIT QP and the missing QP must elicit backoff replies";
+  for (const auto& reply : replies) {
+    folly::io::Cursor cursor(reply.get());
+    const BaseHeader baseHeader(cursor);
+    SCOPED_TRACE(baseHeader.getSrcQp());
+    ASSERT_TRUE(baseHeader.getOpcode().isAnAck())
+        << "an HRNR backoff must travel in an ACK packet";
+    const AckHeader ackHeader(cursor);
+    EXPECT_EQ(ackHeader.getAckStatus(), AckStatus::HRNR)
+        << "the peer can retry when its destination becomes ready";
+    EXPECT_EQ(ackHeader.getRnrBackoffTimeExp(), 5)
+        << "the peer must be told to wait for the configured duration";
+  }
+}
+
+TEST(ReceiverFlagsTest, HrnrBackoffExponentRejectsReservedValues) {
+  gflags::FlagSaver flagSaver;
+  EXPECT_FALSE(
+      gflags::SetCommandLineOption(kHrnrBackoffTimeExpFlag, "0").empty())
+      << "a responder can advertise zero backoff";
+  EXPECT_FALSE(
+      gflags::SetCommandLineOption(kHrnrBackoffTimeExpFlag, "15").empty())
+      << "a responder can advertise the largest defined backoff";
+  EXPECT_TRUE(
+      gflags::SetCommandLineOption(kHrnrBackoffTimeExpFlag, "16").empty())
+      << "a responder must not advertise a reserved backoff encoding";
 }
 
 /*
