@@ -350,6 +350,14 @@ std::optional<AckHeader> RxFlow::processNewDataPacket(
         return nakTagFailure(err);
       }
       wqe = tag->getReceiveWqe(opType, msn);
+      // A receive bound to a read with immediate reports on that read, so it
+      // takes no send's or write's payload.
+      if (wqe != nullptr &&
+          opType != BaseHeader::Opcode::OperationType::READ_IMM_P &&
+          wqe->isBoundToReadWithImm()) {
+        failTag = true;
+        return nakTagFailure(RequestValidationError::kInvalidRequest);
+      }
       tag->extendCdmsnTrackerIfNeeded(msn);
       brnrTriggered = wqe == nullptr && requiresReceive(opcode);
     }
@@ -585,15 +593,10 @@ std::optional<AckHeader> RxFlow::processNewDataPacket(
            "a frame truncated inside it is dropped in onDatagram before "
            "RxFlow runs";
     wqe->setImmediateData(packet.getImmData().value());
-    if (opType == BaseHeader::Opcode::OperationType::WRITE_IMM_P ||
-        opType == BaseHeader::Opcode::OperationType::READ_IMM_P) {
-      // Write reports RECV_RDMA_WITH_IMM; read-with-immediate reports
-      // IBV_WC_DRIVER1, so the responder can tell the two apart.
+    if (opType == BaseHeader::Opcode::OperationType::WRITE_IMM_P) {
       DCHECK(dynamic_cast<ReceiveWqe*>(wqe) != nullptr);
       static_cast<ReceiveWqe*>(wqe)->setIbvCompletionOpcode(
-          opType == BaseHeader::Opcode::OperationType::READ_IMM_P
-              ? IBV_WC_DRIVER1
-              : IBV_WC_RECV_RDMA_WITH_IMM);
+          IBV_WC_RECV_RDMA_WITH_IMM);
     }
   }
 
@@ -723,11 +726,8 @@ RequestValidationError RxFlow::ensureAndValidateWqe(
     }
   } else if (opcode.operationType() == OperationType::READ_IMM_P) {
     const ReadWritePacket& rwPacket = *CHECK_NOTNULL(readWritePacket);
-    // A read-with-immediate reports on a posted receive, but a plain READ
-    // on this msn would have created a virtual one: one message is not both.
-    if (const Wqe* boundWqe = tag.getReceiveWqe(opcode.operationType(), msn);
-        boundWqe != nullptr &&
-        boundWqe->getWorkType() != Wqe::WorkType::kReceive) {
+    // An msn another operation has bound is not a new read with immediate's.
+    if (tag.getReceiveWqe(opcode.operationType(), msn) != nullptr) {
       return RequestValidationError::kInvalidRequest;
     }
     // Binds a posted receive as a completion notification, not a scatter
@@ -739,10 +739,8 @@ RequestValidationError RxFlow::ensureAndValidateWqe(
       DCHECK(boundReceive->getWorkType() == Wqe::WorkType::kReceive)
           << "binding takes only posted receives, and a virtual WQE on this "
              "msn was rejected above";
-      // The completion reports the length of the read, not the posted size.
       static_cast<ReceiveWqe*>(boundReceive)
-          ->updateSizeForReadWithImm(
-              rwPacket.getReadWriteHeader().getMessageLength());
+          ->bindToReadWithImm(rwPacket.getReadWriteHeader().getMessageLength());
       int addrErr = 0;
       tag.createVirtualReadImmResponseWqeIfNeeded(
           msn,

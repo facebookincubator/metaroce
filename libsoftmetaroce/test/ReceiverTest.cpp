@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -1567,6 +1568,324 @@ TEST_F(ReceiverTest, AWriteThenWriteWithImmediateOnOneMsnIsRejected) {
       << "the responder must reject a requestor that describes one message two "
          "ways, rather than applying the immediate to the receive the first "
          "packet invented";
+}
+
+TEST_F(ReceiverTest, ASendOrWriteOnAReadWithImmediatesMsnIsRefused) {
+  constexpr uint32_t kMtu = 4096;
+  struct FollowOn {
+    const char* name;
+    BaseHeader::Opcode::OperationType opType;
+  };
+  constexpr std::array<FollowOn, 3> kFollowOns{{
+      {"SEND", BaseHeader::Opcode::OperationType::SEND},
+      {"WRITE", BaseHeader::Opcode::OperationType::WRITE},
+      {"WRITE_IMM_P", BaseHeader::Opcode::OperationType::WRITE_IMM_P},
+  }};
+
+  std::vector<char> readSource(kMtu, 0);
+  auto* readMr = mrs.reg_mr(
+      nullptr, readSource.data(), readSource.size(), IBV_ACCESS_REMOTE_READ);
+  ASSERT_NE(readMr, nullptr);
+  std::vector<char> writeTarget(kMtu, 0);
+  auto* writeMr = mrs.reg_mr(
+      nullptr,
+      writeTarget.data(),
+      writeTarget.size(),
+      IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE);
+  ASSERT_NE(writeMr, nullptr);
+  std::vector<char> payload(kMtu, '\xAA');
+
+  std::vector<AckStatus> replies;
+  recordReplyStatuses(replies);
+
+  for (const uint32_t receiveSize : {64u, 0u}) {
+    for (const FollowOn& followOn : kFollowOns) {
+      SCOPED_TRACE(
+          ::testing::Message()
+          << "a " << receiveSize << "-byte receive, then a " << followOn.name);
+      qpNumToQp_.wlock()->clear();
+      buildQp();
+      replies.clear();
+      std::vector<char> receiveAndBeyond(receiveSize + kMtu, 0);
+      postReceiveWqe(
+          receiveSize == 0 ? nullptr : receiveAndBeyond.data(), receiveSize);
+      auto* tag = qpNumToQp_.rlock()->at(dstQp)->getTag(kMetaRoceInitialTag);
+      ASSERT_NE(tag, nullptr);
+
+      mockReceiver_->simulateReceivePacket(
+          buildTestWritePacket(
+              srcQp,
+              dstQp,
+              flowId,
+              fsn,
+              msn,
+              reinterpret_cast<uint64_t>(readSource.data()),
+              readMr->rkey,
+              /*payload=*/nullptr,
+              /*length=*/0,
+              BaseHeader::Opcode::OperationType::READ_IMM_P,
+              /*posn=*/0,
+              /*maybeImmData=*/0xABCD,
+              /*messageLength=*/kMtu,
+              /*una=*/std::nullopt,
+              /*csn=*/kFixtureRxCsn),
+          kEcnECT0);
+      ASSERT_TRUE(replies.empty() && !tag->isInErrorState())
+          << "precondition: the responder accepts the read with immediate, "
+             "which binds the posted receive";
+
+      std::unique_ptr<DataPacket> followOnPacket =
+          followOn.opType == BaseHeader::Opcode::OperationType::SEND
+          ? buildTestDataPacket(
+                srcQp,
+                dstQp,
+                flowId,
+                fsn + 1,
+                msn,
+                kMetaRoceInitialTag,
+                /*posn=*/0,
+                payload.data(),
+                kMtu,
+                followOn.opType)
+          : buildTestWritePacket(
+                srcQp,
+                dstQp,
+                flowId,
+                fsn + 1,
+                msn,
+                reinterpret_cast<uint64_t>(writeTarget.data()),
+                writeMr->rkey,
+                payload.data(),
+                kMtu,
+                followOn.opType,
+                /*posn=*/0,
+                BaseHeader::Opcode(followOn.opType).hasImmData()
+                    ? std::optional<uint32_t>{0xABCD}
+                    : std::nullopt,
+                /*messageLength=*/std::nullopt,
+                /*una=*/std::nullopt,
+                /*csn=*/kFixtureRxCsn);
+      mockReceiver_->simulateReceivePacket(std::move(followOnPacket), kEcnECT0);
+
+      EXPECT_EQ(replies, std::vector<AckStatus>{AckStatus::NAK_INVALID_REQUEST})
+          << "the receive reports on the read, so the responder must reject "
+             "a send's or write's packet on the read's msn";
+      EXPECT_TRUE(tag->isInErrorState())
+          << "the responder must fail the tag, so the client learns from the "
+             "flushed receive that its message did not complete";
+      if (receiveSize != 0) {
+        EXPECT_TRUE(
+            std::all_of(
+                receiveAndBeyond.begin() + receiveSize,
+                receiveAndBeyond.end(),
+                [](char byte) { return byte == 0; }))
+            << "the responder must write no byte past the posted receive; "
+               "that memory belongs to the client, outside any region it "
+               "registered";
+      }
+    }
+  }
+}
+
+TEST_F(
+    ReceiverTest,
+    AReadWithImmediateOnAnotherReadWithImmediatesMsnIsRefused) {
+  constexpr uint32_t kMtu = 4096;
+  postReceiveWqe(/*buffer=*/nullptr, /*bufferSize=*/0);
+  std::vector<char> readSource(kMtu, 0);
+  auto* readMr = mrs.reg_mr(
+      nullptr, readSource.data(), readSource.size(), IBV_ACCESS_REMOTE_READ);
+  ASSERT_NE(readMr, nullptr);
+  auto* tag = qpNumToQp_.rlock()->at(dstQp)->getTag(kMetaRoceInitialTag);
+  ASSERT_NE(tag, nullptr);
+
+  std::vector<AckStatus> replies;
+  recordReplyStatuses(replies);
+
+  mockReceiver_->simulateReceivePacket(
+      buildTestWritePacket(
+          srcQp,
+          dstQp,
+          flowId,
+          fsn,
+          msn,
+          reinterpret_cast<uint64_t>(readSource.data()),
+          readMr->rkey,
+          /*payload=*/nullptr,
+          /*length=*/0,
+          BaseHeader::Opcode::OperationType::READ_IMM_P,
+          /*posn=*/0,
+          /*maybeImmData=*/0xABCD,
+          /*messageLength=*/kMtu,
+          /*una=*/std::nullopt,
+          /*csn=*/kFixtureRxCsn),
+      kEcnECT0);
+  ASSERT_TRUE(replies.empty() && !tag->isInErrorState())
+      << "precondition: the responder accepts the read with immediate, which "
+         "binds the posted receive";
+
+  mockReceiver_->simulateReceivePacket(
+      buildTestWritePacket(
+          srcQp,
+          dstQp,
+          flowId,
+          fsn + 1,
+          msn,
+          reinterpret_cast<uint64_t>(readSource.data()),
+          readMr->rkey,
+          /*payload=*/nullptr,
+          /*length=*/0,
+          BaseHeader::Opcode::OperationType::READ_IMM_P,
+          /*posn=*/0,
+          /*maybeImmData=*/0xABCD,
+          /*messageLength=*/kMtu,
+          /*una=*/std::nullopt,
+          /*csn=*/kFixtureRxCsn),
+      kEcnECT0);
+
+  EXPECT_EQ(replies, std::vector<AckStatus>{AckStatus::NAK_INVALID_REQUEST})
+      << "the msn already belongs to the first read with immediate, so the "
+         "requester learns the second one is refused";
+  EXPECT_TRUE(tag->isInErrorState())
+      << "the responder must fail the tag rather than give the first read "
+         "with immediate's receive to a second one";
+}
+
+TEST_F(
+    ReceiverTest,
+    AReadWithImmediateOnASendOrWriteWithImmediatesMsnIsRefused) {
+  constexpr uint32_t kMtu = 4096;
+  constexpr uint32_t kFullPacketPlus64Bytes = kMtu + 64;
+  struct FirstOperation {
+    const char* name;
+    BaseHeader::Opcode::OperationType firstPacket;
+    BaseHeader::Opcode::OperationType lastPacket;
+  };
+  constexpr std::array<FirstOperation, 2> kFirstOperations{{
+      {"SEND",
+       BaseHeader::Opcode::OperationType::SEND,
+       BaseHeader::Opcode::OperationType::SEND},
+      {"WRITE_IMM",
+       BaseHeader::Opcode::OperationType::WRITE_IMM,
+       BaseHeader::Opcode::OperationType::WRITE_IMM_P},
+  }};
+
+  std::vector<char> readSource(2 * kMtu, 0);
+  auto* readMr = mrs.reg_mr(
+      nullptr, readSource.data(), readSource.size(), IBV_ACCESS_REMOTE_READ);
+  ASSERT_NE(readMr, nullptr);
+  std::vector<char> payload(kMtu, '\xAA');
+
+  std::vector<AckStatus> replies;
+  recordReplyStatuses(replies);
+
+  for (const FirstOperation& first : kFirstOperations) {
+    SCOPED_TRACE(first.name);
+    qpNumToQp_.wlock()->clear();
+    buildQp();
+    replies.clear();
+    std::vector<char> receiveAndBeyond(kFullPacketPlus64Bytes + kMtu, 0);
+    const bool isSend =
+        first.firstPacket == BaseHeader::Opcode::OperationType::SEND;
+    // A write with immediate scatters to its own registered region and takes
+    // a zero-length receive only to report on it.
+    uint32_t writeKey = 0;
+    if (isSend) {
+      postReceiveWqe(receiveAndBeyond.data(), kFullPacketPlus64Bytes);
+    } else {
+      postReceiveWqe(/*buffer=*/nullptr, /*bufferSize=*/0);
+      auto* writeMr = mrs.reg_mr(
+          nullptr,
+          receiveAndBeyond.data(),
+          kFullPacketPlus64Bytes,
+          IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE);
+      ASSERT_NE(writeMr, nullptr);
+      writeKey = writeMr->rkey;
+    }
+    auto buildFirstOperationPacket =
+        [this, isSend, writeKey, &payload, &receiveAndBeyond](
+            uint16_t packetFsn,
+            BaseHeader::Opcode::OperationType opType,
+            uint16_t posn) -> std::unique_ptr<DataPacket> {
+      if (isSend) {
+        return buildTestDataPacket(
+            srcQp,
+            dstQp,
+            flowId,
+            packetFsn,
+            msn,
+            kMetaRoceInitialTag,
+            posn,
+            payload.data(),
+            kMtu,
+            opType);
+      }
+      return buildTestWritePacket(
+          srcQp,
+          dstQp,
+          flowId,
+          packetFsn,
+          msn,
+          reinterpret_cast<uint64_t>(receiveAndBeyond.data()),
+          writeKey,
+          payload.data(),
+          kMtu,
+          opType,
+          posn,
+          BaseHeader::Opcode(opType).hasImmData()
+              ? std::optional<uint32_t>{0xABCD}
+              : std::nullopt,
+          /*messageLength=*/static_cast<int>(kFullPacketPlus64Bytes),
+          /*una=*/std::nullopt,
+          /*csn=*/kFixtureRxCsn);
+    };
+    auto* tag = qpNumToQp_.rlock()->at(dstQp)->getTag(kMetaRoceInitialTag);
+    ASSERT_NE(tag, nullptr);
+
+    mockReceiver_->simulateReceivePacket(
+        buildFirstOperationPacket(fsn, first.firstPacket, /*posn=*/0),
+        kEcnECT0);
+    ASSERT_TRUE(replies.empty() && !tag->isInErrorState())
+        << "precondition: the responder accepts the first packet, which binds "
+           "the posted receive";
+
+    mockReceiver_->simulateReceivePacket(
+        buildTestWritePacket(
+            srcQp,
+            dstQp,
+            flowId,
+            fsn + 1,
+            msn,
+            reinterpret_cast<uint64_t>(readSource.data()),
+            readMr->rkey,
+            /*payload=*/nullptr,
+            /*length=*/0,
+            BaseHeader::Opcode::OperationType::READ_IMM_P,
+            /*posn=*/0,
+            /*maybeImmData=*/0xABCD,
+            /*messageLength=*/2 * kMtu,
+            /*una=*/std::nullopt,
+            /*csn=*/kFixtureRxCsn),
+        kEcnECT0);
+    EXPECT_EQ(replies, std::vector<AckStatus>{AckStatus::NAK_INVALID_REQUEST})
+        << "the receive reports on the first operation, so the responder must "
+           "reject a read with immediate on that operation's msn";
+    EXPECT_TRUE(tag->isInErrorState())
+        << "the responder must fail the tag, so the client learns from the "
+           "flushed receive that its message did not complete";
+
+    mockReceiver_->simulateReceivePacket(
+        buildFirstOperationPacket(fsn + 2, first.lastPacket, /*posn=*/1),
+        kEcnECT0);
+    EXPECT_TRUE(
+        std::all_of(
+            receiveAndBeyond.begin() + kFullPacketPlus64Bytes,
+            receiveAndBeyond.end(),
+            [](char byte) { return byte == 0; }))
+        << "the responder must write no byte past the message's destination; "
+           "that memory belongs to the client, outside any region it "
+           "registered";
+  }
 }
 
 /*

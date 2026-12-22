@@ -503,6 +503,10 @@ struct Wqe {
     return std::nullopt;
   }
 
+  [[nodiscard]] virtual bool isBoundToReadWithImm() const {
+    return false;
+  }
+
   [[nodiscard]] bool hasFenceFlag() const {
     return hasFenceFlag_;
   }
@@ -893,9 +897,13 @@ struct ReceiveWqe : public Wqe {
     return destinationRkey_;
   }
 
-  // The completion reports the length of the read, not the posted size.
-  void updateSizeForReadWithImm(uint32_t readLength) {
+  void bindToReadWithImm(uint32_t readLength) {
     sizeBytes_ = readLength;
+    completionOpcode_ = IBV_WC_DRIVER1;
+  }
+
+  [[nodiscard]] bool isBoundToReadWithImm() const override {
+    return completionOpcode_ == IBV_WC_DRIVER1;
   }
 
  private:
