@@ -99,8 +99,8 @@ set_source_files_properties(
   ${LSMR_RDMA_UNIT_SUITE_ABS_SRCS}
   PROPERTIES COMPILE_OPTIONS "-Wno-deprecated-declarations;-Wno-return-type")
 add_executable(
-  lsmr_run_unit_test ${LSMR_RDMA_UNIT_SUITE_ABS_SRCS} lsmr_ibv_shim.cpp
-  lsmr_gunit_main.cc)
+  lsmr_run_unit_test ${LSMR_RDMA_UNIT_SUITE_ABS_SRCS} ibv_shim.cpp
+  lsmr_ibv_shim.cpp lsmr_gunit_main.cc)
 # Suite headers include by root-relative path (public/flags.h).
 target_include_directories(
   lsmr_run_unit_test PRIVATE ${rdma_unit_test_SOURCE_DIR})

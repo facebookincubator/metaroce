@@ -25,9 +25,10 @@ not apply, and a bridge must map the suite's global `::ibv_*` calls onto a
 
 ## How the bridge works
 
-A link-time `--wrap` interposition shim (`lsmr_ibv_shim.cpp`) linked into a
+A link-time `--wrap` interposition shim (`ibv_shim.cpp`) linked into a
 purpose-built gtest binary (`lsmr_run_unit_test`) maps the global libibverbs
-symbols the suite calls onto a process-wide `MetaRoceVerbs` singleton.
+symbols the suite calls onto a process-wide `MetaRoceVerbs` singleton supplied
+by `lsmr_ibv_shim.cpp`.
 
 The CMake build fetches `google/rdma-unit-test` at the revision specified in
 `CMakeLists.txt`. `patches/series` adjusts completion waits and retry count in
@@ -118,8 +119,8 @@ lsmr. Expand the filter when library fixes enable additional tests.
 
 ## Files
 
-- `lsmr_ibv_shim.cpp` — the `--wrap` interposition shim (control-path wrappers
-  and datapath ops-table trampolines).
+- `ibv_shim.cpp` — link-time wrappers and datapath ops-table trampolines.
+- `lsmr_ibv_shim.cpp` — emulated device setup and the MR, SRQ and event wrappers.
 - `introspection_lsmr.h` — `IntrospectionLsmr`: lsmr's MetaRoCE capabilities and
   deviation map.
 - `lsmr_gunit_main.cc` — the suite entry point.
