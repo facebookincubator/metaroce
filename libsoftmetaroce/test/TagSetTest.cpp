@@ -1292,12 +1292,7 @@ TEST_F(TagSetTest, TheSendersVisitLeavesTheWorkOfATagThatHasNotFailed) {
       << "and its posn must stop counting as unsent work too";
 }
 
-/*
- * A virtual send answers a read request rather than a client's post, so its
- * posns were never counted as unsent work. Abandoning a virtual send has to
- * stop it sending without adding posns to a count they never entered.
- */
-TEST_F(TagSetTest, AbandoningAVirtualSendReturnsNoPosnsToTheUnsentCount) {
+TEST_F(TagSetTest, AbandoningAReadResponseRemovesItsUnsentFrames) {
   // Shares a protection domain with the region registered in SetUp, so the
   // read response below is accepted and there is a virtual send to abandon.
   struct ibv_qp mockQp = makeMockQp(IBV_QPS_INIT, &pd_);
@@ -1311,16 +1306,14 @@ TEST_F(TagSetTest, AbandoningAVirtualSendReturnsNoPosnsToTheUnsentCount) {
       /*msn=*/1, rwHeader, &addressError, *memoryRegions_, kMtu);
   ASSERT_EQ(addressError, 0) << "the read response must be accepted for the "
                                 "test to have a virtual send to abandon";
-  ASSERT_TRUE(tagSet_->findNextWqe(/*intendToSend=*/true).has_value())
-      << "the read response must have packets to send before the tag fails, "
-         "or the check below would pass for the wrong reason";
+  ASSERT_EQ(tagSet_->getUnsentPosnCount(), 2u)
+      << "precondition: both response frames are still unsent before failure";
 
   enterTagError(tag);
   tagSet_->failWqesOfTagsInError();
 
   EXPECT_EQ(tagSet_->getUnsentPosnCount(), 0u)
-      << "the count never held these posns, so returning them would underflow "
-         "it and leave the QP looking permanently ready to send";
+      << "abandoned response frames must not keep the QP looking ready to send";
   EXPECT_FALSE(tagSet_->findNextWqe(/*intendToSend=*/true).has_value())
       << "the read response must stop producing packets once the tag it "
          "answers on has failed";

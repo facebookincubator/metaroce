@@ -268,6 +268,8 @@ class TagSet {
 
   // Protocol / runtime state.
   MultiUnboundedQueue<uint8_t, std::unique_ptr<Wqe>> wqeQueue_;
+  // Frames waiting for allocation on this QP. Tags borrow the count.
+  std::atomic<uint32_t> unsentPosnCount_{0};
   // In tag-number order. Tags are added before the data path starts and removed
   // only with the QP, so the data path reads this without a lock.
   TagsByNum tags_;
@@ -286,10 +288,6 @@ class TagSet {
   // error, rather than taking every Tag's semaphore on the hot path.
   std::atomic<bool> tagErrorSweepPending_{false};
   std::atomic<bool> tagLeftServicePending_{false};
-  // Number of POSNs across all WQEs that have not yet been allocated for
-  // sending. Incremented when a send WQE is processed into a Tag, decremented
-  // when allocateNextPosn() is called from the TX path.
-  std::atomic<uint32_t> unsentPosnCount_{0};
 
   // Test-only support.
   // Waits up to timeoutMs for foundDesiredWqes() and reports whether it passed;

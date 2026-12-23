@@ -132,6 +132,7 @@ class TagTest : public ::testing::Test {
         kTagNum,
         &cq,
         ibvQp_,
+        unsentPosnCount_,
         sqSigAll,
         /*maxInlineData=*/0,
         kMaxQpWorkRequests,
@@ -207,6 +208,7 @@ class TagTest : public ::testing::Test {
 
   std::unique_ptr<CompletionQueue> cq_;
   std::unique_ptr<MemoryRegions> memoryRegions_;
+  std::atomic<uint32_t> unsentPosnCount_{0};
   std::unique_ptr<Tag> tag_;
   std::unique_ptr<std::array<char, kBufferSize>> buffer_;
   struct ibv_pd pd_{nullptr, 1};

@@ -147,6 +147,7 @@ Tag* TagSet::add(
       sendCq,
       recvCq,
       ibvQp,
+      unsentPosnCount_,
       sqSigAll,
       maxInlineData,
       sendQueueDepth,

@@ -2702,6 +2702,127 @@ TEST_F(QpTest, AFatalNakForAnMsnWeNeverIssuedIsDiscarded) {
       << "nothing failed, so nothing reports";
 }
 
+TEST_F(QpTest, UnsentCountIncludesReadResponseFrames) {
+  ScopedSuppressedTxTimers suppressTimers;
+  createAlwaysSendingMockCongestionController(qp);
+  LimitedTestSender sender(arbiter, mockUDPSocketMaker);
+  qp.setupFlows(1, 1, sender);
+
+  constexpr uint16_t kReadMsn = kFixtureCdmsn + 1;
+  const ReadWriteHeader read(
+      reinterpret_cast<uint64_t>(receiveBuffer.data()), mrKey, 2 * mtu);
+  int addressError = -1;
+  initialTag->createVirtualSendWqeIfNeeded(
+      kReadMsn, read, &addressError, mrs, mtu);
+  ASSERT_EQ(addressError, 0)
+      << "precondition: the read must address a registered region";
+  EXPECT_EQ(qp.getUnsentPosnCount(), 2u)
+      << "both response frames contribute to the sender's backlog";
+
+  initialTag->createVirtualSendWqeIfNeeded(
+      kReadMsn, read, &addressError, mrs, mtu);
+  EXPECT_EQ(qp.getUnsentPosnCount(), 2u)
+      << "an existing response must not be counted again";
+
+  auto egress = qp.getNextDataPacketToSend();
+  ASSERT_NE(egress, nullptr)
+      << "precondition: the sender must build the first response frame";
+  const auto* response = dynamic_cast<const DataPacket*>(egress->packet.get());
+  ASSERT_NE(response, nullptr);
+  ASSERT_EQ(
+      response->getBaseHeader().getOpcode().operationType(),
+      BaseHeader::Opcode::OperationType::READ_RESP)
+      << "precondition: the sender built a read response frame";
+  EXPECT_EQ(qp.getUnsentPosnCount(), 1u)
+      << "only the response frame still waiting to be built counts as unsent";
+
+  egress = qp.getNextDataPacketToSend();
+  ASSERT_NE(egress, nullptr)
+      << "precondition: the sender must build the remaining response frame";
+  EXPECT_EQ(qp.getUnsentPosnCount(), 0u)
+      << "responses already in flight no longer count toward the backlog";
+}
+
+TEST_F(QpTest, UnsentCountIncludesAtomicAckOnce) {
+  ScopedSuppressedTxTimers suppressTimers;
+  createAlwaysSendingMockCongestionController(qp);
+  LimitedTestSender sender(arbiter, mockUDPSocketMaker);
+  qp.setupFlows(1, 1, sender);
+
+  constexpr uint16_t kAtomicMsn = kFixtureCdmsn + 1;
+  constexpr uint64_t kOriginalValue = 42;
+  initialTag->createVirtualAtomicAckWqeIfNeeded(kAtomicMsn, kOriginalValue);
+  EXPECT_EQ(qp.getUnsentPosnCount(), 1u)
+      << "the atomic reply occupies one frame even though its value is in the "
+         "packet header";
+
+  initialTag->createVirtualAtomicAckWqeIfNeeded(kAtomicMsn, kOriginalValue);
+  EXPECT_EQ(qp.getUnsentPosnCount(), 1u)
+      << "retrying response creation for the same MSN must not inflate the "
+         "backlog";
+
+  const auto egress = qp.getNextDataPacketToSend();
+  ASSERT_NE(egress, nullptr)
+      << "precondition: the sender must build the queued atomic reply";
+  ASSERT_NE(
+      dynamic_cast<const AtomicAckPacket*>(egress->packet.get()), nullptr);
+  EXPECT_EQ(qp.getUnsentPosnCount(), 0u)
+      << "building the atomic reply removes its only frame from the backlog";
+}
+
+TEST_F(QpTest, FlowIdNakReturnsOneResponseFrameToTheUnsentCount) {
+  ScopedSuppressedTxTimers suppressTimers;
+  createAlwaysSendingMockCongestionController(qp);
+  LimitedTestSender sender(arbiter, mockUDPSocketMaker);
+  qp.setupFlows(2, 2, sender);
+  auto* rejectedFlow = qp.getTxFlowById(1);
+  auto* remainingFlow = qp.getTxFlowById(0);
+  ASSERT_NE(rejectedFlow, nullptr);
+  ASSERT_NE(remainingFlow, nullptr);
+
+  constexpr uint16_t kReadMsn = kFixtureCdmsn + 1;
+  const ReadWriteHeader read(
+      reinterpret_cast<uint64_t>(receiveBuffer.data()), mrKey, 2 * mtu);
+  int addressError = -1;
+  initialTag->createVirtualSendWqeIfNeeded(
+      kReadMsn, read, &addressError, mrs, mtu);
+  ASSERT_EQ(addressError, 0)
+      << "precondition: the read must address a registered region";
+  const auto egress = rejectedFlow->getNextPacketToSend();
+  ASSERT_NE(egress, nullptr)
+      << "precondition: the sender must build a frame for the peer to reject";
+  const auto* response = dynamic_cast<const DataPacket*>(egress->packet.get());
+  ASSERT_NE(response, nullptr);
+  ASSERT_EQ(qp.getUnsentPosnCount(), 1u)
+      << "precondition: the other response frame is still waiting to be sent";
+
+  const auto& header = response->getDataHeader();
+  rejectedFlow->processAckPacket(
+      AckHeader::AckHeaderBuilder()
+          .setCumulativeFsn(header.getFsn())
+          .setMaxRcvdFsn(header.getFsn())
+          .setTag(header.getTag())
+          .setCumulRespDeliveredMsn(header.getMsn())
+          .setAckStatus(AckStatus::NAK_FLOW_ID_ERROR)
+          .setTimestamp(0)
+          .setRateHints(1)
+          .build(),
+      simulatedProcessedAtNs(0));
+  EXPECT_EQ(qp.getUnsentPosnCount(), 2u)
+      << "rejecting one response frame adds it back beside the unsent frame";
+
+  const auto retry = remainingFlow->getNextPacketToSend();
+  ASSERT_NE(retry, nullptr)
+      << "precondition: the surviving flow must be able to send the returned "
+         "frame";
+  const auto* retryData = dynamic_cast<const DataPacket*>(retry->packet.get());
+  ASSERT_NE(retryData, nullptr);
+  EXPECT_EQ(retryData->getDataHeader().getPosn(), header.getPosn())
+      << "the returned frame must be sent before allocating the next posn";
+  EXPECT_EQ(qp.getUnsentPosnCount(), 1u)
+      << "building a frame again removes it from the unsent backlog";
+}
+
 TEST_F(QpTest, AFatalNakForAReadResponseFailsTheResponderTag) {
   createAlwaysSendingMockCongestionController(qp);
   LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);

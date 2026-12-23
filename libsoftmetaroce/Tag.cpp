@@ -60,6 +60,7 @@ Tag::Tag(
     CompletionQueue* sendCq,
     CompletionQueue* recvCq,
     struct ibv_qp* ibvQp,
+    std::atomic<uint32_t>& unsentPosnCount,
     bool sqSigAll,
     uint32_t maxInlineData,
     uint32_t sendQueueDepth,
@@ -69,6 +70,7 @@ Tag::Tag(
       recvCq_{recvCq != nullptr ? recvCq : sendCq},
       ibvQp_{*CHECK_NOTNULL(ibvQp)},
       sharedReceiveQueue_{sharedReceiveQueue},
+      unsentPosnCount_{unsentPosnCount},
       qpNum_{qpNum},
       tagNum_{tagNum},
       sqSigAll_{sqSigAll},
@@ -580,7 +582,7 @@ void Tag::createVirtualSendWqeIfNeeded(
   if (!address.has_value()) {
     return;
   }
-  remoteMsnToWqe_.wlock()->emplace(
+  enqueueResponse(
       msn,
       std::make_unique<VirtualSendWqe>(
           msn, // initiator side msn
@@ -600,7 +602,7 @@ void Tag::createVirtualReadImmResponseWqeIfNeeded(
   if (!address.has_value()) {
     return;
   }
-  remoteMsnToWqe_.wlock()->emplace(
+  enqueueResponse(
       msn,
       std::make_unique<VirtualReadImmResponseWqe>(
           msn, // initiator side msn
@@ -612,12 +614,18 @@ void Tag::createVirtualReadImmResponseWqeIfNeeded(
 void Tag::createVirtualAtomicAckWqeIfNeeded(
     const uint16_t msn,
     uint64_t origRemoteData) {
-  auto lockedMap = remoteMsnToWqe_.wlock();
-  if (lockedMap->contains(msn)) {
-    return;
-  }
-  lockedMap->emplace(
+  enqueueResponse(
       msn, std::make_unique<VirtualAtomicAckWqe>(msn, origRemoteData));
+}
+
+void Tag::enqueueResponse(uint16_t msn, std::unique_ptr<Wqe> wqe) {
+  const uint32_t frameCount = wqe->getSendablePosnCount();
+  auto responses = remoteMsnToWqe_.wlock();
+  if (responses->try_emplace(msn, std::move(wqe)).second) {
+    // Count the frames before unlocking the map so the sender cannot allocate
+    // the first frame before it is counted.
+    unsentPosnCount_.fetch_add(frameCount, std::memory_order_relaxed);
+  }
 }
 
 Tag::AtomicTarget Tag::validateAtomicRequest(
@@ -1303,9 +1311,6 @@ uint32_t Tag::completeWqeThatFailsTheTag(
     Wqe& wqe,
     enum WorkCompletionStatus status,
     const WqeRetirementGuard& retirementGuard) {
-  DCHECK(!wqe.isVirtual())
-      << "a virtual send's posns never entered the unsent count, so the count "
-         "returned here would take off posns that were never added";
   const uint32_t abandonedPosnCount = wqe.markFailing(status);
   completeSettledFailedWqes(retirementGuard);
   return abandonedPosnCount;
@@ -1404,13 +1409,12 @@ uint32_t Tag::markPendingWqesFailing(
     }
   }
 
-  // VirtualSendWqes produce no CQE, so their status is immaterial; they are
-  // marked to stop the tx path pulling further packets from them. Their posns
-  // never entered the unsent count, so they are not returned to it.
+  // A responder WQE has no CQE of its own. Marking it failing stops the
+  // sender from building more frames for it.
   {
     auto lockedRemoteMsnToWqe = remoteMsnToWqe_.wlock();
     for (auto& [msn, wqe] : *lockedRemoteMsnToWqe) {
-      wqe->markFailing(kWrFlushErr);
+      abandonedCount += wqe->markFailing(kWrFlushErr);
     }
   }
   return abandonedCount;

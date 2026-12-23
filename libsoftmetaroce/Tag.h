@@ -69,6 +69,7 @@ class Tag {
       CompletionQueue* sendCq,
       CompletionQueue* recvCq,
       struct ibv_qp* ibvQp,
+      std::atomic<uint32_t>& unsentPosnCount,
       bool sqSigAll = false,
       uint32_t maxInlineData = 0,
       uint32_t sendQueueDepth = kMaxQpWorkRequests,
@@ -79,6 +80,7 @@ class Tag {
       uint8_t tagNum,
       CompletionQueue* cq,
       struct ibv_qp* ibvQp,
+      std::atomic<uint32_t>& unsentPosnCount,
       bool sqSigAll = false,
       uint32_t maxInlineData = 0,
       uint32_t sendQueueDepth = kMaxQpWorkRequests,
@@ -89,6 +91,7 @@ class Tag {
             cq,
             nullptr,
             ibvQp,
+            unsentPosnCount,
             sqSigAll,
             maxInlineData,
             sendQueueDepth,
@@ -524,8 +527,8 @@ class Tag {
   void flushReceivesForStrandedCsn(uint16_t csn, ReceiveWqe& rejectedPost);
 
   // Marks this tag's pending work requests failing and completes those already
-  // finished. Returns the posns it abandoned: a Tag cannot reach the TagSet
-  // that counts them, so its owner subtracts them. Takes the retirement guard.
+  // finished. Returns the unsent posns it abandoned. Takes the retirement
+  // guard.
   uint32_t failPendingWqesIfInError(const ScopedLock& tagHeld);
 
   // Mark every WQE this tag still holds failing, leaving the QP's other tags
@@ -670,6 +673,8 @@ class Tag {
   std::vector<std::reference_wrapper<Wqe>> pendingWqesInMsnOrder(
       const MsnSpan& lockedSpan) const;
 
+  void enqueueResponse(uint16_t msn, std::unique_ptr<Wqe> wqe);
+
   Wqe* findNextWqeInMap(
       const std::map<uint16_t, std::unique_ptr<Wqe>>& readLockedWqeMap,
       bool msnsAreRemote,
@@ -745,6 +750,7 @@ class Tag {
   struct ibv_qp& ibvQp_;
   // Null where the queue pair posts its own receives.
   SharedReceiveQueue* const FOLLY_NULLABLE sharedReceiveQueue_;
+  std::atomic<uint32_t>& unsentPosnCount_;
 
   // Configuration, set once at construction.
   const uint32_t qpNum_;

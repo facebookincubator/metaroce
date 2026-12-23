@@ -95,14 +95,12 @@ work request, because `markFailing()` abandons the unsent posns first, and not
 for a read or atomic, whose response posns stay PENDING and counted -- which
 is why `isFailingAndSettled()` ignores the count for those.
 
-**Unsent** is client transmit work waiting for allocation: a pending or rejected
-send or write posn, or a pending or rejected read or atomic request frame,
-counted across the TagSet as a rate hint (`unsentPosnCount_`). A client's send
-enters its posns on post; a virtual work request's never enter at all. A posn
-leaves the count when it is claimed for sending, and also when it is abandoned
-having never been sent (`subtractUnsentPosns()`). It re-enters only when a BRNR
-hands a claimed frame back as REJECTED, whether a send or write posn or a read
-or atomic request frame (`addUnsentPosns()`).
+**Unsent** is transmit work waiting for allocation: a pending or rejected send,
+write, or response posn, or a pending or rejected read or atomic request frame.
+The TagSet counts it across all tags for the rate hint. A posn enters the count
+when its transmit WQE becomes available to the sender. It leaves when it is
+claimed for sending or abandoned before allocation (`subtractUnsentPosns()`).
+It re-enters when a BRNR or flow-ID NAK hands the frame back as REJECTED.
 
 For a client send or write posn, the counts and the tracker line up like this.
 

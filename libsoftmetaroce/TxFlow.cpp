@@ -701,6 +701,14 @@ void TxFlow::processBrnrPacket(
       std::chrono::microseconds(rnrBackoffTime), qp_.getBrnrTimerCallback());
 }
 
+void TxFlow::releaseFrameForRetry(
+    Wqe& wqe,
+    uint32_t posn,
+    const Tag::ScopedLock& /*tagHeld*/) {
+  wqe.releaseFrame(posn);
+  qp_.tagSet_.addUnsentPosns(1);
+}
+
 void TxFlow::processNakFlowIdError(SndCurWriteLock sndCurHeld) {
   // processAckPacket discards a flow ID NAK for flow 0.
   CHECK_NE(flowId_, 0);
@@ -741,8 +749,7 @@ void TxFlow::processNakFlowIdError(SndCurWriteLock sndCurHeld) {
         wqe.abandonFrame(trackerId.posn);
         tagsWithAbandonedFrames.set(trackerId.tagNum);
       } else {
-        wqe.releaseFrame(trackerId.posn);
-        qp_.tagSet_.addUnsentPosns(1);
+        releaseFrameForRetry(wqe, trackerId.posn, tagGuard);
         numReleasedForRetry++;
       }
     }
@@ -1221,8 +1228,7 @@ void TxFlow::processAckPacket(const AckHeader& ack, uint32_t nowNs) {
         } else {
           if (frameIsAllocated) {
             // If this frame has not been deallocated, do so
-            wqe.releaseFrame(trackerId.posn);
-            qp_.tagSet_.addUnsentPosns(1);
+            releaseFrameForRetry(wqe, trackerId.posn, tagGuard);
             numPosnDeallocated++;
           }
           CHECK(wqe.getMsn().has_value())
