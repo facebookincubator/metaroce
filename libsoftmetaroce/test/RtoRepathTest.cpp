@@ -1169,6 +1169,135 @@ TEST_P(RtoRepathTest, RtoFailoverReusesBoundChannelWhenNewSocketCreationFails) {
       << "reusing an existing channel must not attempt a failing socket bind";
 }
 
+TEST_P(RtoRepathTest, RtoSelectedPairSurvivesAcceptedAckWithActivePortSet) {
+  testQp = makeQp(distinctPairs(), 8);
+  auto* const flow = testQp->getTxFlowById(0);
+  ASSERT_NE(flow, nullptr);
+  ASSERT_TRUE(sendFrames(2))
+      << "precondition: outstanding frames arm the RTO timer";
+  ASSERT_EQ(flow->getRemoteAddr(), remotes[0])
+      << "precondition: flow 0 starts on original pair 0";
+
+  // Both ports report UP in APS (silent in-network failure on pair 0).
+  testQp->updateRemoteActivePortSet(0x3);
+  ASSERT_TRUE(advanceTimeouts(3))
+      << "precondition: three RTOs move flow 0 from pair 0 to pair 1";
+  ASSERT_TRUE(flow->getNextPacketToSend())
+      << "precondition: retransmission applies the RTO move";
+  ASSERT_EQ(flow->getRemoteAddr(), remotes[1])
+      << "precondition: RTO repath moved flow 0 onto pair 1";
+
+  // An accepted ACK resets consecutiveRtosWithoutAck_ to 0; APS must not snap
+  // the RTO-moved flow back onto original pair 0 on the next send.
+  applyAck(*testQp, makePartialAck(AckKind::Cumulative));
+  ASSERT_TRUE(sendFrames(1))
+      << "follow-up send after accepted ACK must transmit cleanly";
+  EXPECT_EQ(flow->getRemoteAddr(), remotes[1])
+      << "an RTO-moved flow must remain on its working alternate pair after an "
+         "accepted ACK while APS still reports both ports up";
+
+  // If the working alternate port later goes down in APS, APS failover must
+  // still move off it.
+  testQp->updateRemoteActivePortSet(0x1);
+  ASSERT_TRUE(sendFrames(1))
+      << "follow-up send must still transmit after pair 1 goes down in APS";
+  EXPECT_EQ(flow->getRemoteAddr(), remotes[0])
+      << "APS failover must still move off a down alternate port";
+}
+
+TEST_P(RtoRepathTest, ChainedFailoverAfterRtoMoveDoesNotRestoreOriginal) {
+  // Part 1: RTO moves off original pair P0 to P1; then P0 and P1 both go down
+  // so APS chains P1 -> P2. When P0 recovers, APS must not restore P0 because
+  // the flow originally left P0 via RTO repath rather than APS failover.
+  constexpr uint64_t kT0Ns = 1'000'000;
+  constexpr uint64_t kT1Ns = 2'000'000;
+  constexpr uint64_t kAfterDebounceNs = 100'000'000;
+
+  testQp = makeQp(distinctPairs(3), /*qpNum=*/12);
+  auto* flow = testQp->getTxFlowById(0);
+  ASSERT_NE(flow, nullptr);
+  ASSERT_TRUE(sendFrames(2))
+      << "precondition: outstanding frames arm the RTO timer";
+  const auto origIdx = flow->getRemotePortIdx();
+  testQp->updateRemoteActivePortSet(0x7, kT0Ns);
+  ASSERT_TRUE(advanceTimeouts(3))
+      << "precondition: three RTOs move flow 0 off its original pair";
+  ASSERT_TRUE(flow->getNextPacketToSend())
+      << "precondition: retransmission applies the RTO move";
+  const auto rtoIdx = flow->getRemotePortIdx();
+  ASSERT_NE(rtoIdx, origIdx)
+      << "precondition: RTO repath moved flow 0 onto an alternate pair";
+
+  applyAck(*testQp, makePartialAck(AckKind::Cumulative));
+  uint16_t thirdIdx = 0;
+  for (uint16_t p = 0; p < 3; ++p) {
+    if (p != origIdx && p != rtoIdx) {
+      thirdIdx = p;
+      break;
+    }
+  }
+  const uint16_t onlyThird = static_cast<uint16_t>(1u << thirdIdx);
+  testQp->updateRemoteActivePortSet(onlyThird, kT1Ns);
+  ASSERT_TRUE(sendFrames(1))
+      << "precondition: APS failover chains from the RTO pair to the only "
+         "active pair";
+  ASSERT_EQ(flow->getRemotePortIdx(), thirdIdx)
+      << "precondition: flow 0 failed over onto the third pair";
+
+  // Original pair recovers past the remote-port debounce window; flow must
+  // remain on third.
+  const uint16_t thirdAndOrig =
+      static_cast<uint16_t>(onlyThird | (1u << origIdx));
+  testQp->updateRemoteActivePortSet(thirdAndOrig, kAfterDebounceNs);
+  ASSERT_EQ(testQp->getRemoteActivePortSet(), thirdAndOrig)
+      << "precondition: original pair recovery must clear debounce so "
+         "restoreOriginalOnceActive_ is what suppresses restoration";
+  ASSERT_TRUE(sendFrames(1))
+      << "follow-up send must transmit cleanly after original pair recovers";
+  EXPECT_EQ(flow->getRemotePortIdx(), thirdIdx)
+      << "chained APS failover from an RTO-selected pair must not restore the "
+         "original pair that RTO repath abandoned";
+
+  // Part 2: Contrast with chained APS failover starting from an inactive
+  // original pair (P0 -> P1 -> P2); when P0 recovers, APS must restore P0.
+  resetQp();
+  testQp = makeQp(distinctPairs(3), /*qpNum=*/12);
+  flow = testQp->getTxFlowById(0);
+  ASSERT_NE(flow, nullptr);
+  const auto apsOrig = flow->getRemotePortIdx();
+  testQp->updateRemoteActivePortSet(
+      static_cast<uint16_t>(0x7 & ~(1u << apsOrig)), kT0Ns);
+  ASSERT_TRUE(sendFrames(1))
+      << "precondition: APS moves flow 0 off inactive original pair";
+  const auto apsFirst = flow->getRemotePortIdx();
+  ASSERT_NE(apsFirst, apsOrig)
+      << "precondition: APS failover left the inactive original pair";
+
+  uint16_t apsThird = 0;
+  for (uint16_t p = 0; p < 3; ++p) {
+    if (p != apsOrig && p != apsFirst) {
+      apsThird = p;
+      break;
+    }
+  }
+  testQp->updateRemoteActivePortSet(
+      static_cast<uint16_t>(1u << apsThird), kT1Ns);
+  ASSERT_TRUE(sendFrames(1))
+      << "precondition: chained APS failover moves to the third pair";
+  ASSERT_EQ(flow->getRemotePortIdx(), apsThird)
+      << "precondition: chained APS failover landed on the third pair";
+
+  testQp->updateRemoteActivePortSet(0x7, kAfterDebounceNs);
+  ASSERT_EQ(testQp->getRemoteActivePortSet(), 0x7)
+      << "precondition: remote APS recovery must clear debounce before "
+         "checking restoration";
+  ASSERT_TRUE(sendFrames(1))
+      << "follow-up send must restore original pair after chained APS failover";
+  EXPECT_EQ(flow->getRemotePortIdx(), apsOrig)
+      << "chained APS failover off an inactive original pair must still "
+         "restore the original pair once active";
+}
+
 INSTANTIATE_TEST_SUITE_P(OwnershipModes, RtoRepathTest, Bool());
 
 } // namespace libsoftmetaroce

@@ -532,7 +532,7 @@ std::unique_ptr<struct EgressPacket> TxFlow::tryGetNewPacketFromWqe() {
     return nullptr;
   }
   applyRtoRepath();
-  maybeFailoverPort(/*allowRestore=*/consecutiveRtosWithoutAck_ == 0);
+  maybeFailoverPort();
   if (noOldFrames) {
     applyPendingSourcePortChange();
   }
@@ -551,9 +551,7 @@ std::unique_ptr<struct EgressPacket> TxFlow::getNextPacketToSend() {
     return nullptr;
   }
 
-  // RTO-selected pairs take precedence over automatic restoration until an
-  // accepted ACK.
-  maybeFailoverPort(/*allowRestore=*/consecutiveRtosWithoutAck_ == 0);
+  maybeFailoverPort();
 
   // sndCur is held across the attempt so the tracker can be consulted, in the
   // sndCur->retx order the queueing code uses.
@@ -564,7 +562,7 @@ std::unique_ptr<struct EgressPacket> TxFlow::getNextPacketToSend() {
   }
   if (retxPacket) {
     applyRtoRepath();
-    maybeFailoverPort(/*allowRestore=*/consecutiveRtosWithoutAck_ == 0);
+    maybeFailoverPort();
     return std::make_unique<struct EgressPacket>(
         std::move(retxPacket),
         qp_.getSender().getSendSocket(socketId_, EgressPacket::Kind::Data),
@@ -1956,6 +1954,9 @@ void TxFlow::tryMoveToFailoverPortPair(uint32_t priorMoves) {
     socketId_ = *selected;
   }
   portPairIdx_ = newPairIdx;
+  if (newPairIdx == originalPortPairIdx_) {
+    restoreOriginalOnceActive_ = false;
+  }
   LOG(INFO) << "QP " << qp_.getLocalQpNum() << " flow " << flowId_
             << ": RTO move from pair " << oldPairIdx << " (local "
             << oldPair.localPortIdx << ", remote " << oldPair.remotePortIdx

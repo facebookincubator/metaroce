@@ -69,7 +69,7 @@ class Flow {
   inline uint16_t getLocalPortIdx() const;
   inline uint16_t getRemotePortIdx() const;
   inline uint16_t getOriginalRemotePortIdx() const;
-  void maybeFailoverPort(bool allowRestore = true);
+  void maybeFailoverPort();
 
  protected:
   [[nodiscard]] uint16_t findAlternatePortPair(
@@ -92,6 +92,7 @@ class Flow {
   // this so failover cannot create an unconfigured local/remote combination.
   uint16_t portPairIdx_; // modified only by Sender thread
   const uint16_t originalPortPairIdx_;
+  bool restoreOriginalOnceActive_{false};
 };
 
 } // namespace libsoftmetaroce

@@ -69,7 +69,7 @@ uint16_t Flow::findAlternatePortPair(
   return std::numeric_limits<uint16_t>::max();
 }
 
-void Flow::maybeFailoverPort(bool allowRestore) {
+void Flow::maybeFailoverPort() {
   const auto localAps = qp_.getLocalActivePortSet();
   const auto remoteAps = qp_.getRemoteActivePortSet();
   if (localAps == 0 && remoteAps == 0) {
@@ -85,10 +85,11 @@ void Flow::maybeFailoverPort(bool allowRestore) {
   const auto pairIdx = portPairIdx_;
   const auto& pair = qp_.portPairs_.at(pairIdx);
   const auto& originalPair = qp_.portPairs_.at(originalPortPairIdx_);
-  if (allowRestore && pairIdx != originalPortPairIdx_ &&
+  if (restoreOriginalOnceActive_ && pairIdx != originalPortPairIdx_ &&
       isPairActive(originalPair)) {
     portPairIdx_ = originalPortPairIdx_;
     socketId_ = originalSocketId_;
+    restoreOriginalOnceActive_ = false;
     LOG(INFO) << "QP " << qp_.getLocalQpNum() << " flow " << flowId_
               << ": restored to original pair " << originalPortPairIdx_
               << " (local " << originalPair.localPortIdx << ", remote "
@@ -128,6 +129,9 @@ void Flow::maybeFailoverPort(bool allowRestore) {
     socketId_ = *selected;
   }
   portPairIdx_ = newPairIdx;
+  if (pairIdx == originalPortPairIdx_) {
+    restoreOriginalOnceActive_ = true;
+  }
   LOG(INFO) << "QP " << qp_.getLocalQpNum() << " flow " << flowId_
             << ": failover from pair " << pairIdx << " (local "
             << pair.localPortIdx << ", remote " << pair.remotePortIdx << ") to "
