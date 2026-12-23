@@ -241,10 +241,11 @@ class RtoRepathTest : public QpTestBase, public WithParamInterface<bool> {
   }
 
   bool postMessage(Qp& target, uint32_t frames) {
+    const int pendingBeforePost = static_cast<int>(target.getNumPendingWqes());
     auto wqe = std::make_unique<SendWqe>(
         23, oneSge(payload.data(), frames * mtu), mtu);
     return target.postWqe(kMetaRoceInitialTag, std::move(wqe)) &&
-        processWqes(&target, 1, 0);
+        processWqes(&target, pendingBeforePost + 1, /*numRWqes=*/0);
   }
 
   auto route(const TxFlow& flow) const {
