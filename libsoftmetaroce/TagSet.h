@@ -166,13 +166,6 @@ class TagSet {
   }
   [[nodiscard]] bool hasTagInInit() const;
 
-  // Track the number of unsent POSNs across all WQEs in this TagSet.
-  void addUnsentPosns(uint32_t count);
-  void decrementUnsentPosns();
-  // Stop counting posns that were unsent work and will never be sent. The
-  // count is re-entered instead when a claimed posn is released back to
-  // PENDING, which addUnsentPosns() does.
-  void subtractUnsentPosns(uint32_t count);
   [[nodiscard]] uint32_t getUnsentPosnCount() const;
 
   // A tag failure is split across two threads: the one that notices it
@@ -268,8 +261,7 @@ class TagSet {
 
   // Protocol / runtime state.
   MultiUnboundedQueue<uint8_t, std::unique_ptr<Wqe>> wqeQueue_;
-  // Frames waiting for allocation on this QP. Tags borrow the count.
-  std::atomic<uint32_t> unsentPosnCount_{0};
+  UnsentPosnCounter unsentPosnCount_;
   // In tag-number order. Tags are added before the data path starts and removed
   // only with the QP, so the data path reads this without a lock.
   TagsByNum tags_;

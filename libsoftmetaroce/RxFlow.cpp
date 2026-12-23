@@ -170,7 +170,7 @@ void RxFlow::enterTagErrorAndFlushReceives(
       // The check is for a response retired since it was delivered.
       if (Wqe* wqe =
               tag.getReceiveWqe(failedMessage->opType, failedMessage->msn)) {
-        qp_.subtractUnsentPosns(wqe->markFailing(failedMessage->status));
+        tag.markWqeFailing(*wqe, failedMessage->status, tagGuard);
       }
     }
     // Receives are this thread's to complete and have no packet on the wire

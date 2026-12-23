@@ -327,12 +327,6 @@ class Qp {
     return tagSet_.tags();
   }
 
-  // Stop counting posns that were unsent work and will never be sent. TagSet
-  // keeps that count for the rate hint.
-  void subtractUnsentPosns(uint32_t count) {
-    tagSet_.subtractUnsentPosns(count);
-  }
-
   // For testing; see TagSet::allTagsInState().
   [[nodiscard]] bool allTagsInState(ibv_qp_state state) const {
     return tagSet_.allTagsInState(state);

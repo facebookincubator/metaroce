@@ -297,9 +297,6 @@ class TxFlow : public Flow {
       uint16_t numRetiredAbandonedFrames,
       const std::bitset<kMetaRoceTagCount>& tagsWithAbandonedFrames);
 
-  void
-  releaseFrameForRetry(Wqe& wqe, uint32_t posn, const Tag::ScopedLock& tagHeld);
-
   void reportAckReturningNoFrames(const AckHeader& ack);
 
   // Computes rate hints based on unsent POSN count vs qwnd.

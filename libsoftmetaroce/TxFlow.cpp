@@ -506,10 +506,8 @@ std::unique_ptr<struct EgressPacket> TxFlow::tryGetNewPacketFromWqe() {
             // Not one packet of this message was sent, so it is accounted for
             // in full here. sndCur and the Tag are both already held, in that
             // order.
-            uint32_t abandonedCount = wqe.markFailing(kLocalLenErr);
-            abandonedCount +=
-                tag.markPendingWqesFailing(kWrFlushErr, heldWqe->tagHeld);
-            qp_.subtractUnsentPosns(abandonedCount);
+            tag.markWqeFailing(wqe, kLocalLenErr, heldWqe->tagHeld);
+            tag.markPendingWqesFailing(kWrFlushErr, heldWqe->tagHeld);
             tag.flushPendingReceiveWqesInError(retirementGuard);
             tag.completeSettledFailedWqes(retirementGuard);
           }
@@ -517,7 +515,7 @@ std::unique_ptr<struct EgressPacket> TxFlow::tryGetNewPacketFromWqe() {
       } else {
         // The WQEs live on until the tracker entries holding their frames
         // resolve; the posns abandoned here come off the unsent count now.
-        qp_.subtractUnsentPosns(tag.failPendingWqesIfInError(heldWqe->tagHeld));
+        tag.failPendingWqesIfInError(heldWqe->tagHeld);
         VLOG(2)
             << "TxFlow::tryGetNewPacketFromWqe() error state - no packet returned";
       }
@@ -604,9 +602,9 @@ std::unique_ptr<DataPacket> TxFlow::getNextPacketToSendFromWqe(
     const Tag::HeldWqe& heldWqe,
     const SndCurWriteLock& sndCurHeld) {
   Wqe& wqe = heldWqe.wqe;
-  const uint8_t tagNum = heldWqe.tagHeld.tag().getTagNum();
-  auto posn = wqe.allocateNextPosn();
-  qp_.tagSet_.decrementUnsentPosns();
+  Tag& tag = heldWqe.tagHeld.tag();
+  const uint8_t tagNum = tag.getTagNum();
+  const uint32_t posn = tag.allocateNextPosn(wqe, heldWqe.tagHeld);
   const uint32_t sendPayloadSize = wqe.canHaveSendPayload()
       ? wqe.getPosnPayloadSizeBytes(posn, qp_.getMtu())
       : 0;
@@ -701,14 +699,6 @@ void TxFlow::processBrnrPacket(
       std::chrono::microseconds(rnrBackoffTime), qp_.getBrnrTimerCallback());
 }
 
-void TxFlow::releaseFrameForRetry(
-    Wqe& wqe,
-    uint32_t posn,
-    const Tag::ScopedLock& /*tagHeld*/) {
-  wqe.releaseFrame(posn);
-  qp_.tagSet_.addUnsentPosns(1);
-}
-
 void TxFlow::processNakFlowIdError(SndCurWriteLock sndCurHeld) {
   // processAckPacket discards a flow ID NAK for flow 0.
   CHECK_NE(flowId_, 0);
@@ -731,7 +721,8 @@ void TxFlow::processNakFlowIdError(SndCurWriteLock sndCurHeld) {
       const auto& trackerId = trackerEntry.id;
       // The work request's failing state, and the frame status it decides,
       // are written under the Tag, so read and act on them under it.
-      auto tagGuard = qp_.existingTag(trackerId.tagNum).scopedLock();
+      Tag& tag = qp_.existingTag(trackerId.tagNum);
+      auto tagGuard = tag.scopedLock();
       Wqe& wqe = *CHECK_NOTNULL(trackerId.wqe);
       if (!wqe.isFrameAllocated(trackerId.posn)) {
         continue;
@@ -749,7 +740,7 @@ void TxFlow::processNakFlowIdError(SndCurWriteLock sndCurHeld) {
         wqe.abandonFrame(trackerId.posn);
         tagsWithAbandonedFrames.set(trackerId.tagNum);
       } else {
-        releaseFrameForRetry(wqe, trackerId.posn, tagGuard);
+        tag.releaseFrameForRetry(wqe, trackerId.posn, tagGuard);
         numReleasedForRetry++;
       }
     }
@@ -861,7 +852,6 @@ void TxFlow::processNakFatalError(
     tagErrorWake = qp_.enterTagError(tag, tagGuard);
     const auto nakStatus = ackStatusToWorkCompletionStatus(ack.getAckStatus());
 
-    uint32_t abandonedCount = 0;
     // A work request that cannot take this status -- gone, or already holding
     // one of its own -- hands it to the earliest that can, so it still reaches
     // a client. Either way one work request reports it and the rest flush.
@@ -874,12 +864,11 @@ void TxFlow::processNakFatalError(
           << failedMsn
           << " which cannot report it on qp: " << qp_.getLocalQpNum()
           << " tag: " << (uint32_t)ack.getTag();
-      abandonedCount += tag.markPendingWqesFailing(nakStatus, tagGuard);
+      tag.markPendingWqesFailing(nakStatus, tagGuard);
     } else {
-      abandonedCount += failedWqe->markFailing(nakStatus);
-      abandonedCount += tag.markPendingWqesFailing(kWrFlushErr, tagGuard);
+      tag.markWqeFailing(*failedWqe, nakStatus, tagGuard);
+      tag.markPendingWqesFailing(kWrFlushErr, tagGuard);
     }
-    qp_.subtractUnsentPosns(abandonedCount);
 
     // No message will ever fill these now. The WQE-retirement guard above is
     // what serializes this against the other users of the bound-receive map.
@@ -1228,7 +1217,7 @@ void TxFlow::processAckPacket(const AckHeader& ack, uint32_t nowNs) {
         } else {
           if (frameIsAllocated) {
             // If this frame has not been deallocated, do so
-            releaseFrameForRetry(wqe, trackerId.posn, tagGuard);
+            brnrTag.releaseFrameForRetry(wqe, trackerId.posn, tagGuard);
             numPosnDeallocated++;
           }
           CHECK(wqe.getMsn().has_value())

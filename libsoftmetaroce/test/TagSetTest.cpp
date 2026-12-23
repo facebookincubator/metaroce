@@ -249,8 +249,7 @@ TEST_F(TagSetTest, ANextPostReclaimsACompletedRead) {
   Tag& tag = tagSet_->at(1);
   {
     auto tagGuard = tag.scopedLock();
-    std::ignore = read->allocateNextPosn();
-    tagSet_->decrementUnsentPosns();
+    std::ignore = tag.allocateNextPosn(*read, tagGuard);
     read->onFrameNewlyAcked(Wqe::kRequestFrameWirePosn);
   }
 
@@ -286,8 +285,7 @@ TEST_F(TagSetTest, ALateResponseReleasesAReadAlreadyWaitingAtAdmission) {
   {
     auto tagGuard = tag.scopedLock();
     auto retirementGuard = tag.lockForWqeRetirement();
-    std::ignore = read->allocateNextPosn();
-    tagSet_->decrementUnsentPosns();
+    std::ignore = tag.allocateNextPosn(*read, tagGuard);
     read->onFrameNewlyAcked(Wqe::kRequestFrameWirePosn);
   }
   auto nextRead = makeReadWqe(kWorkReqId + 1);
@@ -336,8 +334,7 @@ TEST_F(TagSetTest, SettlingARequestFrameRetiresCompletedWorkBehindIt) {
     {
       auto tagGuard = tag.scopedLock();
       for (Wqe* const read : {first, second}) {
-        std::ignore = read->allocateNextPosn();
-        tagSet_->decrementUnsentPosns();
+        std::ignore = tag.allocateNextPosn(*read, tagGuard);
       }
       second->onFrameNewlyAcked(Wqe::kRequestFrameWirePosn);
     }
@@ -378,8 +375,7 @@ TEST_F(TagSetTest, AdmissionWaitsForTheSenderBeforeReclaimingItsRead) {
   Wqe* const waitingSend = nextSend.get();
   {
     auto senderGuard = tag.scopedLock();
-    std::ignore = read->allocateNextPosn();
-    tagSet_->decrementUnsentPosns();
+    std::ignore = tag.allocateNextPosn(*read, senderGuard);
     reportReadResponse(tag, *read);
     ASSERT_TRUE(tagSet_->postWqe(1, std::move(nextSend)))
         << "precondition: another send is queued while the sender borrows the read";
@@ -416,8 +412,7 @@ TEST_F(TagSetTest, ANewPostReclaimsOnlyItsOwnTag) {
     Wqe& read = *reads[tagNum - 1];
     {
       auto tagGuard = tag.scopedLock();
-      std::ignore = read.allocateNextPosn();
-      tagSet_->decrementUnsentPosns();
+      std::ignore = tag.allocateNextPosn(read, tagGuard);
       read.onFrameNewlyAcked(Wqe::kRequestFrameWirePosn);
     }
     reportReadResponse(tag, read);
@@ -444,8 +439,7 @@ TEST_F(TagSetTest, ALateResponseReleasesTheMsnCapacityWaiter) {
   Tag& tag = tagSet_->at(1);
   {
     auto tagGuard = tag.scopedLock();
-    std::ignore = read->allocateNextPosn();
-    tagSet_->decrementUnsentPosns();
+    std::ignore = tag.allocateNextPosn(*read, tagGuard);
     read->onFrameNewlyAcked(Wqe::kRequestFrameWirePosn);
   }
   // The read has no response yet, so completed sends cannot report past it.
@@ -460,8 +454,7 @@ TEST_F(TagSetTest, ALateResponseReleasesTheMsnCapacityWaiter) {
         << "precondition: the send is admitted before its frame is acknowledged";
     auto tagGuard = tag.scopedLock();
     auto retirementGuard = tag.lockForWqeRetirement();
-    std::ignore = sent->allocateNextPosn();
-    tagSet_->decrementUnsentPosns();
+    std::ignore = tag.allocateNextPosn(*sent, tagGuard);
     sent->acknowledgePosn(0);
     ASSERT_TRUE(tag.handleTxWqesCompletion({*sent}, retirementGuard))
         << "completed sends must wait for the earlier read to report";
@@ -1162,11 +1155,12 @@ TEST_F(TagSetTest, TheSendersVisitFailsTheWqesOfATagInError) {
   auto sendWqe = std::make_unique<SendWqe>(kWorkReqId, oneSge(*buffer_), kMtu);
   Wqe* postedWqe = sendWqe.get();
   postToTag(tag, std::move(sendWqe), kMtu);
-  tagSet_->addUnsentPosns(postedWqe->getNumPosn());
   // The first of its two packets is on the wire, so the work request cannot
   // drain where it is abandoned, and outlives the visit for the checks below.
-  std::ignore = postedWqe->allocateNextPosn();
-  tagSet_->decrementUnsentPosns();
+  {
+    auto tagGuard = tag.scopedLock();
+    std::ignore = tag.allocateNextPosn(*postedWqe, tagGuard);
+  }
   enterTagError(tag);
 
   // What the sender's visit does before it looks for a packet to send.
@@ -1265,7 +1259,6 @@ TEST_F(TagSetTest, TheSendersVisitLeavesTheWorkOfATagThatHasNotFailed) {
   for (uint8_t tagNum : {1, 2}) {
     auto sendWqe = std::make_unique<SendWqe>(
         kWorkReqId, oneSge(buffer_->data(), kMtu), kMtu);
-    tagSet_->addUnsentPosns(sendWqe->getNumPosn());
     postToTag(tagSet_->at(tagNum), std::move(sendWqe), kMtu);
   }
 
@@ -1562,8 +1555,7 @@ TEST_F(TagSetTest, RetiringAReadReleasesTheReadHeldBehindIt) {
 
   {
     auto tagGuard = tag.scopedLock();
-    std::ignore = firstRead->allocateNextPosn();
-    tagSet_->decrementUnsentPosns();
+    std::ignore = tag.allocateNextPosn(*firstRead, tagGuard);
   }
   reportReadResponse(tag, *firstRead);
   admissionExecutor_.drain();

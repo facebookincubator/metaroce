@@ -208,7 +208,7 @@ class TagTest : public ::testing::Test {
 
   std::unique_ptr<CompletionQueue> cq_;
   std::unique_ptr<MemoryRegions> memoryRegions_;
-  std::atomic<uint32_t> unsentPosnCount_{0};
+  UnsentPosnCounter unsentPosnCount_;
   std::unique_ptr<Tag> tag_;
   std::unique_ptr<std::array<char, kBufferSize>> buffer_;
   struct ibv_pd pd_{nullptr, 1};
@@ -2003,12 +2003,14 @@ TEST_F(TagTest, MarkPendingWqesFailingReportsTheErrorOnceAndFlushesTheRest) {
     postToTag(*tag_, std::move(wqe), kMtu);
   }
 
-  const uint32_t abandonedCount =
-      tag_->markPendingWqesFailing(kWcRetryExcErr, tag_->scopedLock());
+  ASSERT_EQ(unsentPosnCount_.count(), wqes.size())
+      << "precondition: each posted single-packet send enters one unsent posn";
 
-  EXPECT_EQ(abandonedCount, wqes.size())
+  tag_->markPendingWqesFailing(kWcRetryExcErr, tag_->scopedLock());
+
+  EXPECT_EQ(unsentPosnCount_.count(), 0u)
       << "none of these work requests had sent a packet, so every posn must "
-         "be abandoned for them to have nothing outstanding";
+         "leave the unsent count when marked failing";
   EXPECT_EQ(tag_->getNumPendingWqes(), wqes.size())
       << "marking must not retire a work request on its own; that has to wait "
          "until nothing is outstanding, so completions stay in msn order";

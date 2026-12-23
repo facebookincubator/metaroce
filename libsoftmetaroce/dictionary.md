@@ -97,10 +97,11 @@ is why `isFailingAndSettled()` ignores the count for those.
 
 **Unsent** is transmit work waiting for allocation: a pending or rejected send,
 write, or response posn, or a pending or rejected read or atomic request frame.
-The TagSet counts it across all tags for the rate hint. A posn enters the count
-when its transmit WQE becomes available to the sender. It leaves when it is
-claimed for sending or abandoned before allocation (`subtractUnsentPosns()`).
-It re-enters when a BRNR or flow-ID NAK hands the frame back as REJECTED.
+The TagSet holds one counter across all tags (`unsentPosnCount_`) for the rate
+hint, and only Tag updates it. A posn enters the count when its transmit WQE
+becomes available to the sender. It leaves when it is claimed for sending or
+abandoned before allocation. It re-enters when a BRNR or flow-ID NAK hands the
+frame back as REJECTED.
 
 For a client send or write posn, the counts and the tracker line up like this.
 

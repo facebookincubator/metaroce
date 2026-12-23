@@ -53,9 +53,9 @@ posn already claimed may be nothing.
 flag first, so a visit costs one atomic when nothing has entered error. When
 something has, it walks the Tags without a TagSet lock, since none is added
 once the QP has left RESET, and takes each Tag's semaphore in turn. Per Tag,
-`Tag::failPendingWqesIfInError()` marks the pending work failing,
-reports whatever has nothing left outstanding, and returns the posns it
-abandoned so the sweep can take them off the unsent-posn count.
+`Tag::failPendingWqesIfInError()` marks the pending work failing, subtracts the
+abandoned posns from the unsent count, and reports whatever has nothing left
+outstanding.
 
 ## How failed work completes
 

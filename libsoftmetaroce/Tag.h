@@ -55,6 +55,36 @@ enum class RequestValidationError : uint8_t {
   kOperationalError, // responder-local failure -> NAK_OPERATIONAL_ERROR
 };
 
+// Count of transmit frames waiting for allocation across a QP. Only Tag
+// mutates the count.
+class UnsentPosnCounter {
+  friend class Tag;
+
+ public:
+  [[nodiscard]] uint32_t count() const {
+    return count_.load(std::memory_order_relaxed);
+  }
+
+ private:
+  void add(uint32_t count) {
+    if (count == 0) {
+      return;
+    }
+    count_.fetch_add(count, std::memory_order_relaxed);
+  }
+
+  void subtract(uint32_t count) {
+    if (count == 0) {
+      return;
+    }
+    const uint32_t prev = count_.fetch_sub(count, std::memory_order_relaxed);
+    DCHECK_GE(prev, count) << "subtracted " << count
+                           << " unsent posns with only " << prev << " counted";
+  }
+
+  std::atomic<uint32_t> count_{0};
+};
+
 class Tag {
   // TagSet writes the error state below, making the publication a Tag cannot
   // make for itself.
@@ -69,7 +99,7 @@ class Tag {
       CompletionQueue* sendCq,
       CompletionQueue* recvCq,
       struct ibv_qp* ibvQp,
-      std::atomic<uint32_t>& unsentPosnCount,
+      UnsentPosnCounter& unsentPosnCount,
       bool sqSigAll = false,
       uint32_t maxInlineData = 0,
       uint32_t sendQueueDepth = kMaxQpWorkRequests,
@@ -80,7 +110,7 @@ class Tag {
       uint8_t tagNum,
       CompletionQueue* cq,
       struct ibv_qp* ibvQp,
-      std::atomic<uint32_t>& unsentPosnCount,
+      UnsentPosnCounter& unsentPosnCount,
       bool sqSigAll = false,
       uint32_t maxInlineData = 0,
       uint32_t sendQueueDepth = kMaxQpWorkRequests,
@@ -460,6 +490,13 @@ class Tag {
   };
   [[nodiscard]] std::optional<HeldWqe> findNextWqe();
 
+  [[nodiscard]] uint32_t allocateNextPosn(Wqe& wqe, const ScopedLock& tagHeld);
+  void releaseFrameForRetry(Wqe& wqe, uint32_t posn, const ScopedLock& tagHeld);
+  void markWqeFailing(
+      Wqe& wqe,
+      WorkCompletionStatus status,
+      const ScopedLock& tagHeld);
+
   // Keeps each Wqe* the receive path uses from being retired: shared while
   // receiving, exclusive to retire one. Taken after the Tag semaphore.
   class ReceiveAccess {
@@ -498,10 +535,9 @@ class Tag {
 
   // Marks the work request failing and reports it through the in-order path
   // once its frames settle, recording `status` unless it already holds one.
-  // Returns the posns abandoned, which the caller takes off the unsent count.
   // Report it before moving the tag to error.
   // Caller holds the Tag semaphore and the WQE-retirement guard exclusively.
-  uint32_t completeWqeThatFailsTheTag(
+  void completeWqeThatFailsTheTag(
       Wqe& wqe,
       enum WorkCompletionStatus status,
       const WqeRetirementGuard& retirementGuard);
@@ -527,16 +563,14 @@ class Tag {
   void flushReceivesForStrandedCsn(uint16_t csn, ReceiveWqe& rejectedPost);
 
   // Marks this tag's pending work requests failing and completes those already
-  // finished. Returns the unsent posns it abandoned. Takes the retirement
-  // guard.
-  uint32_t failPendingWqesIfInError(const ScopedLock& tagHeld);
+  // finished. Takes the retirement guard.
+  void failPendingWqesIfInError(const ScopedLock& tagHeld);
 
   // Mark every WQE this tag still holds failing, leaving the QP's other tags
   // untouched. The earliest pending WQE not already failing reports `status`,
   // the rest flush, and each reports in posting order once it has no posn
-  // outstanding. Returns the number of posns abandoned, for the caller to
-  // subtract from the unsent-posn count.
-  uint32_t markPendingWqesFailing(
+  // outstanding.
+  void markPendingWqesFailing(
       WorkCompletionStatus status,
       const ScopedLock& tagHeld);
   // Hand every failing work request with no posn outstanding to in-order
@@ -750,7 +784,7 @@ class Tag {
   struct ibv_qp& ibvQp_;
   // Null where the queue pair posts its own receives.
   SharedReceiveQueue* const FOLLY_NULLABLE sharedReceiveQueue_;
-  std::atomic<uint32_t>& unsentPosnCount_;
+  UnsentPosnCounter& unsentPosnCount_;
 
   // Configuration, set once at construction.
   const uint32_t qpNum_;

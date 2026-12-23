@@ -60,7 +60,7 @@ Tag::Tag(
     CompletionQueue* sendCq,
     CompletionQueue* recvCq,
     struct ibv_qp* ibvQp,
-    std::atomic<uint32_t>& unsentPosnCount,
+    UnsentPosnCounter& unsentPosnCount,
     bool sqSigAll,
     uint32_t maxInlineData,
     uint32_t sendQueueDepth,
@@ -388,8 +388,8 @@ bool Tag::processTransmitWqe(
       // status it arrived with: the tag was in error before it was posted, so
       // an error of its own is not what ended it.
       wqe.setCompletionStatusOverride(kWrFlushErr);
-      // The abandoned posns are dropped rather than subtracted: this returns
-      // false, and the caller counts a post's posns only when it returns true.
+      // The abandoned posns are dropped rather than subtracted because this
+      // path never adds the post to unsentPosnCount_.
       wqe.markFailing(kWrFlushErr);
       // Taken on like any other post: the retirement below returns its entry.
       lockedSpan->wqes.emplace(msn, std::move(ownedWqe));
@@ -432,6 +432,9 @@ bool Tag::processTransmitWqe(
       flushPendingReceiveWqesInError(retirementGuard);
       return false;
     }
+    // Under the map lock and Tag hold: a sweep or sender claiming this WQE
+    // must see its frames already counted.
+    unsentPosnCount_.add(postedWqe.getSendablePosnCount());
     return true;
   } else {
     throw std::runtime_error(
@@ -624,8 +627,29 @@ void Tag::enqueueResponse(uint16_t msn, std::unique_ptr<Wqe> wqe) {
   if (responses->try_emplace(msn, std::move(wqe)).second) {
     // Count the frames before unlocking the map so the sender cannot allocate
     // the first frame before it is counted.
-    unsentPosnCount_.fetch_add(frameCount, std::memory_order_relaxed);
+    unsentPosnCount_.add(frameCount);
   }
+}
+
+uint32_t Tag::allocateNextPosn(Wqe& wqe, const ScopedLock& /*tagHeld*/) {
+  const uint32_t posn = wqe.allocateNextPosn();
+  unsentPosnCount_.subtract(1);
+  return posn;
+}
+
+void Tag::releaseFrameForRetry(
+    Wqe& wqe,
+    uint32_t posn,
+    const ScopedLock& /*tagHeld*/) {
+  wqe.releaseFrame(posn);
+  unsentPosnCount_.add(1);
+}
+
+void Tag::markWqeFailing(
+    Wqe& wqe,
+    WorkCompletionStatus status,
+    const ScopedLock& /*tagHeld*/) {
+  unsentPosnCount_.subtract(wqe.markFailing(status));
 }
 
 Tag::AtomicTarget Tag::validateAtomicRequest(
@@ -1307,18 +1331,17 @@ void Tag::markForDeletion() {
   signalReadAtomicRoom();
 }
 
-uint32_t Tag::completeWqeThatFailsTheTag(
+void Tag::completeWqeThatFailsTheTag(
     Wqe& wqe,
     enum WorkCompletionStatus status,
     const WqeRetirementGuard& retirementGuard) {
-  const uint32_t abandonedPosnCount = wqe.markFailing(status);
+  unsentPosnCount_.subtract(wqe.markFailing(status));
   completeSettledFailedWqes(retirementGuard);
-  return abandonedPosnCount;
 }
 
-uint32_t Tag::failPendingWqesIfInError(const ScopedLock& tagHeld) {
+void Tag::failPendingWqesIfInError(const ScopedLock& tagHeld) {
   if (!isInErrorState()) {
-    return 0;
+    return;
   }
   auto retirementGuard = lockForWqeRetirement();
   // A tag in error never fills its receives.
@@ -1327,14 +1350,12 @@ uint32_t Tag::failPendingWqesIfInError(const ScopedLock& tagHeld) {
   // including an entry reported and kept only for a request frame. Skipping
   // the sweep takes both.
   if (getNumPendingWqes() == 0 && getNumHeldTxWqes() == 0) {
-    return 0;
+    return;
   }
   // Marking settles a work request whose posns were all unsent.
-  const uint32_t abandonedPosnCount =
-      markPendingWqesFailing(kWrFlushErr, tagHeld);
+  markPendingWqesFailing(kWrFlushErr, tagHeld);
   // No ack or retransmission scan comes back for a settled work request.
   completeSettledFailedWqes(retirementGuard);
-  return abandonedPosnCount;
 }
 
 std::vector<std::reference_wrapper<Wqe>> Tag::pendingWqesInMsnOrder(
@@ -1383,7 +1404,7 @@ void Tag::retireCompletedTxWqes(const WqeRetirementGuard& retirementGuard) {
   signalReadAtomicRoom();
 }
 
-uint32_t Tag::markPendingWqesFailing(
+void Tag::markPendingWqesFailing(
     WorkCompletionStatus status,
     const ScopedLock& /*tagHeld*/) {
   uint32_t abandonedCount = 0;
@@ -1417,7 +1438,7 @@ uint32_t Tag::markPendingWqesFailing(
       abandonedCount += wqe->markFailing(kWrFlushErr);
     }
   }
-  return abandonedCount;
+  unsentPosnCount_.subtract(abandonedCount);
 }
 
 void Tag::completeSettledFailedWqes(const WqeRetirementGuard& retirementGuard) {

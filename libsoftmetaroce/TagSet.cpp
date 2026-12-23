@@ -315,8 +315,6 @@ void TagSet::processDequeuedWqe(
   bool hasSendableWork = false;
   bool tagIsInError = false;
   bool postErroredTheTag = false;
-  // Read before the post below moves the WQE away.
-  const uint32_t sendablePosnCount = wqe->getSendablePosnCount();
   std::optional<uint16_t> maybeRnrCancelCsn;
   {
     const Tag::ScopedLock heldTag = std::move(tagGuard);
@@ -334,12 +332,6 @@ void TagSet::processDequeuedWqe(
         tag.retireCompletedTxWqes(retirementGuard);
       }
       hasSendableWork = tag.processTransmitWqe(std::move(wqe), heldTag);
-    }
-    if (hasSendableWork) {
-      // Under the same Tag hold as the post: a sweep that got in between
-      // would subtract these posns before this adds them, underflowing the
-      // unsent count the sender's rate hint reads.
-      unsentPosnCount_.fetch_add(sendablePosnCount, std::memory_order_relaxed);
     }
     // Read under the guard the post was made beneath, so it reflects the
     // state this post left behind rather than a later thread's.
@@ -545,8 +537,7 @@ void TagSet::failWqesOfTagsInError() {
   // A Tag in error stays there, so no Tag is added while this walks.
   for (const auto& tag : tags_) {
     auto tagGuard = tag->scopedLock();
-    const uint32_t abandonedPosnCount = tag->failPendingWqesIfInError(tagGuard);
-    subtractUnsentPosns(abandonedPosnCount);
+    tag->failPendingWqesIfInError(tagGuard);
   }
 }
 
@@ -638,20 +629,8 @@ ibv_qp_state TagSet::setIbvQpState(ibv_qp_state state) {
   return resultingState;
 }
 
-void TagSet::addUnsentPosns(uint32_t count) {
-  unsentPosnCount_.fetch_add(count, std::memory_order_relaxed);
-}
-
-void TagSet::decrementUnsentPosns() {
-  unsentPosnCount_.fetch_sub(1, std::memory_order_relaxed);
-}
-
-void TagSet::subtractUnsentPosns(uint32_t count) {
-  unsentPosnCount_.fetch_sub(count, std::memory_order_relaxed);
-}
-
 uint32_t TagSet::getUnsentPosnCount() const {
-  return unsentPosnCount_.load(std::memory_order_relaxed);
+  return unsentPosnCount_.count();
 }
 
 } // namespace libsoftmetaroce
