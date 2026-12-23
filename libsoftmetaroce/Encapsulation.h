@@ -18,6 +18,7 @@
 
 #include <folly/io/Cursor.h>
 #include <folly/io/IOBufQueue.h>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -67,6 +68,20 @@ class Encapsulation {
   // buffer is payload vs. framing (e.g., a 4-byte mCRC for UDP).
   [[nodiscard]] virtual size_t payloadSize(
       const folly::io::Cursor& cursor) const noexcept = 0;
+
+  // Returns the process-wide total of UDP and ESUN frames discarded for an
+  // mCRC mismatch, including discards from channels that have closed.
+  [[nodiscard]] static uint64_t getInvalidMcrcDiscardCount() noexcept {
+    return invalidMcrcDiscards_.load(std::memory_order_relaxed);
+  }
+
+ protected:
+  static void countInvalidMcrcDiscard() noexcept {
+    invalidMcrcDiscards_.fetch_add(1, std::memory_order_relaxed);
+  }
+
+ private:
+  inline static std::atomic<uint64_t> invalidMcrcDiscards_{0};
 };
 
 } // namespace libsoftmetaroce

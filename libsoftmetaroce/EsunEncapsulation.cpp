@@ -124,6 +124,7 @@ EsunEncapsulation::deframeIncoming(
         computedIcrc,
         buffer->computeChainDataLength());
     if (FLAGS_libsoftmetaroce_validate_crc) {
+      countInvalidMcrcDiscard();
       return std::nullopt;
     }
   }

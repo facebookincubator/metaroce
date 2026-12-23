@@ -25,6 +25,7 @@
 namespace libsoftmetaroce {
 
 TEST(UdpEncapsulationTest, DeframeRuntFrameDropsWithoutThrow) {
+  const auto before = UdpEncapsulation::getInvalidMcrcDiscardCount();
   UdpEncapsulation encap;
   // A buffer shorter than the trailing mCRC must drop.
   for (size_t len = 0; len < kIcrcSize; ++len) {
@@ -37,6 +38,8 @@ TEST(UdpEncapsulationTest, DeframeRuntFrameDropsWithoutThrow) {
   head->appendToChain(folly::IOBuf::copyBuffer("z"));
   EXPECT_FALSE(encap.deframeIncoming(head))
       << "3 bytes across two buffers is still a runt";
+  EXPECT_EQ(UdpEncapsulation::getInvalidMcrcDiscardCount(), before)
+      << "a runt has no mCRC to fail, so its drop is not an mCRC discard";
 }
 
 TEST(UdpEncapsulationTest, DeframeChainedFrameWithShortHeadValidates) {
@@ -86,11 +89,27 @@ TEST(UdpEncapsulationTest, DeframeFrameWithCorruptMcrcDrops) {
   encap.frameOutgoing(queue, std::nullopt);
   auto framed = queue.move();
   framed->coalesce();
+  auto intact = folly::IOBuf::copyBuffer(framed->data(), framed->length());
   framed->writableData()[framed->length() - 1] ^= 0x01;
 
-  EXPECT_FALSE(encap.deframeIncoming(framed))
+  const auto before = UdpEncapsulation::getInvalidMcrcDiscardCount();
+  auto firstArrival = framed->clone();
+  EXPECT_FALSE(UdpEncapsulation{}.deframeIncoming(firstArrival))
       << "the receiver must drop a frame whose mCRC does not match its "
          "contents rather than act on corrupted bytes";
+  EXPECT_EQ(UdpEncapsulation::getInvalidMcrcDiscardCount(), before + 1)
+      << "the counter makes otherwise silent mCRC drops observable";
+
+  ASSERT_TRUE(encap.deframeIncoming(intact))
+      << "precondition: the same frame with its mCRC intact validates";
+  EXPECT_EQ(UdpEncapsulation::getInvalidMcrcDiscardCount(), before + 1)
+      << "an accepted frame must leave the mCRC discard count unchanged";
+
+  EXPECT_FALSE(encap.deframeIncoming(framed))
+      << "the mCRC discard rule applies on every channel";
+  EXPECT_EQ(UdpEncapsulation::getInvalidMcrcDiscardCount(), before + 2)
+      << "discards from different encapsulations must remain in the total "
+         "after teardown";
 }
 
 TEST(UdpEncapsulationTest, PayloadSizeExcludesMcrc) {

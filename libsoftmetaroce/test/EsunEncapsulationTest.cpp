@@ -378,6 +378,7 @@ TEST_F(EsunEncapsulationTest, RoundTripPreservesPduAndReportsReceivedEcn) {
 }
 
 TEST_F(EsunEncapsulationTest, RejectsShortWrongEthertypeAndCorruptIcrc) {
+  const auto before = Encapsulation::getInvalidMcrcDiscardCount();
   auto shortFrame = folly::IOBuf::copyBuffer(std::string(21, '\0'));
   EXPECT_FALSE(encapsulation_.deframeIncoming(shortFrame).has_value())
       << "a frame shorter than the ESUN headers and mCRC must be rejected";
@@ -387,11 +388,21 @@ TEST_F(EsunEncapsulationTest, RejectsShortWrongEthertypeAndCorruptIcrc) {
   wrongEthertype->writableData()[13] = 0x34;
   EXPECT_FALSE(encapsulation_.deframeIncoming(wrongEthertype).has_value())
       << "an ESUN receiver must reject a frame with the wrong EtherType";
+  EXPECT_EQ(Encapsulation::getInvalidMcrcDiscardCount(), before)
+      << "a frame dropped for its length or EtherType is not an mCRC discard";
 
   auto corrupt = frame("payload");
   corrupt->writableData()[18] ^= 0x01;
   EXPECT_FALSE(encapsulation_.deframeIncoming(corrupt).has_value())
       << "an ESUN receiver must reject a frame with a corrupt mCRC";
+  EXPECT_EQ(Encapsulation::getInvalidMcrcDiscardCount(), before + 1)
+      << "the counter makes otherwise silent mCRC drops observable";
+
+  auto intact = frame("payload");
+  ASSERT_TRUE(encapsulation_.deframeIncoming(intact).has_value())
+      << "precondition: a frame with its mCRC intact validates";
+  EXPECT_EQ(Encapsulation::getInvalidMcrcDiscardCount(), before + 1)
+      << "an accepted frame must leave the mCRC discard count unchanged";
 }
 
 TEST_F(EsunEncapsulationTest, PadsShortFramesBeforeTheIcrc) {
@@ -454,6 +465,7 @@ TEST_F(EsunEncapsulationTest, CorruptIcrcDoesNotPublishMetadataOrMutateTx) {
 TEST_F(EsunEncapsulationTest, DisabledCrcValidationStillReportsEcn) {
   gflags::FlagSaver flagSaver;
   FLAGS_libsoftmetaroce_validate_crc = false;
+  const auto before = Encapsulation::getInvalidMcrcDiscardCount();
   auto corrupt = frame("payload");
   corrupt->writableData()[18] ^= 0x01;
 
@@ -462,6 +474,8 @@ TEST_F(EsunEncapsulationTest, DisabledCrcValidationStillReportsEcn) {
       << "disabled CRC validation should preserve fault-injection behavior";
   EXPECT_EQ(framing->ecn, 3)
       << "disabling CRC validation should not discard valid ESUN metadata";
+  EXPECT_EQ(Encapsulation::getInvalidMcrcDiscardCount(), before)
+      << "a mismatch reported without dropping the frame is not a discard";
 }
 
 TEST_F(EsunEncapsulationTest, UsesProvidedIcrc) {

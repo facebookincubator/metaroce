@@ -60,6 +60,7 @@ std::optional<Encapsulation::IngressMetadata> UdpEncapsulation::deframeIncoming(
         computedICRC,
         buffer->length());
     if (FLAGS_libsoftmetaroce_validate_crc) {
+      countInvalidMcrcDiscard();
       return std::nullopt;
     }
   }
