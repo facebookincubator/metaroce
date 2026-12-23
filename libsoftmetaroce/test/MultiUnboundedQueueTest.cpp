@@ -104,11 +104,14 @@ TEST_F(MultiUnboundedQueueTest, TryDequeueTakesInRotationAndReportsEmpty) {
       << "each queue keeps its own order";
   EXPECT_FALSE(queue_->tryDequeue().has_value())
       << "every entry has been taken, so nothing is left to report";
+  EXPECT_EQ(queue_->size(), 0u)
+      << "the blocking dequeue must not see leftover tokens after a "
+         "synchronous drain";
 
   queue_->enqueue(1, 4);
   EXPECT_EQ(queue_->dequeue(), std::make_pair(1, 4))
-      << "the blocking dequeue counts on the non-waiting one having taken "
-         "exactly one count per entry";
+      << "the blocking dequeue must still return work enqueued after the "
+         "synchronous drain";
   EXPECT_TRUE(queue_->empty())
       << "every enqueued entry has been dequeued exactly once";
 }

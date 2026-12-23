@@ -24,18 +24,20 @@
 
 namespace libsoftmetaroce {
 
-// Runs fn with mutex held, from a thread that is not running a coroutine. It
-// builds a coroutine only to wait on a contended mutex.
+// Acquires a coroutine mutex from a synchronous thread. It builds a coroutine
+// only to wait on a contended mutex.
+[[nodiscard]] inline std::unique_lock<folly::coro::Mutex> lockCoroMutexBlocking(
+    folly::coro::Mutex& mutex) {
+  if (mutex.try_lock()) {
+    return {mutex, std::adopt_lock};
+  }
+  return folly::coro::blockingWait(mutex.co_scoped_lock());
+}
+
 template <typename Fn>
 auto withCoroMutexHeld(folly::coro::Mutex& mutex, Fn&& fn) {
-  if (mutex.try_lock()) {
-    std::scoped_lock<folly::coro::Mutex> lock{std::adopt_lock, mutex};
-    return fn();
-  }
-  return folly::coro::blockingWait([&]() -> folly::coro::Task<decltype(fn())> {
-    auto lock = co_await mutex.co_scoped_lock();
-    co_return fn();
-  }());
+  const auto mutexHold = lockCoroMutexBlocking(mutex);
+  return fn();
 }
 
 // Runs fn with mutex held if the mutex is free, without waiting for it, and

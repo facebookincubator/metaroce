@@ -96,35 +96,33 @@ class MultiUnboundedQueue {
   // Returns a pair containing the queue key from which a value was chosen and
   // the value itself. Should only be called by one thread at a time.
   folly::coro::Task<std::pair<K, T>> co_dequeue() {
-    do {
+    for (;;) {
       co_await folly::coro::co_safe_point;
-      // Always need to wait on countSem_ even if readyQueueKeys_ is not empty
-      // because countSem_ tracks the total number of elements in the
-      // MultiUnboundedQueue and therefore must be decremented on a dequeue.
+      // Each dequeue consumes a token, even when a queue is already ready.
       co_await countSem_.co_wait();
-      co_await mutex_.co_lock();
-    } while (readyQueueKeys_.empty() && (mutex_.unlock(), true));
-
-    // Convert to scoped_lock to simplify unlocking.
-    std::scoped_lock<folly::coro::Mutex> lock{std::adopt_lock, mutex_};
-    co_return dequeueLocked();
+      const auto queueHold = co_await mutex_.co_scoped_lock();
+      // A concurrent queue removal can leave a token with no ready queue.
+      if (!readyQueueKeys_.empty()) {
+        co_return dequeueLocked(queueHold);
+      }
+    }
   }
 
   // Returns nullopt when every queue is empty. Should only be called by one
   // thread at a time.
   std::optional<std::pair<K, T>> tryDequeue() {
-    return withCoroMutexHeld(
-        mutex_, [this]() -> std::optional<std::pair<K, T>> {
-          if (readyQueueKeys_.empty() || !countSem_.try_wait()) {
-            return std::nullopt;
-          }
-          return dequeueLocked();
-        });
+    const auto queueHold = lockCoroMutexBlocking(mutex_);
+    if (readyQueueKeys_.empty() || !countSem_.try_wait()) {
+      return std::nullopt;
+    }
+    return dequeueLocked(queueHold);
   }
 
  private:
-  // Expects mutex_ held, a ready queue, and its entry's count taken.
-  std::pair<K, T> dequeueLocked() {
+  using QueueLock = std::unique_lock<folly::coro::Mutex>;
+
+  // The caller must find a ready queue and consume one semaphore token.
+  std::pair<K, T> dequeueLocked(const QueueLock& /*queueHeld*/) {
     if (nextQueueKeyToSendOn_.has_value()) {
       // Pick the next queue to service according to strict round-robin based
       // on the natural ordering of the queue keys.
