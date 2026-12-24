@@ -267,6 +267,7 @@ set(LSMR_LIB_SRCS
     ConcurrentQpArbiter.h
     ConnectionObserver.h
     Constants.h
+    LocalActivePortSet.h
     ControlSender.h
     Cqe.h
     DatagramSocket.h

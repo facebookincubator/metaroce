@@ -565,6 +565,7 @@ MetaRoceVerbs::MetaRoceVerbs(VerbsRuntime runtime)
       metaRoceBindToPort_(
           static_cast<uint16_t>(FLAGS_libsoftmetaroce_bind_to_port)),
       receiveLoops_(runtime.receiveLoops),
+      localApsBitsByGid_(std::move(runtime.localApsBitsByGid)),
       ownedTimer_(
           runtime.timer == nullptr ? std::make_unique<HighResTimer>("lsmrRetx")
                                    : nullptr),
@@ -581,6 +582,15 @@ MetaRoceVerbs::MetaRoceVerbs(VerbsRuntime runtime)
   attachConnectionObservers([this](ConnectionObserver& observer) {
     registerConnectionObserver(observer);
   });
+  if (!localApsBitsByGid_.empty() &&
+      (!runtime.gidTable.has_value() ||
+       localApsBitsByGid_.size() != runtime.gidTable->size() ||
+       std::ranges::any_of(localApsBitsByGid_, [](auto bit) {
+         return bit.has_value() && *bit >= kMaxPorts;
+       }))) {
+    throw std::invalid_argument(
+        "invalid local readiness mapping for GID table");
+  }
   if (runtime.gidTable.has_value()) {
     useGidTable(std::move(*runtime.gidTable));
   } else {
@@ -648,6 +658,22 @@ void MetaRoceVerbs::useGidTable(std::vector<ibv_gid_entry> gidTable) {
     gid_table_[index].gid_index = static_cast<uint32_t>(index);
   }
   devices_.push_back(makeLsmrDevice());
+}
+
+void MetaRoceVerbs::setActivePortSet(uint16_t portSet) {
+  if (localApsBitsByGid_.empty()) {
+    activePortSet_.setAdvisoryMask(portSet);
+    return;
+  }
+  if (!activePortSet_.set(portSet)) {
+    return;
+  }
+  const auto locked = qpNumToQp_.rlock();
+  for (const auto& [_, qp] : *locked) {
+    if (qp->hasCompletedReceiveSetup()) {
+      qp->signalReadyAsync();
+    }
+  }
 }
 
 void MetaRoceVerbs::onLocalEgressDrop(
@@ -836,7 +862,7 @@ bool MetaRoceVerbs::tryDiscoverMultiport(
       gid_table_.push_back(placeholder);
     }
   }
-  activePortSet_.store(portSet, std::memory_order_relaxed);
+  activePortSet_.setAdvisoryMask(portSet);
   LOG(INFO) << "Multiport: " << children.size() << " ports on "
             << addrIt->second << ", active port set: 0x" << std::hex << portSet
             << std::dec;
@@ -2012,7 +2038,10 @@ int MetaRoceVerbs::ibv_modify_qp(
     }
 
     try {
-      qp->addPortPair(localAddr, entry, remoteAddr);
+      const auto localApsBit = localApsBitsByGid_.empty()
+          ? std::nullopt
+          : localApsBitsByGid_[sgid_index];
+      qp->addPortPair(localAddr, entry, remoteAddr, localApsBit);
     } catch (const std::length_error&) {
       // Active-port state has no bit for another logical port.
       LOG(ERROR) << "libsoftmetaroce: QP " << qpNum

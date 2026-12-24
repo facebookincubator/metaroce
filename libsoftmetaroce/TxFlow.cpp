@@ -251,10 +251,12 @@ void TxFlow::onRtoWake() {
     // If we can still send new data (CC window available, not HRNR blocked,
     // and have WQEs ready), skip retransmission and just signal to send.
     // This avoids wasteful retransmission when we simply haven't had CPU
-    // time to send due to other transmissions or local contention.
+    // time to send due to other transmissions or local contention. During a
+    // port outage a flow can be held despite available window, and the timer
+    // does not own the flow's route.
     if (qp_.getHrnrState() != HrnrState::HRNR_PROBING &&
         qp_.getHrnrState() != HrnrState::HRNR_BLOCKED_TX &&
-        qp_.congestionController_ &&
+        !qp_.hasKnownDownLocalPort() && qp_.congestionController_ &&
         qp_.congestionController_->getAvailableWindowSize(flowId_) > 0 &&
         static_cast<uint16_t>(txState_.sndNxt - txState_.sndUna) <
             kRtoSkipWindowThreshold) {
@@ -559,6 +561,11 @@ std::unique_ptr<struct EgressPacket> TxFlow::getNextPacketToSend() {
   }
 
   maybeFailoverPort();
+  if (isCurrentLocalPortDown()) {
+    VLOG(2) << "TxFlow::getNextPacketToSend() flow " << flowId_
+            << " local port is down; suppressing send";
+    return nullptr;
+  }
 
   // sndCur is held across the attempt so the tracker can be consulted, in the
   // sndCur->retx order the queueing code uses.
@@ -1959,6 +1966,10 @@ void TxFlow::tryMoveToFailoverPortPair(uint32_t priorMoves) {
       qp_.getPortPairRotation() + flowId_ / numPairs);
   const auto& oldPair = qp_.portPairs_.at(oldPairIdx);
   const auto& newPair = qp_.portPairs_.at(newPairIdx);
+  if (qp_.isLocalPortKnownDown(
+          newPair.localPortIdx, qp_.localPortReadiness())) {
+    return;
+  }
   if (newPair.localPortIdx != oldPair.localPortIdx) {
     const auto& newLocalPort = qp_.localPorts_.at(newPair.localPortIdx);
     const auto selected = qp_.getSender().trySelectSendChannelId(
@@ -1999,6 +2010,11 @@ uint16_t TxFlow::selectFailoverPair(
   };
   const uint16_t pairIdx = pairForMove(priorMoves);
   return pairIdx == currentPairIdx ? pairForMove(priorMoves + 1) : pairIdx;
+}
+
+bool TxFlow::isCurrentLocalPortDown() const {
+  const auto& pair = qp_.portPairs_.at(portPairIdx_);
+  return qp_.isLocalPortKnownDown(pair.localPortIdx, qp_.localPortReadiness());
 }
 
 } // namespace libsoftmetaroce

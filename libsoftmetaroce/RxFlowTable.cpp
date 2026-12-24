@@ -82,7 +82,7 @@ std::optional<RxFlowTable::AckRoute> RxFlowTable::rnrCancelRoute() const {
 
   uint16_t pairIdx = qp_.portPairIdxForFlow(flowId);
   uint16_t socketId = initialAckSocketIds_[flowId];
-  const auto localAps = qp_.getLocalActivePortSet();
+  const auto localAps = qp_.localPortReadiness();
   const auto remoteAps = qp_.getRemoteActivePortSet();
   if (!qp_.isPortPairActive(pairIdx, localAps, remoteAps)) {
     auto alt = Flow::selectAlternateRoute(

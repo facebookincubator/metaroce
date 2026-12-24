@@ -265,6 +265,7 @@ class TxFlow : public Flow {
   void applyPendingSourcePortChange();
   void changeSourcePort(const char* reason);
   void tryMoveToFailoverPortPair(uint32_t priorMoves);
+  [[nodiscard]] bool isCurrentLocalPortDown() const;
 
   void disableAndNotifyCongestionControl(const SndCurWriteLock& sndCurHeld);
 

@@ -32,6 +32,7 @@
 #include <libsoftmetaroce/ControlSender.h>
 #include <libsoftmetaroce/EgressProfile.h>
 #include <libsoftmetaroce/HighResTimer.h>
+#include <libsoftmetaroce/LocalActivePortSet.h>
 #include <libsoftmetaroce/MemoryRegions.h>
 #include <libsoftmetaroce/NextFreeId.h>
 #include <libsoftmetaroce/PingController.h>
@@ -92,6 +93,10 @@ struct VerbsRuntime {
   // What the clock captures must outlive the instance.
   WatchdogClock watchdogClock;
   std::optional<std::vector<ibv_gid_entry>> gidTable;
+  // Each supplied GID's bit in live local readiness reports. An empty table
+  // makes reports advisory; an unassigned GID cannot be held by a report.
+  // A caller supplying bits must report initial readiness and link changes.
+  std::vector<std::optional<uint8_t>> localApsBitsByGid;
   DatagramSocketMaker socketMaker;
   ReceiveLoops receiveLoops{ReceiveLoops::RUN};
   // Awaited before each arbiter claim; returning false ends the send loop.
@@ -263,13 +268,11 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
 #endif
 
   [[nodiscard]] uint16_t getActivePortSet() const {
-    return activePortSet_.load(std::memory_order_relaxed);
+    return activePortSet_.wireMask();
   }
-  // Updates the local active-port bitmask; zero means no liveness information
-  // (every local port is treated as active).
-  void setActivePortSet(uint16_t portSet) {
-    activePortSet_.store(portSet, std::memory_order_relaxed);
-  }
+  // Publishes local readiness. With an explicit GID-to-bit mapping, zero holds
+  // sends on mapped ports and a rising bit wakes initialized queue pairs.
+  void setActivePortSet(uint16_t portSet);
   // Requeues an unacknowledged data frame dropped by a local egress queue
   // without counting congestion loss; update setActivePortSet() first when
   // failing over off a down local port. `localQpNum` is the 24-bit wire QP
@@ -521,6 +524,7 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
   const uint16_t metaRoceSendToPort_{};
   const uint16_t metaRoceBindToPort_{};
   const ReceiveLoops receiveLoops_{ReceiveLoops::RUN};
+  const std::vector<std::optional<uint8_t>> localApsBitsByGid_;
 
   // Runtime state.
   std::vector<ibv_device*> devices_; // owned; freed in the destructor
@@ -567,10 +571,9 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
   folly::Synchronized<SrqsByHandle> handleToSrq_;
   // ~Qp deactivates through this hint.
   std::unique_ptr<RcnRateHint> rcnRateHint_;
-  // Atomic because Receiver, PingController, and QP sender threads read it
-  // concurrently while local port state updates write it.
-  static_assert(kMaxPorts <= 16, "activePortSet_ is uint16_t");
-  std::atomic<uint16_t> activePortSet_{0};
+  // Distinguishes unknown liveness from known all-down (0).
+  static_assert(kMaxPorts <= 16, "activePortSet_ mask is uint16_t");
+  LocalActivePortSet activePortSet_;
   // Synchronized is required because this is accessed by the main thread and
   // sender thread.
   folly::Synchronized<folly::F14FastMap<uint32_t, std::unique_ptr<Qp>>>

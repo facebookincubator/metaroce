@@ -301,7 +301,8 @@ TEST_F(RxFlowTableTest, UnallocatedRnrCancelFailsOverWithoutAllocatingFlow) {
   ibv_gid_entry gid1{};
   gid1.gid_index = 1;
 
-  std::atomic<uint16_t> localAps{0x3};
+  LocalActivePortSet localAps;
+  localAps.setAdvisoryMask(0x3);
   Qp multiQp{
       36,
       retxTimer,
@@ -344,8 +345,7 @@ TEST_F(RxFlowTableTest, UnallocatedRnrCancelFailsOverWithoutAllocatingFlow) {
   // port is now down. The other pair is the only one with live local egress.
   multiQp.updateRemoteActivePortSet(
       static_cast<uint16_t>(1u << origPortId), /*nowNs=*/500'000);
-  localAps.store(
-      static_cast<uint16_t>(1u << altPortId), std::memory_order_relaxed);
+  localAps.setAdvisoryMask(static_cast<uint16_t>(1u << altPortId));
   multiQp.scheduleRnrCancelPacket(kMetaRoceInitialTag, /*postedCsn=*/2);
   auto firstFailoverCancel = multiQp.getNextAckOrRnrCancelToSend();
   ASSERT_TRUE(firstFailoverCancel && firstFailoverCancel->packet)
@@ -370,7 +370,7 @@ TEST_F(RxFlowTableTest, UnallocatedRnrCancelFailsOverWithoutAllocatingFlow) {
 
   // Restore local port, then take the original remote port down: RNR-Cancel
   // must also fail over on remote APS without allocating an RxFlow.
-  localAps.store(0x3, std::memory_order_relaxed);
+  localAps.setAdvisoryMask(0x3);
   multiQp.updateRemoteActivePortSet(0x3, /*nowNs=*/1'000'000);
   multiQp.scheduleRnrCancelPacket(kMetaRoceInitialTag, /*postedCsn=*/4);
   auto restoredCancel = multiQp.getNextAckOrRnrCancelToSend();
@@ -393,7 +393,7 @@ TEST_F(RxFlowTableTest, UnallocatedRnrCancelFailsOverWithoutAllocatingFlow) {
   EXPECT_EQ(multiQp.getAllocatedRxFlowCountForTest(), 0u)
       << "remote-port RNR-Cancel failover must also leave the slot unallocated";
 
-  localAps.store(0x4, std::memory_order_relaxed);
+  localAps.setAdvisoryMask(0x4);
   multiQp.scheduleRnrCancelPacket(kMetaRoceInitialTag, /*postedCsn=*/6);
   EXPECT_EQ(multiQp.getNextAckOrRnrCancelToSend(), nullptr)
       << "a cancel must not leave when only an unpaired local port is up";

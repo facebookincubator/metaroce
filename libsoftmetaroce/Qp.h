@@ -37,6 +37,7 @@
 #include <libsoftmetaroce/Cqe.h>
 #include <libsoftmetaroce/EgressPacket.h>
 #include <libsoftmetaroce/Flow.h>
+#include <libsoftmetaroce/LocalActivePortSet.h>
 #include <libsoftmetaroce/MemoryRegions.h>
 #include <libsoftmetaroce/PacketId.h>
 #include <libsoftmetaroce/QpArbiter.h>
@@ -107,6 +108,7 @@ class Qp {
     uint16_t id{}; // logical local port id, not an index into localPorts_
     folly::IPAddress addr;
     ibv_gid_entry gid{};
+    std::optional<uint8_t> localApsBit;
   };
 
   struct RemotePort {
@@ -163,7 +165,7 @@ class Qp {
       SharedReceiveQueue* FOLLY_NULLABLE sharedReceiveQueue = nullptr,
       WatchdogClock watchdogClock = {},
       QpArbiterIface* FOLLY_NULLABLE ackArbiter = nullptr,
-      const std::atomic<uint16_t>* FOLLY_NULLABLE localActivePortSet = nullptr,
+      const LocalActivePortSet* FOLLY_NULLABLE localActivePortSet = nullptr,
       uint32_t initialMdevRttNs = resolveInitialMdevRttNs());
 
   explicit Qp(
@@ -182,7 +184,7 @@ class Qp {
       SharedReceiveQueue* FOLLY_NULLABLE sharedReceiveQueue = nullptr,
       WatchdogClock watchdogClock = {},
       QpArbiterIface* FOLLY_NULLABLE ackArbiter = nullptr,
-      const std::atomic<uint16_t>* FOLLY_NULLABLE localActivePortSet = nullptr,
+      const LocalActivePortSet* FOLLY_NULLABLE localActivePortSet = nullptr,
       uint32_t initialMdevRttNs = resolveInitialMdevRttNs())
       : Qp(qpNum,
            timer,
@@ -441,11 +443,9 @@ class Qp {
     return remoteActivePortSet_;
   }
 
-  // Zero means no liveness information (every local port is treated as active).
+  // Wire encoding of local port liveness (0 when unknown or all ports down).
   [[nodiscard]] uint16_t getLocalActivePortSet() const {
-    return localActivePortSet_
-        ? localActivePortSet_->load(std::memory_order_relaxed)
-        : 0;
+    return localActivePortSet_ ? localActivePortSet_->wireMask() : 0;
   }
 
   void onLocalEgressDrop(uint16_t flowId, uint16_t fsn);
@@ -457,7 +457,8 @@ class Qp {
       const folly::IPAddress& localAddr,
       const ibv_gid_entry& entry,
       uint16_t remotePortId,
-      const folly::IPAddress& remoteAddr);
+      const folly::IPAddress& remoteAddr,
+      std::optional<uint8_t> localApsBit = std::nullopt);
 
   // Verbs compatibility API. IBV_QP_AV supplies SGID/DGID addresses but no port
   // id, so this assigns local and remote ids by pair insertion order and dedups
@@ -469,7 +470,8 @@ class Qp {
   void addPortPair(
       const folly::IPAddress& localAddr,
       const ibv_gid_entry& entry,
-      const folly::IPAddress& remoteAddr);
+      const folly::IPAddress& remoteAddr,
+      std::optional<uint8_t> localApsBit = std::nullopt);
 
   // Test/simple UDP convenience API. This is equivalent to the verbs
   // compatibility overload with a default RoCEv2/UDP GID entry.
@@ -892,19 +894,28 @@ class Qp {
   [[nodiscard]] std::pair<uint16_t, bool> addOrGetLocalPort(
       uint16_t localPortId,
       const folly::IPAddress& localAddr,
-      const ibv_gid_entry& entry);
+      const ibv_gid_entry& entry,
+      std::optional<uint8_t> localApsBit);
   [[nodiscard]] std::pair<uint16_t, bool> addOrGetRemotePort(
       uint16_t remotePortId,
       const folly::IPAddress& remoteAddr);
-  [[nodiscard]] bool isLocalPortActive(
+  [[nodiscard]] LocalPortReadiness localPortReadiness() const {
+    return localActivePortSet_ ? localActivePortSet_->snapshot()
+                               : LocalPortReadiness{};
+  }
+  [[nodiscard]] bool isLocalPortKnownDown(
       uint16_t localPortIdx,
-      uint16_t activePortSet) const;
+      LocalPortReadiness readiness) const;
+  [[nodiscard]] bool isLocalPortEligibleForFailover(
+      uint16_t localPortIdx,
+      LocalPortReadiness readiness) const;
+  [[nodiscard]] bool hasKnownDownLocalPort() const;
   [[nodiscard]] bool isRemotePortActive(
       uint16_t remotePortIdx,
       uint16_t activePortSet) const;
   [[nodiscard]] bool isPortPairActive(
       uint16_t pairIdx,
-      uint16_t localAps,
+      LocalPortReadiness localAps,
       uint16_t remoteAps) const;
 
   // Received-event ring.
@@ -952,7 +963,7 @@ class Qp {
   Sender* sender_;
   RcnRateHint* rcnRateHint_{nullptr};
   const folly::Executor::KeepAlive<>& executor_;
-  const std::atomic<uint16_t>* const localActivePortSet_{nullptr};
+  const LocalActivePortSet* const localActivePortSet_{nullptr};
 
   // Configuration. remoteQpNum_/mtu_ are set later (create-then-modify), so
   // unlike localQpNum_ they cannot be const.

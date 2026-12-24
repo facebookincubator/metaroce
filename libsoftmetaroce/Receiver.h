@@ -25,6 +25,7 @@
 #include <libsoftmetaroce/Constants.h>
 #include <libsoftmetaroce/Ecn.h>
 #include <libsoftmetaroce/IngressPacket.h>
+#include <libsoftmetaroce/LocalActivePortSet.h>
 #include <libsoftmetaroce/Qp.h>
 #include <libsoftmetaroce/RxFlow.h>
 #include <libsoftmetaroce/TxFlow.h>
@@ -57,7 +58,7 @@ class Receiver : public folly::NonCopyableNonMovable {
       PingController& pingController,
       uint16_t metaRoceSendToPort,
       ReplySender replySender,
-      const std::atomic<uint16_t>* activePortSet = nullptr);
+      const LocalActivePortSet* activePortSet = nullptr);
 
   Receiver(Receiver&&) = delete;
   Receiver& operator=(Receiver&&) = delete;
@@ -159,7 +160,7 @@ class Receiver : public folly::NonCopyableNonMovable {
   PingController& pingController_;
   ReplySender replySender_;
   // Points to MetaRoceVerbs::activePortSet_ when multiport is active.
-  const std::atomic<uint16_t>* activePortSet_{nullptr};
+  const LocalActivePortSet* activePortSet_{nullptr};
 
   // Configuration.
   const uint16_t metaRoceSendToPort_; // for naks we send without state.
@@ -169,7 +170,7 @@ class Receiver : public folly::NonCopyableNonMovable {
   std::atomic<uint64_t> srcQpMismatchDiscards_{0};
 
   [[nodiscard]] uint16_t loadActivePortSet() const {
-    return activePortSet_ ? activePortSet_->load(std::memory_order_relaxed) : 0;
+    return activePortSet_ ? activePortSet_->wireMask() : 0;
   }
 };
 

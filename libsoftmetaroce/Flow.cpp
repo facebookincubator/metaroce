@@ -27,28 +27,28 @@ std::optional<Flow::AlternateRoute> Flow::selectAlternateRoute(
     uint16_t flowId,
     uint16_t pairIdx,
     uint16_t socketId,
-    uint16_t localAps,
-    uint16_t remoteAps) {
+    LocalPortReadiness localAps,
+    uint16_t remoteAps,
+    bool allowStaleRemote) {
   const auto& pair = qp.portPairs_.at(pairIdx);
   const auto numPairs = qp.portPairs_.size();
   if (numPairs <= 1) {
     return std::nullopt;
   }
 
-  auto trySelect = [&](bool sameLocalOnly) -> std::optional<AlternateRoute> {
+  auto trySelect = [&](bool sameLocalOnly,
+                       bool requireRemoteUp) -> std::optional<AlternateRoute> {
     auto isEligible = [&](size_t idx) {
-      if (sameLocalOnly &&
-          qp.portPairs_.at(idx).localPortIdx != pair.localPortIdx) {
-        return false;
-      }
-      return qp.isPortPairActive(
-          static_cast<uint16_t>(idx), localAps, remoteAps);
+      const auto& candidate = qp.portPairs_[idx];
+      return (!sameLocalOnly || candidate.localPortIdx == pair.localPortIdx) &&
+          qp.isPortPairActive(
+              static_cast<uint16_t>(idx),
+              localAps,
+              requireRemoteUp ? remoteAps : 0);
     };
     size_t eligibleCount = 0;
     for (size_t offset = 1; offset < numPairs; ++offset) {
-      if (isEligible((pairIdx + offset) % numPairs)) {
-        ++eligibleCount;
-      }
+      eligibleCount += isEligible((pairIdx + offset) % numPairs);
     }
     if (eligibleCount == 0) {
       return std::nullopt;
@@ -84,24 +84,34 @@ std::optional<Flow::AlternateRoute> Flow::selectAlternateRoute(
   };
 
   // Prefer preserving the current local port when it is still active.
-  const bool currentLocalUp =
-      localAps == 0 || qp.isLocalPortActive(pair.localPortIdx, localAps);
-  if (currentLocalUp) {
-    if (auto route = trySelect(/*sameLocalOnly=*/true)) {
+  if (qp.isLocalPortEligibleForFailover(pair.localPortIdx, localAps)) {
+    if (auto route =
+            trySelect(/*sameLocalOnly=*/true, /*requireRemoteUp=*/true)) {
       return route;
     }
   }
-  return trySelect(/*sameLocalOnly=*/false);
+  if (auto route =
+          trySelect(/*sameLocalOnly=*/false, /*requireRemoteUp=*/true)) {
+    return route;
+  }
+  if (allowStaleRemote && remoteAps != 0) {
+    // An idle peer may not send another advertisement after its port comes up.
+    return trySelect(/*sameLocalOnly=*/false, /*requireRemoteUp=*/false);
+  }
+  return std::nullopt;
 }
 
 void Flow::maybeFailoverPort() {
-  const auto localAps = qp_.getLocalActivePortSet();
+  const auto localAps = qp_.localPortReadiness();
   const auto remoteAps = qp_.getRemoteActivePortSet();
-  maybeFailoverPort(localAps, remoteAps);
+  maybeFailoverPort(localAps, remoteAps, /*allowStaleRemote=*/true);
 }
 
-void Flow::maybeFailoverPort(uint16_t localAps, uint16_t remoteAps) {
-  if (localAps == 0 && remoteAps == 0) {
+void Flow::maybeFailoverPort(
+    LocalPortReadiness localAps,
+    uint16_t remoteAps,
+    bool allowStaleRemote) {
+  if (!localAps.authoritative && localAps.mask == 0 && remoteAps == 0) {
     return;
   }
   const auto pairIdx = portPairIdx_;
@@ -123,7 +133,14 @@ void Flow::maybeFailoverPort(uint16_t localAps, uint16_t remoteAps) {
   }
 
   if (const auto nextRoute = selectAlternateRoute(
-          qp_, flowId_, pairIdx, socketId_, localAps, remoteAps)) {
+          qp_,
+          flowId_,
+          pairIdx,
+          socketId_,
+          localAps,
+          remoteAps,
+          allowStaleRemote &&
+              qp_.isLocalPortKnownDown(getLocalPortIdx(), localAps))) {
     applyPortFailover(*nextRoute);
   }
 }

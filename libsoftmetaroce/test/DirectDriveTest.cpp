@@ -39,6 +39,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 namespace libsoftmetaroce {
@@ -265,12 +266,14 @@ struct SimulatedHost {
   explicit SimulatedHost(
       const char* addrStr,
       Sender::SendWaiter waitToSend = {},
-      Sender::SendWaiter waitToSendAck = {})
+      Sender::SendWaiter waitToSendAck = {},
+      std::vector<std::optional<uint8_t>> localApsBitsByGid = {uint8_t{0}})
       : address(addrStr), gidEntry(makeUdpGidEntry(address)), buffer(8192, 0) {
     verbs = std::make_unique<MetaRoceVerbs>(VerbsRuntime{
         .timer = &timer,
         .executor = folly::getKeepAliveToken(executor),
         .gidTable = std::vector<ibv_gid_entry>{gidEntry},
+        .localApsBitsByGid = std::move(localApsBitsByGid),
         .socketMaker = [this](folly::EventBase*) -> DatagramSocketWithModifier {
           auto boundAddress = std::make_shared<folly::SocketAddress>();
           auto socket = std::make_unique<FdFreeBoundSocket>(boundAddress);
@@ -592,6 +595,8 @@ TEST(DirectDriveTest, HrnrProbeSurvivesALocalPortOutage) {
   senderHost.verbs->setActivePortSet(0);
   (*senderQp->getHrnrTimerCallback())();
   senderHost.executor.drain();
+  EXPECT_TRUE(senderHost.outbox.empty())
+      << "an expired HRNR backoff must not let a probe use a known-down port";
 
   senderHost.verbs->setActivePortSet(0x1);
   senderHost.executor.drain();
@@ -904,6 +909,83 @@ TEST(DirectDriveTest, AReceivePostedBeforeRtrTakesDataArrivingAtTheRtrCommit) {
       << "the SEND has to complete the receive the client posted before RTR";
   EXPECT_EQ(wc.status, IBV_WC_SUCCESS)
       << "the receive posted before RTR has to take the SEND cleanly";
+}
+
+TEST(DirectDriveTest, AdvisoryMaskDoesNotHoldDataOnTheSelectedPort) {
+  SimulatedHost senderHost("fc00::1", {}, {}, /*localApsBitsByGid=*/{});
+  ASSERT_NO_FATAL_FAILURE(senderHost.createResources())
+      << "precondition: the sender has a QP";
+  ASSERT_NO_FATAL_FAILURE(
+      senderHost.connectTo(folly::IPAddressV6("fc00::2"), /*peerQpNum=*/10))
+      << "precondition: the sender has one configured port";
+
+  senderHost.verbs->setActivePortSet(0x2);
+  ASSERT_NO_FATAL_FAILURE(senderHost.postSend(/*wrId=*/401))
+      << "precondition: the sender has work to transmit";
+  senderHost.executor.drain();
+
+  EXPECT_FALSE(senderHost.outbox.empty())
+      << "an advisory mask cannot prove that the QP's only port is down";
+  EXPECT_EQ(senderHost.verbs->getActivePortSet(), 0x2)
+      << "advisory readiness still supplies the advertised mask";
+}
+
+TEST(DirectDriveTest, LocalReadinessUsesTheSelectedGidsBit) {
+  SimulatedHost senderHost(
+      "fc00::1", {}, {}, /*localApsBitsByGid=*/{uint8_t{1}});
+  ASSERT_NO_FATAL_FAILURE(senderHost.createResources())
+      << "precondition: the sender has a QP";
+  ASSERT_NO_FATAL_FAILURE(
+      senderHost.connectTo(folly::IPAddressV6("fc00::2"), /*peerQpNum=*/10))
+      << "precondition: the GID supplies the QP's first configured port";
+
+  senderHost.verbs->setActivePortSet(0x1);
+  ASSERT_NO_FATAL_FAILURE(senderHost.postSend(/*wrId=*/401))
+      << "precondition: the sender has work to transmit";
+  senderHost.executor.drain();
+  EXPECT_TRUE(senderHost.outbox.empty())
+      << "bit 0 cannot make a port mapped to bit 1 ready";
+
+  senderHost.verbs->setActivePortSet(0x2);
+  senderHost.executor.drain();
+  EXPECT_FALSE(senderHost.outbox.empty())
+      << "when bit 1 comes up, the QP must send without another post";
+}
+
+TEST(DirectDriveTest, SetActivePortSetZeroHoldsTrafficUntilAPortRecovers) {
+  SimulatedHost senderHost("fc00::1");
+  SimulatedHost receiverHost("fc00::2");
+
+  ASSERT_NO_FATAL_FAILURE(senderHost.createResources());
+  ASSERT_NO_FATAL_FAILURE(receiverHost.createResources());
+  ASSERT_NO_FATAL_FAILURE(
+      senderHost.connectTo(receiverHost.address, receiverHost.qp->qp_num));
+  ASSERT_NO_FATAL_FAILURE(
+      receiverHost.connectTo(senderHost.address, senderHost.qp->qp_num));
+
+  // Mark all local ports known down before posting work.
+  senderHost.verbs->setActivePortSet(0);
+
+  ASSERT_NO_FATAL_FAILURE(receiverHost.postReceive(/*wrId=*/401));
+  ASSERT_NO_FATAL_FAILURE(senderHost.postSend(/*wrId=*/402));
+  senderHost.executor.drain();
+
+  EXPECT_TRUE(senderHost.outbox.empty())
+      << "when all local ports are known down, lsmr must not emit frames onto "
+         "a down port";
+
+  // Bringing port 0 back up must wake the idle QP and complete the send.
+  senderHost.verbs->setActivePortSet(0x1);
+  pumpLink(senderHost, receiverHost);
+
+  ibv_wc wc{};
+  ASSERT_EQ(senderHost.verbs->ibv_poll_cq(senderHost.cq, 1, &wc), 1)
+      << "recovering a local port via setActivePortSet must wake the held QP "
+         "and complete the send";
+  EXPECT_EQ(wc.wr_id, 402u)
+      << "the completion must report the posted send work request's id";
+  EXPECT_EQ(wc.status, IBV_WC_SUCCESS)
+      << "the resumed send must complete cleanly once port 0 returns";
 }
 
 } // namespace libsoftmetaroce

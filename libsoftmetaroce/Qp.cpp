@@ -264,7 +264,7 @@ Qp::Qp(
     SharedReceiveQueue* FOLLY_NULLABLE sharedReceiveQueue,
     WatchdogClock watchdogClock,
     QpArbiterIface* FOLLY_NULLABLE ackArbiter,
-    const std::atomic<uint16_t>* FOLLY_NULLABLE localActivePortSet,
+    const LocalActivePortSet* FOLLY_NULLABLE localActivePortSet,
     uint32_t initialMdevRttNs)
     : retxTimer_(timer),
       arbiter_(arbiter),
@@ -565,21 +565,24 @@ uint32_t Qp::getPortPairRotation() const {
 std::pair<uint16_t, bool> Qp::addOrGetLocalPort(
     uint16_t localPortId,
     const folly::IPAddress& localAddr,
-    const ibv_gid_entry& entry) {
-  if (localPortId >= kMaxPorts) {
+    const ibv_gid_entry& entry,
+    std::optional<uint8_t> localApsBit) {
+  if (localPortId >= kMaxPorts ||
+      (localApsBit.has_value() && *localApsBit >= kMaxPorts)) {
     throw std::length_error("local port id exceeds active-port bitset width");
   }
   if (auto it = localPortIdToIdx_.find(localPortId);
       it != localPortIdToIdx_.end()) {
     const auto idx = it->second;
     const auto& existing = localPorts_.at(idx);
-    if (existing.addr != localAddr || !gidEntriesEqual(existing.gid, entry)) {
+    if (existing.addr != localAddr || !gidEntriesEqual(existing.gid, entry) ||
+        existing.localApsBit != localApsBit) {
       throw std::runtime_error("conflicting local port id");
     }
     return {idx, false};
   }
   const auto idx = static_cast<uint16_t>(localPorts_.size());
-  localPorts_.push_back(LocalPort{localPortId, localAddr, entry});
+  localPorts_.push_back(LocalPort{localPortId, localAddr, entry, localApsBit});
   // Undo the push if the map insert below throws.
   auto undoPush = folly::makeGuard([&] { localPorts_.pop_back(); });
   localPortIdToIdx_.emplace(localPortId, idx);
@@ -616,13 +619,14 @@ void Qp::addPortPair(
     const folly::IPAddress& localAddr,
     const ibv_gid_entry& entry,
     uint16_t remotePortId,
-    const folly::IPAddress& remoteAddr) {
+    const folly::IPAddress& remoteAddr,
+    std::optional<uint8_t> localApsBit) {
   CHECK(txFlows_.empty() && rxFlows_.empty())
       << "port pairs must be configured before setupFlows()";
   // These helpers intern by logical id. That lets multiple pairs share one
   // logical port, while conflicting reuse of an id fails fast.
   const auto [localPortIdx, localInserted] =
-      addOrGetLocalPort(localPortId, localAddr, entry);
+      addOrGetLocalPort(localPortId, localAddr, entry, localApsBit);
   // Remove a newly added local port if a later step throws.
   auto rollbackLocal = folly::makeGuard([&] {
     if (localInserted) {
@@ -657,7 +661,8 @@ void Qp::addPortPair(
 void Qp::addPortPair(
     const folly::IPAddress& localAddr,
     const ibv_gid_entry& entry,
-    const folly::IPAddress& remoteAddr) {
+    const folly::IPAddress& remoteAddr,
+    std::optional<uint8_t> localApsBit) {
   const auto existingPair =
       std::find_if(portPairs_.begin(), portPairs_.end(), [&](const auto& pair) {
         const auto& localPort = localPorts_.at(pair.localPortIdx);
@@ -670,13 +675,31 @@ void Qp::addPortPair(
     return;
   }
   const auto portId = static_cast<uint16_t>(portPairs_.size());
-  addPortPair(portId, localAddr, entry, portId, remoteAddr);
+  addPortPair(portId, localAddr, entry, portId, remoteAddr, localApsBit);
 }
 
-bool Qp::isLocalPortActive(uint16_t localPortIdx, uint16_t activePortSet)
-    const {
-  const auto localPortId = getLocalPortId(localPortIdx);
-  return ((activePortSet >> localPortId) & 1) != 0;
+bool Qp::isLocalPortKnownDown(
+    uint16_t localPortIdx,
+    LocalPortReadiness readiness) const {
+  return readiness.isKnownDown(localPorts_[localPortIdx].localApsBit);
+}
+
+bool Qp::isLocalPortEligibleForFailover(
+    uint16_t localPortIdx,
+    LocalPortReadiness readiness) const {
+  if (readiness.authoritative) {
+    return !isLocalPortKnownDown(localPortIdx, readiness);
+  }
+  return readiness.mask == 0 ||
+      (readiness.mask & (uint16_t{1} << getLocalPortId(localPortIdx))) != 0;
+}
+
+bool Qp::hasKnownDownLocalPort() const {
+  const auto readiness = localPortReadiness();
+  return readiness.authoritative &&
+      std::ranges::any_of(localPorts_, [readiness](const LocalPort& port) {
+           return readiness.isKnownDown(port.localApsBit);
+         });
 }
 
 bool Qp::isRemotePortActive(uint16_t remotePortIdx, uint16_t activePortSet)
@@ -694,14 +717,11 @@ void Qp::onLocalEgressDrop(uint16_t flowId, uint16_t fsn) {
 
 bool Qp::isPortPairActive(
     uint16_t pairIdx,
-    uint16_t localAps,
+    LocalPortReadiness localAps,
     uint16_t remoteAps) const {
-  if (localAps == 0 && remoteAps == 0) {
-    return true;
-  }
   const auto& pair = portPairs_.at(pairIdx);
   const bool localUp =
-      localAps == 0 || isLocalPortActive(pair.localPortIdx, localAps);
+      isLocalPortEligibleForFailover(pair.localPortIdx, localAps);
   const bool remoteUp =
       remoteAps == 0 || isRemotePortActive(pair.remotePortIdx, remoteAps);
   return localUp && remoteUp;
@@ -864,6 +884,10 @@ void Qp::updateRemoteActivePortSet(uint16_t reportedPortSet, uint64_t nowNs) {
     LOG(INFO) << "QP " << localQpNum_ << " remote active port set: 0x"
               << std::hex << stored << " -> 0x" << accepted << std::dec;
     remoteActivePortSet_ = accepted;
+    // A nonzero report with no configured bits also removes peer restrictions.
+    if (accepted == 0 || (accepted & ~stored) != 0) {
+      signalReadyAsync();
+    }
   }
 }
 
@@ -1417,11 +1441,7 @@ std::unique_ptr<struct EgressPacket> Qp::buildNextDataPacket(
     foldQwndBlockedTime(/*windowBlocked=*/false);
     return std::unique_ptr<struct EgressPacket>();
   }
-  // Only the single-owner ring makes the sender the sole writer of TX state;
-  // otherwise a receiver-thread ACK races this read.
-  DCHECK(!usesSingleOwnerRxRing() || hrnrState_ != HrnrState::HRNR_PROBING)
-      << "single-owner sender left the probe loop still in HRNR_PROBING on qp "
-      << localQpNum_;
+  // A port outage can leave the probe pending across sender visits.
   // Count a congestion-window stall only when the QP has unacked data in flight
   // but no flow has window. Pending retransmits do not count: they are never
   // gated by the window (retx can always be sent), so a retx-only flow is not

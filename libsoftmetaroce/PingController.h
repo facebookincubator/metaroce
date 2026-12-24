@@ -23,6 +23,7 @@
 #include <folly/coro/Task.h>
 #include <infiniband/verbs.h>
 #include <libsoftmetaroce/ControlSender.h>
+#include <libsoftmetaroce/LocalActivePortSet.h>
 #include <libsoftmetaroce/codec/PingHeader.h>
 #include <atomic>
 #include <chrono>
@@ -77,7 +78,7 @@ class PingController : public folly::NonCopyableNonMovable {
   explicit PingController(
       ControlSender& controlSender,
       uint16_t sendToPort,
-      const std::atomic<uint16_t>* activePortSet = nullptr);
+      const LocalActivePortSet* activePortSet = nullptr);
   PingController(PingController&&) = delete;
   PingController& operator=(PingController&&) = delete;
 
@@ -128,7 +129,7 @@ class PingController : public folly::NonCopyableNonMovable {
 
   // Injected dependencies.
   ControlSender& controlSender_;
-  const std::atomic<uint16_t>* activePortSet_{nullptr};
+  const LocalActivePortSet* activePortSet_{nullptr};
 
   // Configuration.
   const uint16_t sendToPort_;
@@ -149,7 +150,7 @@ class PingController : public folly::NonCopyableNonMovable {
   uint16_t pingIdCounter_{0}; // guarded by outstandingMutex_
 
   [[nodiscard]] uint16_t loadActivePortSet() const {
-    return activePortSet_ ? activePortSet_->load(std::memory_order_relaxed) : 0;
+    return activePortSet_ ? activePortSet_->wireMask() : 0;
   }
 };
 

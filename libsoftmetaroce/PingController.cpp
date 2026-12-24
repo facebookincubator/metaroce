@@ -43,7 +43,7 @@ namespace libsoftmetaroce {
 PingController::PingController(
     ControlSender& controlSender,
     uint16_t sendToPort,
-    const std::atomic<uint16_t>* activePortSet)
+    const LocalActivePortSet* activePortSet)
     : controlSender_(controlSender),
       activePortSet_(activePortSet),
       sendToPort_(sendToPort) {

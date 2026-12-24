@@ -24,6 +24,7 @@
 namespace libsoftmetaroce {
 
 class Qp;
+struct LocalPortReadiness;
 
 /* base class for Tx and Rx Flows */
 class Flow {
@@ -81,11 +82,15 @@ class Flow {
       uint16_t flowId,
       uint16_t pairIdx,
       uint16_t socketId,
-      uint16_t localAps,
-      uint16_t remoteAps);
+      LocalPortReadiness localAps,
+      uint16_t remoteAps,
+      bool allowStaleRemote = false);
 
  protected:
-  void maybeFailoverPort(uint16_t localAps, uint16_t remoteAps);
+  void maybeFailoverPort(
+      LocalPortReadiness localAps,
+      uint16_t remoteAps,
+      bool allowStaleRemote = false);
   void applyPortFailover(AlternateRoute route);
 
   // Injected dependency.

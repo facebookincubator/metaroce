@@ -114,7 +114,7 @@ class RxFlow : public Flow {
       uint16_t flowId,
       uint16_t pairIdx,
       uint16_t socketId,
-      uint16_t localAps,
+      LocalPortReadiness localAps,
       uint16_t remoteAps);
   std::unique_ptr<struct EgressPacket> getNextAckToSend();
 

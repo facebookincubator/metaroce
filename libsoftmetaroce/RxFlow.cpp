@@ -84,7 +84,7 @@ std::optional<Flow::AlternateRoute> RxFlow::selectLocalAckFallback(
     uint16_t flowId,
     uint16_t pairIdx,
     uint16_t socketId,
-    uint16_t localAps,
+    LocalPortReadiness localAps,
     uint16_t remoteAps) {
   if (remoteAps == 0) {
     return std::nullopt;
@@ -94,7 +94,7 @@ std::optional<Flow::AlternateRoute> RxFlow::selectLocalAckFallback(
 }
 
 bool RxFlow::prepareAckRoute() {
-  const auto localAps = qp_.getLocalActivePortSet();
+  const auto localAps = qp_.localPortReadiness();
   const auto remoteAps = qp_.getRemoteActivePortSet();
   maybeFailoverPort(localAps, remoteAps);
   if (qp_.isPortPairActive(portPairIdx_, localAps, /*remoteAps=*/0)) {

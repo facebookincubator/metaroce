@@ -43,7 +43,7 @@ Receiver::Receiver(
     PingController& pingController,
     const uint16_t metaRoceSendToPort,
     ReplySender replySender,
-    const std::atomic<uint16_t>* activePortSet)
+    const LocalActivePortSet* activePortSet)
     : qpNumToQp_(qpNumToQp),
       pingController_(pingController),
       replySender_(std::move(replySender)),

@@ -12416,6 +12416,46 @@ TEST_F(QpTest, AnActivePortSetWithOnlyUnknownPortsClearsTheKnownSet) {
          "omits it from a nonzero report";
 }
 
+TEST_F(QpTest, ClearingPeerPortRestrictionsWakesTheSender) {
+  ScopedSuppressedTxTimers suppressTimers;
+  Qp multiQp{30, retxTimer, arbiter, executor, mrs, &cq, ibvQp};
+  multiQp.setMtu(mtu);
+  multiQp.addPortPair(
+      0,
+      folly::IPAddress("fc00::1"),
+      makeUdpEntry(),
+      0,
+      folly::IPAddress("fc00::101"));
+  createAlwaysSendingMockCongestionController(multiQp);
+  LimitedTestSender sender(arbiter, mockUDPSocketMaker);
+  multiQp.setupFlows(1, 0, sender);
+
+  multiQp.updateRemoteActivePortSet(0x1);
+  auto payload = std::make_unique<char[]>(mtu);
+  ASSERT_NE(
+      postWqeHelper(
+          &multiQp,
+          {.workType = Wqe::WorkType::kSend,
+           .msgSizeBytes = mtu,
+           .address = payload.get()}),
+      nullptr);
+  auto egress =
+      folly::coro::blockingWait(arbiter.waitForAndGetNextPacketToSend());
+  ASSERT_NE(egress, nullptr);
+  folly::coro::blockingWait(
+      arbiter.handleFaultOnEgress(std::move(egress), EAGAIN));
+  ASSERT_FALSE(arbiter.isQpnReady(multiQp.getLocalQpNum()))
+      << "precondition: an earlier signal cannot mask a missing wake";
+
+  multiQp.updateRemoteActivePortSet(0);
+  EXPECT_FALSE(arbiter.isQpnReady(multiQp.getLocalQpNum()))
+      << "an unsupported wire report does not change which pairs are eligible";
+  multiQp.updateRemoteActivePortSet(0x2);
+  EXPECT_TRUE(arbiter.isQpnReady(multiQp.getLocalQpNum()))
+      << "removing the peer's restrictions must wake the sender even though "
+         "no stored bit turned on";
+}
+
 TEST_F(QpTest, FailoverRestoresOriginalPairWhenRemoteRecovers) {
   // When the original remote port recovers, the flow returns to its complete
   // original pair: local, remote, and bound socket.
@@ -12642,7 +12682,7 @@ TEST_F(QpTest, LocalActivePortSetFailsOverAndRestores) {
   };
   const auto entry = makeUdpEntry();
 
-  std::atomic<uint16_t> localAps{0x7};
+  LocalActivePortSet localAps{0x7};
   Qp multiQp{
       30,
       retxTimer,
@@ -12662,7 +12702,13 @@ TEST_F(QpTest, LocalActivePortSetFailsOverAndRestores) {
       &localAps};
   multiQp.setMtu(mtu);
   for (uint16_t i = 0; i < locals.size(); ++i) {
-    multiQp.addPortPair(i, locals[i], entry, i, remotes[i]);
+    multiQp.addPortPair(
+        i,
+        locals[i],
+        entry,
+        i,
+        remotes[i],
+        /*localApsBit=*/static_cast<uint8_t>(i));
   }
 
   LimitedTestSender sender(arbiter, mockUDPSocketMaker);
@@ -12682,7 +12728,7 @@ TEST_F(QpTest, LocalActivePortSetFailsOverAndRestores) {
   const uint16_t originalSocketId = flowOnLocal0->getSocketId();
 
   // Take local port 0 down; the flow must move to a live local port and socket.
-  localAps.store(0x6, std::memory_order_relaxed);
+  localAps.set(0x6);
   (void)flowOnLocal0->getNextPacketToSend();
   const uint16_t failoverLocalPortId =
       multiQp.getLocalPortId(flowOnLocal0->getLocalPortIdx());
@@ -12695,7 +12741,7 @@ TEST_F(QpTest, LocalActivePortSetFailsOverAndRestores) {
          "port's address";
 
   // Bring local port 0 back up; the flow must restore to its original pair.
-  localAps.store(0x7, std::memory_order_relaxed);
+  localAps.set(0x7);
   (void)flowOnLocal0->getNextPacketToSend();
   EXPECT_EQ(multiQp.getLocalPortId(flowOnLocal0->getLocalPortIdx()), 0)
       << "once local port 0 recovers, the flow must restore to its original pair";
@@ -12720,7 +12766,7 @@ TEST_F(QpTest, FailoverRespectsBothLocalAndRemoteActivePortSets) {
   };
   const auto entry = makeUdpEntry();
 
-  std::atomic<uint16_t> localAps{0x7};
+  LocalActivePortSet localAps{0x7};
   Qp multiQp{
       30,
       retxTimer,
@@ -12740,7 +12786,13 @@ TEST_F(QpTest, FailoverRespectsBothLocalAndRemoteActivePortSets) {
       &localAps};
   multiQp.setMtu(mtu);
   for (uint16_t i = 0; i < locals.size(); ++i) {
-    multiQp.addPortPair(i, locals[i], entry, i, remotes[i]);
+    multiQp.addPortPair(
+        i,
+        locals[i],
+        entry,
+        i,
+        remotes[i],
+        /*localApsBit=*/static_cast<uint8_t>(i));
   }
 
   LimitedTestSender sender(arbiter, mockUDPSocketMaker);
@@ -12749,7 +12801,7 @@ TEST_F(QpTest, FailoverRespectsBothLocalAndRemoteActivePortSets) {
 
   // Local port 0 is down (mask 0x6) and remote port 1 is down (mask 0x5).
   // Only pair 2 has both its local and remote ports active.
-  localAps.store(0x6, std::memory_order_relaxed);
+  localAps.set(0x6);
   multiQp.updateRemoteActivePortSet(0x7);
   multiQp.updateRemoteActivePortSet(0x5);
 
@@ -12784,7 +12836,7 @@ TEST_F(QpTest, LocalActivePortSetFailoverSpreadsAcrossSurvivingPairs) {
   sender.setLimitNumSockets(LimitedTestSender::kMaxSocketsNoLimit);
 
   auto makeLocalApsQp = [&](uint32_t qpNum,
-                            const std::atomic<uint16_t>& localAps) {
+                            const LocalActivePortSet& localAps) {
     return Qp{
         qpNum,
         retxTimer,
@@ -12806,11 +12858,17 @@ TEST_F(QpTest, LocalActivePortSetFailoverSpreadsAcrossSurvivingPairs) {
 
   // One port down: 3 displaced flows on one QP split 1 each across ports 1..3.
   {
-    std::atomic<uint16_t> localAps{0xE};
+    LocalActivePortSet localAps{0xE};
     auto singleDownQp = makeLocalApsQp(30, localAps);
     singleDownQp.setMtu(mtu);
     for (uint16_t i = 0; i < locals.size(); ++i) {
-      singleDownQp.addPortPair(i, locals[i], entry, i, remotes[i]);
+      singleDownQp.addPortPair(
+          i,
+          locals[i],
+          entry,
+          i,
+          remotes[i],
+          /*localApsBit=*/static_cast<uint8_t>(i));
     }
     singleDownQp.setupFlows(12, 0, sender);
 
@@ -12832,11 +12890,17 @@ TEST_F(QpTest, LocalActivePortSetFailoverSpreadsAcrossSurvivingPairs) {
   // Two consecutive ports down (0 and 1): 8 displaced flows on one QP split
   // evenly (4 and 4) across surviving ports 2 and 3.
   {
-    std::atomic<uint16_t> localAps{0xC};
+    LocalActivePortSet localAps{0xC};
     auto twoDownQp = makeLocalApsQp(32, localAps);
     twoDownQp.setMtu(mtu);
     for (uint16_t i = 0; i < locals.size(); ++i) {
-      twoDownQp.addPortPair(i, locals[i], entry, i, remotes[i]);
+      twoDownQp.addPortPair(
+          i,
+          locals[i],
+          entry,
+          i,
+          remotes[i],
+          /*localApsBit=*/static_cast<uint8_t>(i));
     }
     twoDownQp.setupFlows(16, 0, sender);
 
@@ -12860,11 +12924,17 @@ TEST_F(QpTest, LocalActivePortSetFailoverSpreadsAcrossSurvivingPairs) {
   // Two consecutive ports down with one flow per pair (flowId_ < numPairs):
   // the two displaced flows must still split across both surviving ports.
   {
-    std::atomic<uint16_t> localAps{0xC};
+    LocalActivePortSet localAps{0xC};
     auto fourFlowQp = makeLocalApsQp(32, localAps);
     fourFlowQp.setMtu(mtu);
     for (uint16_t i = 0; i < locals.size(); ++i) {
-      fourFlowQp.addPortPair(i, locals[i], entry, i, remotes[i]);
+      fourFlowQp.addPortPair(
+          i,
+          locals[i],
+          entry,
+          i,
+          remotes[i],
+          /*localApsBit=*/static_cast<uint8_t>(i));
     }
     fourFlowQp.setupFlows(4, 0, sender);
 
@@ -13368,7 +13438,7 @@ TEST_F(
     QpTest,
     LocalEgressDropReplaysOnSurvivingPortAndPreservesCongestionWindow) {
   ScopedSuppressedTxTimers suppressTimers;
-  std::atomic<uint16_t> localActivePortSet{0x3};
+  LocalActivePortSet localActivePortSet{0x3};
   Qp multiPortQp(
       /*qpNum=*/100,
       retxTimer,
@@ -13397,13 +13467,15 @@ TEST_F(
       folly::IPAddress("fc00::1"),
       gid0,
       /*remotePortId=*/0,
-      folly::IPAddress("fc00::101"));
+      folly::IPAddress("fc00::101"),
+      /*localApsBit=*/0);
   multiPortQp.addPortPair(
       /*localPortId=*/1,
       folly::IPAddress("fc00::2"),
       gid1,
       /*remotePortId=*/1,
-      folly::IPAddress("fc00::102"));
+      folly::IPAddress("fc00::102"),
+      /*localApsBit=*/1);
   auto ccPtr = std::make_unique<NiceMock<MockCongestionController>>();
   auto* const mockCc = ccPtr.get();
   ON_CALL(*mockCc, getAvailableWindowSize(_)).WillByDefault(Return(100));
@@ -13445,7 +13517,7 @@ TEST_F(
       folly::IPAddress("fc00::1"))
       << "precondition: the initial flow socket is bound to local port 0";
 
-  localActivePortSet.store(0x2, std::memory_order_relaxed);
+  localActivePortSet.set(0x2);
   multiPortQp.onLocalEgressDrop(/*flowId=*/0, sentFsns[0]);
   auto replay = multiPortQp.getNextDataPacketToSend();
   ASSERT_TRUE(replay && replay->packet)
@@ -13752,7 +13824,7 @@ TEST_F(QpTest, TxFlowFailoverReusesBoundChannelWhenNewSocketCreationFails) {
   const auto remote1 = folly::IPAddress("fc00::102");
   const auto entry = makeUdpEntry();
 
-  std::atomic<uint16_t> localAps{0x3};
+  LocalActivePortSet localAps{0x3};
   Qp multiQp{
       30,
       retxTimer,
@@ -13771,8 +13843,8 @@ TEST_F(QpTest, TxFlowFailoverReusesBoundChannelWhenNewSocketCreationFails) {
       nullptr,
       &localAps};
   multiQp.setMtu(mtu);
-  multiQp.addPortPair(0, local0, entry, 0, remote0);
-  multiQp.addPortPair(1, local1, entry, 1, remote1);
+  multiQp.addPortPair(0, local0, entry, 0, remote0, /*localApsBit=*/0);
+  multiQp.addPortPair(1, local1, entry, 1, remote1, /*localApsBit=*/1);
   createAlwaysSendingMockCongestionController(multiQp);
 
   bool failSocketCreation = false;
@@ -13797,7 +13869,7 @@ TEST_F(QpTest, TxFlowFailoverReusesBoundChannelWhenNewSocketCreationFails) {
   const uint16_t healthySock = healthyFlow->getSocketId();
 
   failSocketCreation = true;
-  localAps.store(0x2, std::memory_order_relaxed);
+  localAps.set(0x2);
 
   auto payload = std::make_unique<char[]>(mtu);
   ASSERT_NE(
@@ -13824,7 +13896,8 @@ TEST_F(QpTest, RxFlowRequiresLiveLocalPortAndPrefersLiveRemotePort) {
   const auto remote1 = folly::IPAddress("fc00::102");
   const auto entry = makeUdpEntry();
 
-  std::atomic<uint16_t> localAps{0x3};
+  LocalActivePortSet localAps;
+  localAps.setAdvisoryMask(0x3);
   Qp multiQp{
       30,
       retxTimer,
@@ -13873,7 +13946,7 @@ TEST_F(QpTest, RxFlowRequiresLiveLocalPortAndPrefersLiveRemotePort) {
 
   // Take the original local port down; ACK must move to the live alternate
   // pair.
-  localAps.store(static_cast<uint16_t>(1u << altId), std::memory_order_relaxed);
+  localAps.setAdvisoryMask(static_cast<uint16_t>(1u << altId));
   auto egress = drainAck();
   ASSERT_NE(egress, nullptr) << "precondition: pending ACK is drained";
   EXPECT_EQ(egress->remoteAddr, altRemote)
@@ -13882,7 +13955,7 @@ TEST_F(QpTest, RxFlowRequiresLiveLocalPortAndPrefersLiveRemotePort) {
       << "the ACK must use a socket bound to the surviving local port";
 
   // Restore local port; ACK returns to the original pair.
-  localAps.store(0x3, std::memory_order_relaxed);
+  localAps.setAdvisoryMask(0x3);
   egress = drainAck();
   ASSERT_NE(egress, nullptr);
   EXPECT_EQ(egress->remoteAddr, origRemote)
@@ -13907,8 +13980,7 @@ TEST_F(QpTest, RxFlowRequiresLiveLocalPortAndPrefersLiveRemotePort) {
 
   // Only the original local port is up, but the peer's last ACK reports only
   // the other remote port up. Neither configured pair has both ends up.
-  localAps.store(
-      static_cast<uint16_t>(1u << origId), std::memory_order_relaxed);
+  localAps.setAdvisoryMask(static_cast<uint16_t>(1u << origId));
   egress = drainAck();
   ASSERT_NE(egress, nullptr)
       << "stale peer liveness must not suppress an ACK with live local egress";
@@ -13927,7 +13999,7 @@ TEST_F(QpTest, RxFlowRequiresLiveLocalPortAndPrefersLiveRemotePort) {
       << "the next ACK must keep using the surviving local port";
 
   // A NIC port outside this QP's topology is the only one still up.
-  localAps.store(0x4, std::memory_order_relaxed);
+  localAps.setAdvisoryMask(0x4);
   EXPECT_EQ(drainAck(), nullptr)
       << "an ACK cannot leave if all configured local ports are down";
 }
@@ -13939,7 +14011,8 @@ TEST_F(QpTest, RnrCancelFailsOverOffDownLocalPort) {
   const auto remote1 = folly::IPAddress("fc00::102");
   const auto entry = makeUdpEntry();
 
-  std::atomic<uint16_t> localAps{0x3};
+  LocalActivePortSet localAps;
+  localAps.setAdvisoryMask(0x3);
   Qp multiQp{
       33,
       retxTimer,
@@ -13975,7 +14048,7 @@ TEST_F(QpTest, RnrCancelFailsOverOffDownLocalPort) {
 
   // Take the original local port down and emit RNR-Cancel without draining an
   // ACK first, so failover must happen on the RNR-Cancel path itself.
-  localAps.store(static_cast<uint16_t>(1u << altId), std::memory_order_relaxed);
+  localAps.setAdvisoryMask(static_cast<uint16_t>(1u << altId));
   multiQp.scheduleRnrCancelPacket(kMetaRoceInitialTag, /*postedCsn=*/1);
   auto rnrCancel = multiQp.getNextAckOrRnrCancelToSend();
   ASSERT_TRUE(rnrCancel && rnrCancel->packet)
@@ -14002,7 +14075,8 @@ TEST_F(QpTest, RxFlowFailoverPrefersSameLocalPortWhenAvailable) {
   // With localQpNum = 34 and remoteQpNum = 100 (rotation = 67), flowId 2 lands
   // on pair 0 (L0, R0). Without the same-local-port pass, survivorIndex =
   // (67 + 0 + 2) % 2 = 1 selects (L1, R1) instead of (L0, R1).
-  std::atomic<uint16_t> localAps{0x3};
+  LocalActivePortSet localAps;
+  localAps.setAdvisoryMask(0x3);
   Qp qpMesh{
       34,
       retxTimer,
@@ -14053,6 +14127,199 @@ TEST_F(QpTest, RxFlowFailoverPrefersSameLocalPortWhenAvailable) {
          "existing socket";
   EXPECT_EQ(sender.getAddressFromSocketId(flowOnL0R0->getSocketId()), local0)
       << "the emitted ACK must stay bound to live local0";
+}
+
+TEST_F(QpTest, TxFlowReplaysOnARecoveredLocalPortDespiteStalePeerReadiness) {
+  ScopedSuppressedTxTimers suppressTimers;
+  LocalActivePortSet localAps{0x3};
+  Qp multiQp{/*qpNum=*/100,
+             retxTimer,
+             arbiter,
+             executor,
+             mrs,
+             &cq,
+             ibvQp,
+             /*rcnRateHint=*/nullptr,
+             /*sqSigAll=*/false,
+             /*maxInlineData=*/0,
+             /*sendQueueDepth=*/100,
+             /*receiveQueueDepth=*/100,
+             /*sharedReceiveQueue=*/nullptr,
+             {},
+             /*ackArbiter=*/nullptr,
+             &localAps};
+  multiQp.setMtu(mtu);
+  multiQp.setRemoteQpNum(100);
+  ibv_gid_entry gid0{};
+  gid0.gid_index = 0;
+  ibv_gid_entry gid1{};
+  gid1.gid_index = 1;
+  // Diagonal pairs: (local 0, remote 0) and (local 1, remote 1).
+  multiQp.addPortPair(
+      0,
+      folly::IPAddress("fc00::1"),
+      gid0,
+      0,
+      folly::IPAddress("fc00::101"),
+      /*localApsBit=*/0);
+  multiQp.addPortPair(
+      1,
+      folly::IPAddress("fc00::2"),
+      gid1,
+      1,
+      folly::IPAddress("fc00::102"),
+      /*localApsBit=*/1);
+  createAlwaysSendingMockCongestionController(multiQp);
+
+  LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
+  mockSender.setLimitNumSockets(LimitedTestSender::kMaxSocketsNoLimit);
+  multiQp.setupFlows(1, 1, mockSender);
+  auto* const flow = multiQp.getTxFlowById(0);
+  ASSERT_NE(flow, nullptr);
+
+  auto payload = std::make_unique<char[]>(2 * mtu);
+  ASSERT_NE(
+      postWqeHelper(
+          &multiQp,
+          {.workType = Wqe::WorkType::kSend,
+           .msgSizeBytes = static_cast<uint32_t>(2 * mtu),
+           .address = payload.get()}),
+      nullptr);
+  auto first = multiQp.getNextDataPacketToSend();
+  ASSERT_TRUE(first && first->packet)
+      << "precondition: frame 0 transmits initially";
+  ASSERT_EQ(first->remoteAddr, folly::IPAddress("fc00::101"))
+      << "precondition: flow 0 starts on pair (local 0, remote 0)";
+  auto* const firstData = dynamic_cast<DataPacket*>(first->packet.get());
+  ASSERT_NE(firstData, nullptr);
+  const uint16_t fsn0 = firstData->getDataHeader().getFsn();
+
+  multiQp.updateRemoteActivePortSet(0x1, /*nowNs=*/1'000);
+  localAps.set(0);
+  multiQp.onLocalEgressDrop(/*flowId=*/0, fsn0);
+  EXPECT_EQ(multiQp.getNextDataPacketToSend(), nullptr)
+      << "local-drop replay must wait while every local port is down";
+
+  // The peer has not sent another ACK since it reported only port 0 up.
+  localAps.set(0x2);
+  auto replay = multiQp.getNextDataPacketToSend();
+  ASSERT_TRUE(replay && replay->packet)
+      << "local port 1 must release the held retry without a fresh peer report";
+  EXPECT_EQ(replay->remoteAddr, folly::IPAddress("fc00::102"))
+      << "the retry must use the configured peer of the recovered local port";
+  EXPECT_EQ(
+      mockSender.getAddressFromSocketId(flow->getSocketId()),
+      folly::IPAddress("fc00::2"))
+      << "recovered replay must use a socket bound to live local port 1";
+  auto* const replayData = dynamic_cast<DataPacket*>(replay->packet.get());
+  ASSERT_NE(replayData, nullptr);
+  EXPECT_EQ(replayData->getDataHeader().getFsn(), fsn0)
+      << "held replay must still report FSN 0";
+
+  auto second = multiQp.getNextDataPacketToSend();
+  ASSERT_TRUE(second && second->packet)
+      << "unsent frame 1 must resume forward progress once a usable pair "
+         "returns";
+  EXPECT_EQ(second->remoteAddr, folly::IPAddress("fc00::102"))
+      << "ordinary TX after recovery must route onto usable pair 1";
+}
+
+TEST_F(
+    QpTest,
+    TxFlowSuppressesSendWhenAllLocalPortsKnownDownAndResumesOnRecovery) {
+  ScopedSuppressedTxTimers suppressTimers;
+  // Default-constructed LocalActivePortSet represents unknown liveness.
+  LocalActivePortSet localAps;
+  ASSERT_FALSE(localAps.knownMask().has_value())
+      << "precondition: default local APS represents unknown liveness";
+
+  Qp multiQp{/*qpNum=*/100,
+             retxTimer,
+             arbiter,
+             executor,
+             mrs,
+             &cq,
+             ibvQp,
+             /*rcnRateHint=*/nullptr,
+             /*sqSigAll=*/false,
+             /*maxInlineData=*/0,
+             /*sendQueueDepth=*/100,
+             /*receiveQueueDepth=*/100,
+             /*sharedReceiveQueue=*/nullptr,
+             {},
+             /*ackArbiter=*/nullptr,
+             &localAps};
+  multiQp.setMtu(mtu);
+  multiQp.setRemoteQpNum(100);
+  ibv_gid_entry gid0{};
+  gid0.gid_index = 0;
+  ibv_gid_entry gid1{};
+  gid1.gid_index = 1;
+  multiQp.addPortPair(
+      0,
+      folly::IPAddress("fc00::1"),
+      gid0,
+      0,
+      folly::IPAddress("fc00::101"),
+      /*localApsBit=*/1);
+  multiQp.addPortPair(
+      1,
+      folly::IPAddress("fc00::2"),
+      gid1,
+      1,
+      folly::IPAddress("fc00::102"),
+      /*localApsBit=*/0);
+  createAlwaysSendingMockCongestionController(multiQp);
+
+  LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
+  mockSender.setLimitNumSockets(LimitedTestSender::kMaxSocketsNoLimit);
+  multiQp.setupFlows(1, 1, mockSender);
+  auto* const flow = multiQp.getTxFlowById(0);
+  ASSERT_NE(flow, nullptr);
+
+  auto payload = std::make_unique<char[]>(2 * mtu);
+  ASSERT_NE(
+      postWqeHelper(
+          &multiQp,
+          {.workType = Wqe::WorkType::kSend,
+           .msgSizeBytes = static_cast<uint32_t>(2 * mtu),
+           .address = payload.get()}),
+      nullptr);
+
+  // Unknown liveness permits sending normally.
+  auto first = multiQp.getNextDataPacketToSend();
+  ASSERT_TRUE(first && first->packet)
+      << "unknown local liveness must permit ordinary transmission";
+  auto* const firstData = dynamic_cast<DataPacket*>(first->packet.get());
+  ASSERT_NE(firstData, nullptr);
+  const uint16_t fsn0 = firstData->getDataHeader().getFsn();
+
+  // Known all-down (0) must suppress both ordinary sends and queued replays.
+  localAps.set(0);
+  ASSERT_EQ(localAps.knownMask(), std::optional<uint16_t>{0})
+      << "precondition: set(0) records known all-down rather than unknown";
+  ASSERT_EQ(flow->prepareRetxPacketsIfAny(/*isRtoEvent=*/true), 1u)
+      << "precondition: frame 0 is queued for retransmission";
+  EXPECT_EQ(multiQp.getNextDataPacketToSend(), nullptr)
+      << "known all-down local APS must suppress transmission instead of "
+         "treating zero as unrestricted";
+
+  // Port 1 has readiness bit 0, independent of its position in this QP.
+  localAps.set(0x1);
+  auto replay = multiQp.getNextDataPacketToSend();
+  ASSERT_TRUE(replay && replay->packet)
+      << "bringing local port 1 up must emit the held replay";
+  EXPECT_EQ(replay->remoteAddr, folly::IPAddress("fc00::102"))
+      << "replay after all-ports-down recovery must route onto port 1";
+  auto* const replayData = dynamic_cast<DataPacket*>(replay->packet.get());
+  ASSERT_NE(replayData, nullptr);
+  EXPECT_EQ(replayData->getDataHeader().getFsn(), fsn0)
+      << "held replay must still report FSN 0";
+  auto second = multiQp.getNextDataPacketToSend();
+  ASSERT_TRUE(second && second->packet)
+      << "bringing local port 1 up must emit the remaining unsent frame";
+  EXPECT_EQ(second->remoteAddr, folly::IPAddress("fc00::102"))
+      << "ordinary TX after recovery must route onto port 1";
 }
 
 /*
