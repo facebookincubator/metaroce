@@ -1352,10 +1352,12 @@ void TxFlow::processAckPacket(const AckHeader& ack, uint32_t nowNs) {
                           << numPosnDeallocated << " posns across "
                           << minBrnrMsnByTag.size() << " tag(s)";
   }
-  if (partialRto ? !newlyAckedPkts.empty()
-                 : shouldSackRetransmit || numPosnDeallocated > 0) {
-    prepareRetxPacketsIfAny(
-        false, partialRto ? static_cast<uint32_t>(newlyAckedPkts.size()) : 0);
+  if (partialRto) {
+    if (!newlyAckedPkts.empty()) {
+      continueRtoRecovery(static_cast<uint32_t>(newlyAckedPkts.size()));
+    }
+  } else if (shouldSackRetransmit || numPosnDeallocated > 0) {
+    prepareRetxPacketsIfAny(/*isRtoEvent=*/false);
   }
 
   if (numFramesReturnedToCc > 0) {
@@ -1557,16 +1559,27 @@ void TxFlow::onFramesAbandoned(
   qp_.retireTagsWithAbandonedFrames(tagsWithAbandonedFrames);
 }
 
-uint16_t TxFlow::prepareRetxPacketsIfAny(
-    bool isRtoEvent,
-    uint32_t newlyAckedDuringRto) {
+uint16_t TxFlow::prepareRetxPacketsIfAny(bool isRtoEvent) {
+  return prepareRetxBurst(
+      isRtoEvent ? RetxTrigger::kRtoExpiry : RetxTrigger::kSack,
+      /*newlyAckedCount=*/0);
+}
+
+void TxFlow::continueRtoRecovery(uint32_t newlyAckedCount) {
+  prepareRetxBurst(RetxTrigger::kRtoContinuation, newlyAckedCount);
+}
+
+uint16_t TxFlow::prepareRetxBurst(
+    RetxTrigger trigger,
+    uint32_t newlyAckedCount) {
   if (!hasUnackedData()) {
     return 0;
   }
-  uint16_t retxCount = 0;
+  const bool isRtoEvent = trigger == RetxTrigger::kRtoExpiry;
   const uint32_t maxRetxPackets = isRtoEvent
       ? FLAGS_libsoftmetaroce_rto_retransmission_count
-      : newlyAckedDuringRto;
+      : newlyAckedCount;
+  uint16_t retxCount = 0;
   uint16_t numRetiredAbandonedFrames = 0;
   uint32_t retxRateHints = computeRateHints(
       qp_.congestionController_ ? qp_.congestionController_->getQwnd() : 0);
@@ -1588,12 +1601,13 @@ uint16_t TxFlow::prepareRetxPacketsIfAny(
     // lost. For SACK retransmission with windowed modes, limit the cursor to
     // base on mode, retransmitting only packets outside the
     // reordering tolerance window.
-    const auto cursorLimit = isRtoEvent ? txState_.sndNxt
-        : newlyAckedDuringRto > 0
+    const uint16_t cursorLimit = isRtoEvent ? txState_.sndNxt
+        : trigger == RetxTrigger::kRtoContinuation
         ? txState_.rtoRecoveryEnd.value_or(txState_.sndUna)
         : sackRetxCursorLimit(lockedSndCur);
-    uint32_t selectedInBurst = 0;
-    for (; before(*lockedSndCur, cursorLimit); (*lockedSndCur)++) {
+    for (uint32_t selectedInBurst = 0; before(*lockedSndCur, cursorLimit) &&
+         (maxRetxPackets == 0 || selectedInBurst < maxRetxPackets);
+         ++(*lockedSndCur)) {
       // If sndCur is before cursorLimit and it is not acked, it can be
       // assumed lost.
       uint16_t offsetInTracker = *lockedSndCur - txState_.sndUna;
@@ -1622,10 +1636,7 @@ uint16_t TxFlow::prepareRetxPacketsIfAny(
         VLOG(2) << "Queueing a single probe packet after RTO";
         break;
       }
-      if (maxRetxPackets > 0 && ++selectedInBurst >= maxRetxPackets) {
-        ++(*lockedSndCur);
-        break;
-      }
+      ++selectedInBurst;
     }
     numRetiredAbandonedFrames = retireResolvedFramesAtWindowHead(lockedSndCur);
     if (txState_.rtoRecoveryEnd &&

@@ -203,9 +203,7 @@ class TxFlow : public Flow {
   // Called when either a loss by out-of-order is detected upon processing
   // an ACK or when retransmission timer expires. Returns the number of
   // packets queued for retransmission.
-  uint16_t prepareRetxPacketsIfAny(
-      bool isRtoEvent,
-      uint32_t newlyAckedDuringRto = 0);
+  uint16_t prepareRetxPacketsIfAny(bool isRtoEvent);
 
   void requeueLocallyDroppedFrame(uint16_t fsn);
 
@@ -265,6 +263,10 @@ class TxFlow : public Flow {
   void tryMoveToFailoverPortPair(uint32_t priorMoves);
 
   void disableAndNotifyCongestionControl(const SndCurWriteLock& sndCurHeld);
+
+  enum class RetxTrigger { kRtoExpiry, kRtoContinuation, kSack };
+  void continueRtoRecovery(uint32_t newlyAckedCount);
+  uint16_t prepareRetxBurst(RetxTrigger trigger, uint32_t newlyAckedCount);
 
   [[nodiscard]] Wqe* FOLLY_NULLABLE liveRetxWqeOrAbandon(
       uint16_t fsn,
