@@ -505,8 +505,8 @@ class MetaRoceVerbs : public RdmaVerbs, public folly::NonCopyableNonMovable {
     uint16_t maxFwnd{0};
 
     // Retransmission and timing.
-    uint32_t initialMdevRttNs{0};
     SackRetransmissionConfig sackRetxConfig{};
+    TxTimingConfig txTiming{};
 
     bool operator==(const TransportConfig&) const = default;
 

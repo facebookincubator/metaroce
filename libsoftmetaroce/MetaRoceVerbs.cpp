@@ -542,7 +542,6 @@ MetaRoceVerbs::TransportConfig MetaRoceVerbs::TransportConfig::fromFlags() {
       .ccSpec = CongestionControllerFactory::parseSpec(
           FLAGS_libsoftmetaroce_cc_algorithm),
       .maxFwnd = maxFwndFlag(),
-      .initialMdevRttNs = resolveInitialMdevRttNs(),
       .sackRetxConfig =
           SackRetransmissionConfig{
               .mode = parseSackRetransmissionMode(
@@ -550,6 +549,7 @@ MetaRoceVerbs::TransportConfig MetaRoceVerbs::TransportConfig::fromFlags() {
                           .value(),
               .fraction = FLAGS_libsoftmetaroce_sack_retransmission_fraction,
           },
+      .txTiming = TxTimingConfig::fromFlags(),
   };
 }
 
@@ -2172,7 +2172,7 @@ int MetaRoceVerbs::ibv_modify_qp(
               transportConfig_.rxFlowCount,
               *sender_,
               transportConfig_.sackRetxConfig,
-              transportConfig_.initialMdevRttNs);
+              transportConfig_.txTiming);
         } catch (const folly::AsyncSocketException& e) {
           return withErrno(socketFailureErrno(e, "ibv_modify_qp send socket"));
         } catch (const std::length_error&) {
@@ -2468,7 +2468,7 @@ struct ibv_qp* FOLLY_NULLABLE MetaRoceVerbs::ibv_create_qp(
           watchdogClock_,
           ackArbiter_.get(),
           &activePortSet_,
-          effectiveConfig.initialMdevRttNs);
+          effectiveConfig.txTiming.initialMdevRttNs);
       const Tag& tag = qp->existingTag(kMetaRoceInitialTag);
       initialTagConfig = {
           .localQpNum = thisQpn,

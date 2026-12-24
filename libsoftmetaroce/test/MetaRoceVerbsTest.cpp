@@ -7615,4 +7615,142 @@ TEST(MetaRoceVerbsTest, TwoVerbsInstancesResolveIndependentFlowCounts) {
   tearDown(verbsB, liveB);
 }
 
+TEST(
+    MetaRoceVerbsTest,
+    FirstQpMaxRtoOverrideAppliesToRetryAndAckAgingConsistently) {
+  gflags::FlagSaver flagSaver;
+  const auto makeSocket = [](folly::EventBase* evb) -> SocketWithModifier {
+    return {std::make_unique<NiceMock<MockUDPSocket>>(evb), nullptr};
+  };
+  struct LiveQp {
+    struct ibv_cq* cq{nullptr};
+    struct ibv_pd* pd{nullptr};
+    struct ibv_qp* ibvqp{nullptr};
+    Qp* qp{nullptr};
+  };
+  auto bringQpToRtr = [](MetaRoceVerbs& verbs) -> LiveQp {
+    LiveQp out;
+    struct ibv_context context{};
+    out.cq = verbs.ibv_create_cq(&context, 10, nullptr, nullptr, 0);
+    EXPECT_NE(out.cq, nullptr);
+    out.pd = verbs.ibv_alloc_pd(&context);
+    EXPECT_NE(out.pd, nullptr);
+    struct ibv_qp_init_attr initAttr{};
+    initAttr.send_cq = out.cq;
+    initAttr.recv_cq = out.cq;
+    out.ibvqp = verbs.ibv_create_qp(out.pd, &initAttr);
+    EXPECT_NE(out.ibvqp, nullptr);
+    struct ibv_qp_attr attr{};
+    const auto remote = folly::IPAddressV6("fc00::1");
+    std::memcpy(attr.ah_attr.grh.dgid.raw, remote.toBinary().data(), 16);
+    attr.dest_qp_num = MetaRoceVerbs::combineQpAndTag(10, kMetaRoceInitialTag);
+    attr.path_mtu = IBV_MTU_2048;
+    attr.qp_state = IBV_QPS_INIT;
+    EXPECT_EQ(
+        verbs.ibv_modify_qp(
+            out.ibvqp,
+            &attr,
+            IBV_QP_DEST_QPN | IBV_QP_AV | IBV_QP_PATH_MTU | IBV_QP_STATE),
+        0)
+        << "precondition: transitioning the QP to INIT must succeed";
+    attr.qp_state = IBV_QPS_RTR;
+    EXPECT_EQ(verbs.ibv_modify_qp(out.ibvqp, &attr, IBV_QP_STATE), 0)
+        << "precondition: transitioning the QP to RTR must succeed";
+    out.qp = verbs.getQpByNum(MetaRoceVerbs::qpAndTagToQp(out.ibvqp->qp_num));
+    return out;
+  };
+  auto testRetryAndAckCeiling = [](Qp& qp) {
+    SCOPED_TRACE(qp.getLocalQpNum());
+    TxFlow* const flow = qp.getTxFlowById(0);
+    ASSERT_NE(flow, nullptr);
+    auto& txState = flow->getTxState();
+    const auto initialRtt = txState.rtt;
+    txState.rtt.sampled = true;
+    txState.rtt.estRttNs = 500'000'000u;
+    EXPECT_EQ(flow->computeRtoIntervalUs(), 10'000u)
+        << "the first QP's ceiling must cap retries on every QP in this "
+           "verbs instance";
+    txState.rtt = initialRtt;
+
+    const auto mtu = qp.getMtu();
+    std::vector<char> payload(3 * mtu, 'x');
+    LocalSges sges{LocalSge{
+        .address = payload.data(),
+        .length = static_cast<uint32_t>(payload.size()),
+        .lkey = 0}};
+    auto wqe = std::make_unique<SendWqe>(1 /*workReqId*/, sges, mtu);
+    wqe->setMsn(0);
+    wqe->setCsn(0);
+    // The third posn is unsent so neither ACK completes the fixture's WQE.
+    for (int i = 0; i < 2; ++i) {
+      txState.tracker.emplace_back(
+          PacketId(
+              wqe.get(), kMetaRoceInitialTag, wqe->allocateNextPosn(), mtu),
+          Flow::FsnState::UNACKED);
+    }
+    auto clearTracker =
+        folly::makeGuard([&txState] { txState.tracker.clear(); });
+    txState.sndUna = 0;
+    *(txState.sndCur.wlock()) = 2;
+    txState.sndNxt = 2;
+
+    constexpr uint32_t kNowNs = 1'000'000'000;
+    constexpr uint32_t kDelayedAgeNs = 60'000'000;
+    constexpr uint32_t kFreshAgeNs = 1'000'000;
+    auto ackThrough = [flow](uint16_t fsn, uint32_t ageNs) {
+      flow->processAckPacket(
+          AckHeader::AckHeaderBuilder()
+              .setAckStatus(AckStatus::ACK)
+              .setTag(kMetaRoceInitialTag)
+              .setCumulativeFsn(fsn)
+              .setMaxRcvdFsn(fsn)
+              .setTimestamp(kNowNs - ageNs)
+              .build(),
+          kNowNs);
+    };
+
+    ackThrough(0, kDelayedAgeNs);
+    EXPECT_EQ(txState.sndUna, 0u)
+        << "a 60 ms ACK must not retire a frame when the captured 10 ms RTO "
+           "caps ACK age at 40 ms";
+    ackThrough(1, kFreshAgeNs);
+    EXPECT_EQ(txState.sndUna, 2u)
+        << "a fresh cumulative ACK must retire both frames";
+  };
+  auto tearDown = [](MetaRoceVerbs& verbs, const LiveQp& live) {
+    EXPECT_EQ(verbs.ibv_destroy_qp(live.ibvqp), 0);
+    EXPECT_EQ(verbs.ibv_dealloc_pd(live.pd), 0);
+    EXPECT_EQ(verbs.ibv_destroy_cq(live.cq), 0);
+  };
+
+  ASSERT_FALSE(
+      gflags::SetCommandLineOption("libsoftmetaroce_slow_receiver", "false")
+          .empty())
+      << "precondition: slow_receiver flag must accept false";
+  ASSERT_FALSE(
+      gflags::SetCommandLineOption("libsoftmetaroce_max_rto_us", "50000")
+          .empty())
+      << "precondition: max_rto_us flag must accept 50000";
+  MetaRoceVerbs verbs(makeSocket);
+
+  ASSERT_FALSE(
+      gflags::SetCommandLineOption("libsoftmetaroce_max_rto_us", "10000")
+          .empty())
+      << "precondition: max_rto_us flag must accept 10000";
+  const LiveQp firstQp = bringQpToRtr(verbs);
+  ASSERT_NE(firstQp.qp, nullptr);
+  ASSERT_NO_FATAL_FAILURE(testRetryAndAckCeiling(*firstQp.qp));
+
+  ASSERT_FALSE(
+      gflags::SetCommandLineOption("libsoftmetaroce_max_rto_us", "200000")
+          .empty())
+      << "precondition: max_rto_us flag must accept 200000";
+  const LiveQp secondQp = bringQpToRtr(verbs);
+  ASSERT_NE(secondQp.qp, nullptr);
+  ASSERT_NO_FATAL_FAILURE(testRetryAndAckCeiling(*secondQp.qp));
+
+  tearDown(verbs, secondQp);
+  tearDown(verbs, firstQp);
+}
+
 } // namespace libsoftmetaroce

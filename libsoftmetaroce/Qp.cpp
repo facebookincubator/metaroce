@@ -712,7 +712,7 @@ void Qp::setupFlows(
     uint32_t rxFlowCount,
     Sender& sender,
     SackRetransmissionConfig sackRetxConfig,
-    uint32_t initialMdevRttNs) {
+    TxTimingConfig timingConfig) {
   if (portPairs_.empty()) {
     throw std::runtime_error("No port pairs");
   }
@@ -783,7 +783,7 @@ void Qp::setupFlows(
         &retxTimer_,
         portPairIdxForFlow(flowId),
         sackRetxConfig,
-        initialMdevRttNs);
+        timingConfig);
     if (congestionController_) {
       congestionController_->onFlowAdded(flowId);
     } else {

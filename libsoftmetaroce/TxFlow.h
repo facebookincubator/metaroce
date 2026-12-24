@@ -69,6 +69,16 @@ std::string_view toStringView(SackRetransmissionMode mode);
 // slow-receiver mode when --libsoftmetaroce_initial_mdev_rtt_us is unset).
 uint32_t resolveInitialMdevRttNs();
 
+// RTO ceiling and initial RTT deviation prior for transmit flows.
+struct TxTimingConfig {
+  uint64_t maxRtoNs{0};
+  uint32_t initialMdevRttNs{0};
+
+  bool operator==(const TxTimingConfig&) const = default;
+
+  [[nodiscard]] static TxTimingConfig fromFlags();
+};
+
 class Qp;
 struct EgressPacket;
 class DataPacket;
@@ -76,12 +86,6 @@ class DataPacket;
 class TxFlow : public Flow {
  public:
   using SndCurWriteLock = folly::Synchronized<uint16_t>::WLockedPtr;
-
-  // It is not permitted for any device to be farther away than 200ms.
-  // Our RTO cannot be larger than this value, even after exponential
-  // backoff.
-  const uint32_t kDefaultMaxRtoNs{
-      FLAGS_libsoftmetaroce_max_rto_us * kNsPerUs}; // 200ms
 
   struct TxState {
     explicit TxState() = default;
@@ -133,7 +137,7 @@ class TxFlow : public Flow {
       Timer* qpRetxTimer,
       uint16_t portPairIdx,
       SackRetransmissionConfig sackRetxConfig = {},
-      uint32_t initialMdevRttNs = resolveInitialMdevRttNs());
+      TxTimingConfig timingConfig = TxTimingConfig::fromFlags());
 
   TxFlow(TxFlow&& other) noexcept;
 

@@ -555,7 +555,7 @@ class Qp {
       uint32_t rxFlowCount,
       Sender& sender,
       SackRetransmissionConfig sackRetxConfig = {},
-      uint32_t initialMdevRttNs = resolveInitialMdevRttNs());
+      TxTimingConfig timingConfig = TxTimingConfig::fromFlags());
 
   void setMtu(uint16_t mtu) {
     mtu_ = mtu;

@@ -124,12 +124,13 @@ WorkCompletionStatus ackStatusToWorkCompletionStatus(AckStatus ackStatus) {
 
 // Slow-receiver mode raises the RTO ceiling unless the operator set one.
 uint64_t resolveMaxRtoNs(uint64_t defaultMaxRtoNs) {
+  if (!FLAGS_libsoftmetaroce_slow_receiver) {
+    return defaultMaxRtoNs;
+  }
   const bool maxRtoIsDefault =
       gflags::GetCommandLineFlagInfoOrDie("libsoftmetaroce_max_rto_us")
           .is_default;
-  return FLAGS_libsoftmetaroce_slow_receiver && maxRtoIsDefault
-      ? kSlowReceiverMaxRtoNs
-      : defaultMaxRtoNs;
+  return maxRtoIsDefault ? kSlowReceiverMaxRtoNs : defaultMaxRtoNs;
 }
 
 } // namespace
@@ -144,6 +145,14 @@ uint32_t resolveInitialMdevRttNs() {
   return FLAGS_libsoftmetaroce_initial_mdev_rtt_us * kNsPerUs;
 }
 
+TxTimingConfig TxTimingConfig::fromFlags() {
+  return {
+      .maxRtoNs = resolveMaxRtoNs(
+          uint64_t{FLAGS_libsoftmetaroce_max_rto_us} * kNsPerUs),
+      .initialMdevRttNs = resolveInitialMdevRttNs(),
+  };
+}
+
 TxFlow::TxFlow(
     Qp& qp,
     uint16_t flowId,
@@ -151,17 +160,17 @@ TxFlow::TxFlow(
     Timer* qpRetxTimer,
     uint16_t portPairIdx,
     SackRetransmissionConfig sackRetxConfig,
-    uint32_t initialMdevRttNs)
+    TxTimingConfig timingConfig)
     : Flow(qp, flowId, socketId, portPairIdx),
       qpRetxTimer_{qpRetxTimer},
       sackRetxConfig_{sackRetxConfig},
       minRtoNs_{uint64_t{FLAGS_libsoftmetaroce_min_rto_us} * kNsPerUs},
-      maxRtoNs_{resolveMaxRtoNs(kDefaultMaxRtoNs)},
+      maxRtoNs_{timingConfig.maxRtoNs},
       rhoNs_{FLAGS_libsoftmetaroce_rto_rho_us * kNsPerUs} {
   retxTimerCallback_ =
       std::make_unique<Timer::Callback>([this]() { onRtoWake(); });
   txState_.rtt.estRttNs = FLAGS_libsoftmetaroce_initial_est_rtt_us * kNsPerUs;
-  txState_.rtt.mdevRttNs = initialMdevRttNs;
+  txState_.rtt.mdevRttNs = timingConfig.initialMdevRttNs;
 
   VLOG(2) << "TxFlow Initialized, flowId: " << flowId
           << " socketId: " << socketId_
@@ -1007,7 +1016,7 @@ void TxFlow::processAckPacket(const AckHeader& ack, uint32_t nowNs) {
   // timestamp-based age check and RTT updates so it does not skew RTT.
   const auto rttNs = computeRttNs(ack.getTimestamp(), nowNs);
   if (ack.getTimestamp()) {
-    const uint64_t maxRtoLimitNs = uint64_t{kDefaultMaxRtoNs} << 2;
+    const uint64_t maxRtoLimitNs = maxRtoNs_ << 2;
     const uint64_t rttLimitNs =
         (uint64_t{txState_.rtt.estRttNs} + txState_.rtt.mdevRttNs) *
         kStaleAckRttMultiplier;
