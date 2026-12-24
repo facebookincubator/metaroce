@@ -108,6 +108,14 @@ class RxFlow : public Flow {
     return ackSeq_.load(std::memory_order_acquire) != 0;
   }
 
+  [[nodiscard]] bool prepareAckRoute();
+  static std::optional<AlternateRoute> selectLocalAckFallback(
+      const Qp& qp,
+      uint16_t flowId,
+      uint16_t pairIdx,
+      uint16_t socketId,
+      uint16_t localAps,
+      uint16_t remoteAps);
   std::unique_ptr<struct EgressPacket> getNextAckToSend();
 
  private:

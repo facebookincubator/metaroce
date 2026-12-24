@@ -61,8 +61,8 @@ class RxFlowTable {
   // Returned pointers remain valid until this table is destroyed.
   [[nodiscard]] RxFlow* FOLLY_NULLABLE getOrCreate(uint16_t flowId);
 
-  // Caller must own the Qp's ACK-egress turn; rnrCancelRoute returns
-  // std::nullopt when size() == 0.
+  // The caller must own the QP's ACK-egress turn. Returns no route when
+  // there are no configured receive flows or no usable local port.
   [[nodiscard]] std::optional<AckRoute> rnrCancelRoute() const;
   [[nodiscard]] std::unique_ptr<struct EgressPacket> nextAckToSend();
 

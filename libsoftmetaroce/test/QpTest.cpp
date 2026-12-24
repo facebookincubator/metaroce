@@ -13817,6 +13817,244 @@ TEST_F(QpTest, TxFlowFailoverReusesBoundChannelWhenNewSocketCreationFails) {
       << "failover must reuse the channel already bound on local1";
 }
 
+TEST_F(QpTest, RxFlowRequiresLiveLocalPortAndPrefersLiveRemotePort) {
+  const auto local0 = folly::IPAddress("fc00::1");
+  const auto local1 = folly::IPAddress("fc00::2");
+  const auto remote0 = folly::IPAddress("fc00::101");
+  const auto remote1 = folly::IPAddress("fc00::102");
+  const auto entry = makeUdpEntry();
+
+  std::atomic<uint16_t> localAps{0x3};
+  Qp multiQp{
+      30,
+      retxTimer,
+      arbiter,
+      executor,
+      mrs,
+      &cq,
+      ibvQp,
+      nullptr,
+      false,
+      0,
+      kMaxQpWorkRequests,
+      kMaxQpWorkRequests,
+      nullptr,
+      {},
+      nullptr,
+      &localAps};
+  multiQp.setMtu(mtu);
+  multiQp.addPortPair(0, local0, entry, 0, remote0);
+  multiQp.addPortPair(1, local1, entry, 1, remote1);
+
+  LimitedTestSender sender(arbiter, mockUDPSocketMaker);
+  sender.setLimitNumSockets(LimitedTestSender::kMaxSocketsNoLimit);
+  multiQp.setupFlows(2, 2, sender);
+
+  RxFlow* rxFlow = multiQp.getRxFlowById(0);
+  ASSERT_NE(rxFlow, nullptr);
+  const bool startedOn0 = rxFlow->getRemoteAddr() == remote0;
+  const uint16_t origId = startedOn0 ? 0 : 1;
+  const uint16_t altId = 1 - origId;
+  const auto& origLocal = startedOn0 ? local0 : local1;
+  const auto& origRemote = startedOn0 ? remote0 : remote1;
+  const auto& altLocal = startedOn0 ? local1 : local0;
+  const auto& altRemote = startedOn0 ? remote1 : remote0;
+
+  auto drainAck = [&]() {
+    const AckHeader ack = AckHeader::AckHeaderBuilder()
+                              .setCumulativeFsn(0)
+                              .setMaxRcvdFsn(0)
+                              .setAckStatus(AckStatus::ACK)
+                              .setTimestamp(12345)
+                              .build();
+    rxFlow->setPendingAck(ack, /*ingressSourcePort=*/40000);
+    return rxFlow->getNextAckToSend();
+  };
+
+  // Take the original local port down; ACK must move to the live alternate
+  // pair.
+  localAps.store(static_cast<uint16_t>(1u << altId), std::memory_order_relaxed);
+  auto egress = drainAck();
+  ASSERT_NE(egress, nullptr) << "precondition: pending ACK is drained";
+  EXPECT_EQ(egress->remoteAddr, altRemote)
+      << "RxFlow must move ACKs off a down local port onto a live pair";
+  EXPECT_EQ(sender.getAddressFromSocketId(rxFlow->getSocketId()), altLocal)
+      << "the ACK must use a socket bound to the surviving local port";
+
+  // Restore local port; ACK returns to the original pair.
+  localAps.store(0x3, std::memory_order_relaxed);
+  egress = drainAck();
+  ASSERT_NE(egress, nullptr);
+  EXPECT_EQ(egress->remoteAddr, origRemote)
+      << "once the original local port recovers, RxFlow must restore to its "
+         "original pair";
+  EXPECT_EQ(sender.getAddressFromSocketId(rxFlow->getSocketId()), origLocal)
+      << "the restored ACK must use a socket bound to the original local port";
+
+  const auto* const originalAckSocket = egress->socketToSendOn;
+
+  // Take the original remote port down; ACK must move to the live alternate
+  // pair.
+  multiQp.updateRemoteActivePortSet(0x3);
+  multiQp.updateRemoteActivePortSet(static_cast<uint16_t>(1u << altId));
+  egress = drainAck();
+  ASSERT_NE(egress, nullptr)
+      << "RxFlow must still emit an ACK after remote port failover";
+  EXPECT_EQ(egress->remoteAddr, altRemote)
+      << "RxFlow must move ACKs off a down remote port onto a live pair";
+  EXPECT_EQ(sender.getAddressFromSocketId(rxFlow->getSocketId()), altLocal)
+      << "the ACK must use a socket bound to the surviving local port";
+
+  // Only the original local port is up, but the peer's last ACK reports only
+  // the other remote port up. Neither configured pair has both ends up.
+  localAps.store(
+      static_cast<uint16_t>(1u << origId), std::memory_order_relaxed);
+  egress = drainAck();
+  ASSERT_NE(egress, nullptr)
+      << "stale peer liveness must not suppress an ACK with live local egress";
+  EXPECT_EQ(egress->remoteAddr, origRemote)
+      << "the ACK must use the configured pair of the only live local port";
+  EXPECT_EQ(egress->socketToSendOn, originalAckSocket)
+      << "the ACK must leave from the live local port, not the down port";
+
+  egress = drainAck();
+  ASSERT_NE(egress, nullptr)
+      << "an ACK must still leave while the peer continues to report that "
+         "remote port down";
+  EXPECT_EQ(egress->remoteAddr, origRemote)
+      << "stale peer liveness must not dislodge the only locally live pair";
+  EXPECT_EQ(egress->socketToSendOn, originalAckSocket)
+      << "the next ACK must keep using the surviving local port";
+
+  // A NIC port outside this QP's topology is the only one still up.
+  localAps.store(0x4, std::memory_order_relaxed);
+  EXPECT_EQ(drainAck(), nullptr)
+      << "an ACK cannot leave if all configured local ports are down";
+}
+
+TEST_F(QpTest, RnrCancelFailsOverOffDownLocalPort) {
+  const auto local0 = folly::IPAddress("fc00::1");
+  const auto local1 = folly::IPAddress("fc00::2");
+  const auto remote0 = folly::IPAddress("fc00::101");
+  const auto remote1 = folly::IPAddress("fc00::102");
+  const auto entry = makeUdpEntry();
+
+  std::atomic<uint16_t> localAps{0x3};
+  Qp multiQp{
+      33,
+      retxTimer,
+      arbiter,
+      executor,
+      mrs,
+      &cq,
+      ibvQp,
+      nullptr,
+      false,
+      0,
+      kMaxQpWorkRequests,
+      kMaxQpWorkRequests,
+      nullptr,
+      {},
+      nullptr,
+      &localAps};
+  multiQp.setMtu(mtu);
+  multiQp.addPortPair(0, local0, entry, 0, remote0);
+  multiQp.addPortPair(1, local1, entry, 1, remote1);
+
+  LimitedTestSender sender(arbiter, mockUDPSocketMaker);
+  sender.setLimitNumSockets(LimitedTestSender::kMaxSocketsNoLimit);
+  multiQp.setupFlows(1, 1, sender);
+
+  RxFlow* const rxFlow = multiQp.getRxFlowById(0);
+  ASSERT_NE(rxFlow, nullptr);
+  const bool startedOn0 = rxFlow->getRemoteAddr() == remote0;
+  const uint16_t origId = startedOn0 ? 0 : 1;
+  const uint16_t altId = 1 - origId;
+  const auto& altLocal = startedOn0 ? local1 : local0;
+  const auto& altRemote = startedOn0 ? remote1 : remote0;
+
+  // Take the original local port down and emit RNR-Cancel without draining an
+  // ACK first, so failover must happen on the RNR-Cancel path itself.
+  localAps.store(static_cast<uint16_t>(1u << altId), std::memory_order_relaxed);
+  multiQp.scheduleRnrCancelPacket(kMetaRoceInitialTag, /*postedCsn=*/1);
+  auto rnrCancel = multiQp.getNextAckOrRnrCancelToSend();
+  ASSERT_TRUE(rnrCancel && rnrCancel->packet)
+      << "precondition: scheduled RNR-Cancel is emitted";
+  EXPECT_TRUE(rnrCancel->packet->getBaseHeader().getOpcode().isRnrCancel())
+      << "the emitted control packet must carry the RNR-Cancel opcode";
+  EXPECT_EQ(rnrCancel->remoteAddr, altRemote)
+      << "RNR-Cancel must fail over onto the surviving port pair";
+  EXPECT_EQ(sender.getAddressFromSocketId(rxFlow->getSocketId()), altLocal)
+      << "RNR-Cancel must use a socket bound to the surviving local port";
+  EXPECT_EQ(
+      rnrCancel->socketToSendOn,
+      sender.getSendSocket(rxFlow->getSocketId(), EgressPacket::Kind::Ack))
+      << "the emitted RNR-Cancel must hold the surviving local port's socket";
+}
+
+TEST_F(QpTest, RxFlowFailoverPrefersSameLocalPortWhenAvailable) {
+  const auto local0 = folly::IPAddress("fc00::1");
+  const auto local1 = folly::IPAddress("fc00::2");
+  const auto remote0 = folly::IPAddress("fc00::101");
+  const auto remote1 = folly::IPAddress("fc00::102");
+  const auto entry = makeUdpEntry();
+
+  // With localQpNum = 34 and remoteQpNum = 100 (rotation = 67), flowId 2 lands
+  // on pair 0 (L0, R0). Without the same-local-port pass, survivorIndex =
+  // (67 + 0 + 2) % 2 = 1 selects (L1, R1) instead of (L0, R1).
+  std::atomic<uint16_t> localAps{0x3};
+  Qp qpMesh{
+      34,
+      retxTimer,
+      arbiter,
+      executor,
+      mrs,
+      &cq,
+      ibvQp,
+      nullptr,
+      false,
+      0,
+      kMaxQpWorkRequests,
+      kMaxQpWorkRequests,
+      nullptr,
+      {},
+      nullptr,
+      &localAps};
+  qpMesh.setMtu(mtu);
+  qpMesh.setRemoteQpNum(100);
+  qpMesh.addPortPair(0, local0, entry, 0, remote0);
+  qpMesh.addPortPair(0, local0, entry, 1, remote1);
+  qpMesh.addPortPair(1, local1, entry, 1, remote1);
+
+  LimitedTestSender sender(arbiter, mockUDPSocketMaker);
+  sender.setLimitNumSockets(LimitedTestSender::kMaxSocketsNoLimit);
+  qpMesh.setupFlows(1, 3, sender);
+  RxFlow* const flowOnL0R0 = qpMesh.getRxFlowById(2);
+  ASSERT_NE(flowOnL0R0, nullptr);
+  ASSERT_EQ(flowOnL0R0->getRemoteAddr(), remote0)
+      << "precondition: flow 2 starts on pair (L0, R0)";
+  const uint16_t originalSock = flowOnL0R0->getSocketId();
+
+  qpMesh.updateRemoteActivePortSet(0x2); // R0 down, R1 up; L0 still up.
+  const AckHeader ack = AckHeader::AckHeaderBuilder()
+                            .setCumulativeFsn(0)
+                            .setMaxRcvdFsn(0)
+                            .setAckStatus(AckStatus::ACK)
+                            .setTimestamp(12345)
+                            .build();
+  flowOnL0R0->setPendingAck(ack, /*ingressSourcePort=*/40000);
+  auto egress = flowOnL0R0->getNextAckToSend();
+  ASSERT_TRUE(egress && egress->packet)
+      << "RxFlow must emit an ACK after same-local-port failover";
+  EXPECT_EQ(egress->remoteAddr, remote1)
+      << "RxFlow must fail over to active remote1";
+  EXPECT_EQ(flowOnL0R0->getSocketId(), originalSock)
+      << "RxFlow must prefer a pair sharing its live local port and keep its "
+         "existing socket";
+  EXPECT_EQ(sender.getAddressFromSocketId(flowOnL0R0->getSocketId()), local0)
+      << "the emitted ACK must stay bound to live local0";
+}
+
 /*
  * An ack covers frames from every tag sharing the flow, so it is not filtered
  * by the tag it happens to carry. A failing tag's frames need it: acknowledged

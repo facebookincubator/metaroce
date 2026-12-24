@@ -64,15 +64,42 @@ std::optional<RxFlowTable::AckRoute> RxFlowTable::rnrCancelRoute() const {
     return std::nullopt;
   }
   const uint16_t flowId = nextFlowIdToAckOn_;
-  uint16_t socketId = 0;
+  RxFlow* flow = nullptr;
   {
     auto flows = flows_.rlock();
-    const RxFlow* const flow = (*flows)[flowId].get();
-    socketId =
-        flow != nullptr ? flow->getSocketId() : initialAckSocketIds_[flowId];
+    flow = (*flows)[flowId].get();
   }
-  const uint16_t remotePortIdx =
-      qp_.getPortPair(qp_.portPairIdxForFlow(flowId)).remotePortIdx;
+  if (flow != nullptr) {
+    if (!flow->prepareAckRoute()) {
+      return std::nullopt;
+    }
+    return AckRoute{
+        .flowId = flowId,
+        .socketId = flow->getSocketId(),
+        .remoteAddr = flow->getRemoteAddr(),
+    };
+  }
+
+  uint16_t pairIdx = qp_.portPairIdxForFlow(flowId);
+  uint16_t socketId = initialAckSocketIds_[flowId];
+  const auto localAps = qp_.getLocalActivePortSet();
+  const auto remoteAps = qp_.getRemoteActivePortSet();
+  if (!qp_.isPortPairActive(pairIdx, localAps, remoteAps)) {
+    auto alt = Flow::selectAlternateRoute(
+        qp_, flowId, pairIdx, socketId, localAps, remoteAps);
+    if (!alt && !qp_.isPortPairActive(pairIdx, localAps, /*remoteAps=*/0)) {
+      alt = RxFlow::selectLocalAckFallback(
+          qp_, flowId, pairIdx, socketId, localAps, remoteAps);
+      if (!alt) {
+        return std::nullopt;
+      }
+    }
+    if (alt) {
+      pairIdx = alt->portPairIdx;
+      socketId = alt->socketId;
+    }
+  }
+  const uint16_t remotePortIdx = qp_.getPortPair(pairIdx).remotePortIdx;
   return AckRoute{
       .flowId = flowId,
       .socketId = socketId,

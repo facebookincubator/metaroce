@@ -902,6 +902,10 @@ class Qp {
   [[nodiscard]] bool isRemotePortActive(
       uint16_t remotePortIdx,
       uint16_t activePortSet) const;
+  [[nodiscard]] bool isPortPairActive(
+      uint16_t pairIdx,
+      uint16_t localAps,
+      uint16_t remoteAps) const;
 
   // Received-event ring.
   // Returns false if the ring was full; the caller counts the loss for its

@@ -291,4 +291,112 @@ TEST_F(RxFlowTableTest, ConcurrentLazyRxFlowCreationAndAckSend) {
       << "after the second pass drains, the ACK path settles to null";
 }
 
+TEST_F(RxFlowTableTest, UnallocatedRnrCancelFailsOverWithoutAllocatingFlow) {
+  const auto local0 = folly::IPAddress("fc00::1");
+  const auto local1 = folly::IPAddress("fc00::2");
+  const auto remote0 = folly::IPAddress("fc00::101");
+  const auto remote1 = folly::IPAddress("fc00::102");
+  ibv_gid_entry gid0{};
+  gid0.gid_index = 0;
+  ibv_gid_entry gid1{};
+  gid1.gid_index = 1;
+
+  std::atomic<uint16_t> localAps{0x3};
+  Qp multiQp{
+      36,
+      retxTimer,
+      arbiter,
+      executor,
+      mrs,
+      &cq,
+      ibvQp,
+      nullptr,
+      false,
+      0,
+      kMaxQpWorkRequests,
+      kMaxQpWorkRequests,
+      nullptr,
+      {},
+      nullptr,
+      &localAps};
+  multiQp.setMtu(mtu);
+  multiQp.addPortPair(0, local0, gid0, 0, remote0);
+  multiQp.addPortPair(1, local1, gid1, 1, remote1);
+
+  mockSender_.setLimitNumSockets(LimitedTestSender::kMaxSocketsNoLimit);
+  multiQp.setupFlows(1, 2, mockSender_);
+  ASSERT_EQ(multiQp.getAllocatedRxFlowCountForTest(), 0u)
+      << "precondition: no receive flow is allocated before ingress";
+
+  multiQp.scheduleRnrCancelPacket(kMetaRoceInitialTag, /*postedCsn=*/1);
+  auto initialCancel = multiQp.getNextAckOrRnrCancelToSend();
+  ASSERT_TRUE(initialCancel && initialCancel->packet)
+      << "precondition: initial RNR-Cancel emits while both ports are active";
+  EXPECT_EQ(multiQp.getAllocatedRxFlowCountForTest(), 0u)
+      << "sending an RNR-Cancel on an active initial pair must leave every "
+         "receive slot unallocated";
+  const bool startedOn0 = initialCancel->remoteAddr == remote0;
+  const uint16_t origPortId = startedOn0 ? 0 : 1;
+  const uint16_t altPortId = 1 - origPortId;
+  const auto& altRemote = startedOn0 ? remote1 : remote0;
+
+  // The peer's last ACK reports only the remote end of the pair whose local
+  // port is now down. The other pair is the only one with live local egress.
+  multiQp.updateRemoteActivePortSet(
+      static_cast<uint16_t>(1u << origPortId), /*nowNs=*/500'000);
+  localAps.store(
+      static_cast<uint16_t>(1u << altPortId), std::memory_order_relaxed);
+  multiQp.scheduleRnrCancelPacket(kMetaRoceInitialTag, /*postedCsn=*/2);
+  auto firstFailoverCancel = multiQp.getNextAckOrRnrCancelToSend();
+  ASSERT_TRUE(firstFailoverCancel && firstFailoverCancel->packet)
+      << "unallocated receive flow slot must still emit a scheduled RNR-Cancel";
+  EXPECT_TRUE(
+      firstFailoverCancel->packet->getBaseHeader().getOpcode().isRnrCancel())
+      << "the emitted control packet must carry the RNR-Cancel opcode";
+  EXPECT_EQ(firstFailoverCancel->remoteAddr, altRemote)
+      << "stale peer liveness must not prevent the cancel from using the "
+         "only live local port";
+  EXPECT_NE(firstFailoverCancel->socketToSendOn, initialCancel->socketToSendOn)
+      << "failing over to the other local port must switch the egress socket";
+  EXPECT_EQ(multiQp.getAllocatedRxFlowCountForTest(), 0u)
+      << "stateless RNR-Cancel failover must leave the receive slot unallocated";
+
+  multiQp.scheduleRnrCancelPacket(kMetaRoceInitialTag, /*postedCsn=*/3);
+  auto repeatFailoverCancel = multiQp.getNextAckOrRnrCancelToSend();
+  ASSERT_TRUE(repeatFailoverCancel && repeatFailoverCancel->packet)
+      << "repeated RNR-Cancel during the same outage must still emit";
+  EXPECT_EQ(repeatFailoverCancel->remoteAddr, altRemote)
+      << "repeated RNR-Cancel must remain on the live port pair";
+
+  // Restore local port, then take the original remote port down: RNR-Cancel
+  // must also fail over on remote APS without allocating an RxFlow.
+  localAps.store(0x3, std::memory_order_relaxed);
+  multiQp.updateRemoteActivePortSet(0x3, /*nowNs=*/1'000'000);
+  multiQp.scheduleRnrCancelPacket(kMetaRoceInitialTag, /*postedCsn=*/4);
+  auto restoredCancel = multiQp.getNextAckOrRnrCancelToSend();
+  ASSERT_TRUE(restoredCancel && restoredCancel->packet)
+      << "RNR-Cancel after port recovery must still emit";
+  EXPECT_EQ(restoredCancel->remoteAddr, initialCancel->remoteAddr)
+      << "once the original local port recovers, RNR-Cancel must return to "
+         "the original pair";
+  EXPECT_EQ(restoredCancel->socketToSendOn, initialCancel->socketToSendOn)
+      << "returning to the original pair must reuse the original ACK socket";
+
+  multiQp.updateRemoteActivePortSet(
+      static_cast<uint16_t>(1u << altPortId), /*nowNs=*/2'000'000);
+  multiQp.scheduleRnrCancelPacket(kMetaRoceInitialTag, /*postedCsn=*/5);
+  auto remoteFailoverCancel = multiQp.getNextAckOrRnrCancelToSend();
+  ASSERT_TRUE(remoteFailoverCancel && remoteFailoverCancel->packet)
+      << "unallocated RNR-Cancel must emit during a remote-port outage";
+  EXPECT_EQ(remoteFailoverCancel->remoteAddr, altRemote)
+      << "RNR-Cancel must fail over off a down remote port onto the live pair";
+  EXPECT_EQ(multiQp.getAllocatedRxFlowCountForTest(), 0u)
+      << "remote-port RNR-Cancel failover must also leave the slot unallocated";
+
+  localAps.store(0x4, std::memory_order_relaxed);
+  multiQp.scheduleRnrCancelPacket(kMetaRoceInitialTag, /*postedCsn=*/6);
+  EXPECT_EQ(multiQp.getNextAckOrRnrCancelToSend(), nullptr)
+      << "a cancel must not leave when only an unpaired local port is up";
+}
+
 } // namespace libsoftmetaroce

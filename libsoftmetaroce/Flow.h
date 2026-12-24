@@ -18,6 +18,7 @@
 
 #include <folly/IPAddress.h>
 
+#include <optional>
 #include <string_view>
 
 namespace libsoftmetaroce {
@@ -71,11 +72,21 @@ class Flow {
   inline uint16_t getOriginalRemotePortIdx() const;
   void maybeFailoverPort();
 
+  struct AlternateRoute {
+    uint16_t portPairIdx;
+    uint16_t socketId;
+  };
+  static std::optional<AlternateRoute> selectAlternateRoute(
+      const Qp& qp,
+      uint16_t flowId,
+      uint16_t pairIdx,
+      uint16_t socketId,
+      uint16_t localAps,
+      uint16_t remoteAps);
+
  protected:
-  [[nodiscard]] uint16_t findAlternatePortPair(
-      uint16_t localActivePortSet,
-      uint16_t remoteActivePortSet,
-      bool sameLocalOnly) const;
+  void maybeFailoverPort(uint16_t localAps, uint16_t remoteAps);
+  void applyPortFailover(AlternateRoute route);
 
   // Injected dependency.
   Qp& qp_;
@@ -84,13 +95,13 @@ class Flow {
   const uint16_t flowId_;
 
   // Runtime routing state; socketId_/portPairIdx_ change on repath/failover,
-  // and socketId_ also on an ingress UDP source-port change (sender thread),
-  // each with its const construction-time original preserved for reset.
+  // and socketId_ also on an ingress UDP source-port change (flow's egress
+  // turn), each with its const construction-time original preserved for reset.
   uint16_t socketId_;
   const uint16_t originalSocketId_;
   // Selected configured PortPair. Local and remote indexes are derived from
   // this so failover cannot create an unconfigured local/remote combination.
-  uint16_t portPairIdx_; // modified only by Sender thread
+  uint16_t portPairIdx_; // modified only by the flow's egress turn
   const uint16_t originalPortPairIdx_;
   bool restoreOriginalOnceActive_{false};
 };

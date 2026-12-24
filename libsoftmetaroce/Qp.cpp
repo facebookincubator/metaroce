@@ -692,6 +692,21 @@ void Qp::onLocalEgressDrop(uint16_t flowId, uint16_t fsn) {
   txFlows_[flowId].requeueLocallyDroppedFrame(fsn);
 }
 
+bool Qp::isPortPairActive(
+    uint16_t pairIdx,
+    uint16_t localAps,
+    uint16_t remoteAps) const {
+  if (localAps == 0 && remoteAps == 0) {
+    return true;
+  }
+  const auto& pair = portPairs_.at(pairIdx);
+  const bool localUp =
+      localAps == 0 || isLocalPortActive(pair.localPortIdx, localAps);
+  const bool remoteUp =
+      remoteAps == 0 || isRemotePortActive(pair.remotePortIdx, remoteAps);
+  return localUp && remoteUp;
+}
+
 void Qp::setupFlows(
     uint32_t txFlowCount,
     uint32_t rxFlowCount,
@@ -1247,9 +1262,14 @@ std::unique_ptr<struct EgressPacket> Qp::getNextAckOrRnrCancelToSend() {
     const PendingRnrCancel pending = *takenCancel;
     const auto route = rxFlows_.rnrCancelRoute();
     if (!route.has_value()) {
-      LOG(ERROR) << "internal error: rnrCancel with no configured rx flows "
-                    "(should never happen)";
-      return std::unique_ptr<struct EgressPacket>();
+      if (rxFlows_.empty()) {
+        LOG(ERROR) << "internal error: rnrCancel with no configured rx flows "
+                      "(should never happen)";
+      } else {
+        // A null packet would idle the QP with later ACKs or cancels queued.
+        signalAckReadyAsync();
+      }
+      return nullptr;
     }
     auto rnrCancelPacket = buildRnrCancelPacket(
         route->flowId,

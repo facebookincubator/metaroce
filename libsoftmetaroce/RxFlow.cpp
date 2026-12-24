@@ -79,6 +79,35 @@ void RxFlow::setPendingAck(AckHeader ackHeader, uint16_t ingressSourcePort) {
   }
 }
 
+std::optional<Flow::AlternateRoute> RxFlow::selectLocalAckFallback(
+    const Qp& qp,
+    uint16_t flowId,
+    uint16_t pairIdx,
+    uint16_t socketId,
+    uint16_t localAps,
+    uint16_t remoteAps) {
+  if (remoteAps == 0) {
+    return std::nullopt;
+  }
+  // The peer's last port advertisement can lag recovery.
+  return selectAlternateRoute(qp, flowId, pairIdx, socketId, localAps, 0);
+}
+
+bool RxFlow::prepareAckRoute() {
+  const auto localAps = qp_.getLocalActivePortSet();
+  const auto remoteAps = qp_.getRemoteActivePortSet();
+  maybeFailoverPort(localAps, remoteAps);
+  if (qp_.isPortPairActive(portPairIdx_, localAps, /*remoteAps=*/0)) {
+    return true;
+  }
+  if (const auto route = selectLocalAckFallback(
+          qp_, flowId_, portPairIdx_, socketId_, localAps, remoteAps)) {
+    applyPortFailover(*route);
+    return true;
+  }
+  return false;
+}
+
 std::unique_ptr<struct EgressPacket> RxFlow::getNextAckToSend() {
   uint32_t seq = ackSeq_.load(std::memory_order_acquire);
   if (seq == 0) {
@@ -104,6 +133,10 @@ std::unique_ptr<struct EgressPacket> RxFlow::getNextAckToSend() {
     // A new write started between our copy and the CAS. Re-signal
     // so the arbiter retries after the writer finishes.
     qp_.signalAckReadyAsync();
+    return nullptr;
+  }
+
+  if (!prepareAckRoute()) {
     return nullptr;
   }
 
