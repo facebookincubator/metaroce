@@ -564,6 +564,49 @@ TEST(DirectDriveTest, UnknownQpReplyRoutesThroughControlSenderAndWireChannel) {
       << "HRNR reply must be addressed back to the sending host";
 }
 
+TEST(DirectDriveTest, HrnrProbeSurvivesALocalPortOutage) {
+  SimulatedHost senderHost("fc00::1");
+  senderHost.buffer.resize(1);
+  ASSERT_NO_FATAL_FAILURE(senderHost.createResources())
+      << "precondition: the sender has a QP";
+  ASSERT_NO_FATAL_FAILURE(
+      senderHost.connectTo(folly::IPAddressV6("fc00::2"), /*peerQpNum=*/10))
+      << "precondition: the sender can transmit data";
+  Qp* const senderQp = senderHost.verbs->getQpByNum(
+      MetaRoceVerbs::qpAndTagToQp(senderHost.qp->qp_num));
+  ASSERT_NE(senderQp, nullptr);
+  ASSERT_TRUE(senderQp->usesSingleOwnerRxRing())
+      << "precondition: the sender owns HRNR state";
+  ASSERT_NO_FATAL_FAILURE(senderHost.postSend(/*wrId=*/103))
+      << "precondition: the sender has a frame to probe with";
+  senderHost.executor.drain();
+  ASSERT_EQ(senderHost.outbox.size(), 1u)
+      << "precondition: one data frame is outstanding before backoff";
+  const auto* frame =
+      dynamic_cast<const DataPacket*>(senderHost.outbox.front().packet.get());
+  ASSERT_NE(frame, nullptr);
+  const auto fsn = frame->getDataHeader().getFsn();
+  senderHost.outbox.clear();
+
+  senderQp->enterHrnrBlock(/*backoffUs=*/0);
+  senderHost.verbs->setActivePortSet(0);
+  (*senderQp->getHrnrTimerCallback())();
+  senderHost.executor.drain();
+
+  senderHost.verbs->setActivePortSet(0x1);
+  senderHost.executor.drain();
+  ASSERT_EQ(senderHost.outbox.size(), 1u)
+      << "the expired backoff must yield one probe by the time the port "
+         "recovers";
+  const auto* probe =
+      dynamic_cast<const DataPacket*>(senderHost.outbox.front().packet.get());
+  ASSERT_NE(probe, nullptr);
+  EXPECT_EQ(probe->getDataHeader().getFsn(), fsn)
+      << "the probe must retry the outstanding frame";
+  EXPECT_EQ(senderQp->getHrnrState(), HrnrState::HRNR_BLOCKED_TX)
+      << "the probe must re-arm backoff before another probe can be sent";
+}
+
 TEST(DirectDriveTest, RuntimeForwardsSendWaiterToSender) {
   int waiterCalls = 0;
   SimulatedHost senderHost(
