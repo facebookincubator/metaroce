@@ -19,6 +19,7 @@
 #include <glog/logging.h>
 #include <libsoftmetaroce/Qp.h>
 #include <libsoftmetaroce/Sender.h>
+#include <bitset>
 
 namespace libsoftmetaroce {
 
@@ -36,6 +37,7 @@ std::optional<Flow::AlternateRoute> Flow::selectAlternateRoute(
     return std::nullopt;
   }
 
+  std::bitset<kMaxPorts> unavailableChannels;
   auto trySelect = [&](bool sameLocalOnly,
                        bool requireRemoteUp) -> std::optional<AlternateRoute> {
     auto isEligible = [&](size_t idx) {
@@ -58,27 +60,32 @@ std::optional<Flow::AlternateRoute> Flow::selectAlternateRoute(
     size_t survivorIndex =
         (qp.getPortPairRotation() + flowId / numPairs + flowId % numPairs) %
         eligibleCount;
-    for (size_t offset = 1; offset < numPairs; ++offset) {
+    size_t firstOffset = 1;
+    for (; firstOffset < numPairs; ++firstOffset) {
+      if (isEligible((pairIdx + firstOffset) % numPairs) &&
+          survivorIndex-- == 0) {
+        break;
+      }
+    }
+    for (size_t step = 0; step < numPairs; ++step) {
       const auto candidateIdx =
-          static_cast<uint16_t>((pairIdx + offset) % numPairs);
-      if (!isEligible(candidateIdx) || survivorIndex-- != 0) {
+          static_cast<uint16_t>((pairIdx + firstOffset + step) % numPairs);
+      if (candidateIdx == pairIdx || !isEligible(candidateIdx)) {
         continue;
       }
-      const auto& cand = qp.portPairs_.at(candidateIdx);
-      uint16_t nextSocketId = socketId;
-      if (cand.localPortIdx != pair.localPortIdx) {
-        const auto& newLocalPort = qp.localPorts_.at(cand.localPortIdx);
-        const auto selected = qp.getSender().trySelectSendChannelId(
-            newLocalPort.addr, newLocalPort.gid);
-        if (!selected.has_value()) {
-          return std::nullopt;
-        }
-        nextSocketId = *selected;
+      const auto& candidate = qp.portPairs_[candidateIdx];
+      if (candidate.localPortIdx == pair.localPortIdx) {
+        return AlternateRoute{candidateIdx, socketId};
       }
-      return AlternateRoute{
-          .portPairIdx = candidateIdx,
-          .socketId = nextSocketId,
-      };
+      if (unavailableChannels.test(candidate.localPortIdx)) {
+        continue;
+      }
+      const auto& localPort = qp.localPorts_.at(candidate.localPortIdx);
+      if (const auto selected = qp.getSender().trySelectSendChannelId(
+              localPort.addr, localPort.gid)) {
+        return AlternateRoute{candidateIdx, *selected};
+      }
+      unavailableChannels.set(candidate.localPortIdx);
     }
     return std::nullopt;
   };

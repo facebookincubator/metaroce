@@ -13889,6 +13889,75 @@ TEST_F(QpTest, TxFlowFailoverReusesBoundChannelWhenNewSocketCreationFails) {
       << "failover must reuse the channel already bound on local1";
 }
 
+TEST_F(QpTest, TxFlowTriesAnotherLivePairWhenTheFirstHasNoChannel) {
+  ScopedSuppressedTxTimers suppressTimers;
+  const std::array locals{
+      folly::IPAddress("fc00::1"),
+      folly::IPAddress("fc00::2"),
+      folly::IPAddress("fc00::3")};
+  const std::array remotes{
+      folly::IPAddress("fc00::101"),
+      folly::IPAddress("fc00::102"),
+      folly::IPAddress("fc00::103")};
+  LocalActivePortSet localAps;
+  localAps.setAdvisoryMask(0x7);
+  Qp multiQp{
+      30,
+      retxTimer,
+      arbiter,
+      executor,
+      mrs,
+      &cq,
+      ibvQp,
+      nullptr,
+      false,
+      0,
+      kMaxQpWorkRequests,
+      kMaxQpWorkRequests,
+      nullptr,
+      {},
+      nullptr,
+      &localAps};
+  multiQp.setMtu(mtu);
+  multiQp.setRemoteQpNum(0);
+  const auto entry = makeUdpEntry();
+  for (uint8_t i = 0; i < locals.size(); ++i) {
+    multiQp.addPortPair(i, locals[i], entry, i, remotes[i]);
+  }
+  createAlwaysSendingMockCongestionController(multiQp);
+  LimitedTestSender sender(arbiter, mockUDPSocketMaker);
+  sender.setLimitNumSockets(2);
+  multiQp.setupFlows(1, 2, sender);
+  auto* const flow = multiQp.getTxFlowById(0);
+  ASSERT_NE(flow, nullptr);
+  ASSERT_EQ(flow->getRemoteAddr(), remotes[0])
+      << "precondition: rotation 15 starts flow 0 on pair 0 and ranks pair 2 "
+         "ahead of pair 1 among two survivors";
+  const auto* const rxOnPairOne = multiQp.getRxFlowById(1);
+  ASSERT_NE(rxOnPairOne, nullptr);
+  const auto socketOnPairOne = rxOnPairOne->getSocketId();
+  ASSERT_EQ(sender.getAddressFromSocketId(socketOnPairOne), locals[1])
+      << "precondition: the two-channel pool binds only local ports 0 and 1";
+
+  localAps.setAdvisoryMask(0x6);
+  auto payload = std::make_unique<char[]>(mtu);
+  ASSERT_NE(
+      postWqeHelper(
+          &multiQp,
+          {.workType = Wqe::WorkType::kSend,
+           .msgSizeBytes = mtu,
+           .address = payload.get()}),
+      nullptr);
+
+  const auto egress = flow->getNextPacketToSend();
+  ASSERT_TRUE(egress && egress->packet)
+      << "a channel miss on pair 2 must not strand the first frame";
+  EXPECT_EQ(egress->remoteAddr, remotes[1])
+      << "the send must choose the other configured pair with a channel";
+  EXPECT_EQ(flow->getSocketId(), socketOnPairOne)
+      << "the send must reuse the channel already bound on local port 1";
+}
+
 TEST_F(QpTest, RxFlowRequiresLiveLocalPortAndPrefersLiveRemotePort) {
   const auto local0 = folly::IPAddress("fc00::1");
   const auto local1 = folly::IPAddress("fc00::2");
