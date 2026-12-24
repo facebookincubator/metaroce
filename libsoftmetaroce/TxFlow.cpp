@@ -541,7 +541,7 @@ std::unique_ptr<struct EgressPacket> TxFlow::tryGetNewPacketFromWqe() {
     return nullptr;
   }
   applyRtoRepath();
-  maybeFailoverPort();
+  prepareDataRoute();
   if (noOldFrames) {
     applyPendingSourcePortChange();
   }
@@ -560,7 +560,7 @@ std::unique_ptr<struct EgressPacket> TxFlow::getNextPacketToSend() {
     return nullptr;
   }
 
-  maybeFailoverPort();
+  prepareDataRoute();
   if (isCurrentLocalPortDown()) {
     VLOG(2) << "TxFlow::getNextPacketToSend() flow " << flowId_
             << " local port is down; suppressing send";
@@ -576,7 +576,7 @@ std::unique_ptr<struct EgressPacket> TxFlow::getNextPacketToSend() {
   }
   if (retxPacket) {
     applyRtoRepath();
-    maybeFailoverPort();
+    prepareDataRoute();
     return std::make_unique<struct EgressPacket>(
         std::move(retxPacket),
         qp_.getSender().getSendSocket(socketId_, EgressPacket::Kind::Data),
@@ -2010,6 +2010,25 @@ uint16_t TxFlow::selectFailoverPair(
   };
   const uint16_t pairIdx = pairForMove(priorMoves);
   return pairIdx == currentPairIdx ? pairForMove(priorMoves + 1) : pairIdx;
+}
+
+void TxFlow::prepareDataRoute() {
+  const auto localAps = qp_.localPortReadiness();
+  const auto remoteAps = qp_.getRemoteActivePortSet();
+  if (keepOrRestoreRoute(localAps, remoteAps)) {
+    return;
+  }
+
+  AlternateRouteSearch search{qp_, flowId_, portPairIdx_, socketId_, localAps};
+  auto route = search.select(remoteAps);
+  if (!route && remoteAps != 0 &&
+      qp_.isLocalPortKnownDown(getLocalPortIdx(), localAps)) {
+    // An idle peer may not send another advertisement after its port comes up.
+    route = search.select(/*remoteAps=*/0);
+  }
+  if (route) {
+    applyPortFailover(*route);
+  }
 }
 
 bool TxFlow::isCurrentLocalPortDown() const {

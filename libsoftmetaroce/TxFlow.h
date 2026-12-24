@@ -262,6 +262,7 @@ class TxFlow : public Flow {
 
   // Socket selection requires sndCur, Tag and TagSet locks to be released.
   void applyRtoRepath();
+  void prepareDataRoute();
   void applyPendingSourcePortChange();
   void changeSourcePort(const char* reason);
   void tryMoveToFailoverPortPair(uint32_t priorMoves);

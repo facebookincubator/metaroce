@@ -17,14 +17,16 @@
 #pragma once
 
 #include <folly/IPAddress.h>
+#include <libsoftmetaroce/Constants.h>
+#include <libsoftmetaroce/LocalActivePortSet.h>
 
+#include <bitset>
 #include <optional>
 #include <string_view>
 
 namespace libsoftmetaroce {
 
 class Qp;
-struct LocalPortReadiness;
 
 /* base class for Tx and Rx Flows */
 class Flow {
@@ -71,7 +73,6 @@ class Flow {
   inline uint16_t getLocalPortIdx() const;
   inline uint16_t getRemotePortIdx() const;
   inline uint16_t getOriginalRemotePortIdx() const;
-  void maybeFailoverPort();
 
   struct AlternateRoute {
     uint16_t portPairIdx;
@@ -83,14 +84,39 @@ class Flow {
       uint16_t pairIdx,
       uint16_t socketId,
       LocalPortReadiness localAps,
-      uint16_t remoteAps,
-      bool allowStaleRemote = false);
+      uint16_t remoteAps);
 
  protected:
-  void maybeFailoverPort(
+  // A search keeps channel misses across masks for the same starting route.
+  class AlternateRouteSearch {
+   public:
+    AlternateRouteSearch(
+        const Qp& qp,
+        uint16_t flowId,
+        uint16_t pairIdx,
+        uint16_t socketId,
+        LocalPortReadiness localAps) noexcept
+        : qp_{qp},
+          flowId_{flowId},
+          pairIdx_{pairIdx},
+          socketId_{socketId},
+          localAps_{localAps} {}
+
+    [[nodiscard]] std::optional<AlternateRoute> select(uint16_t remoteAps);
+
+   private:
+    const Qp& qp_;
+    uint16_t flowId_;
+    uint16_t pairIdx_;
+    uint16_t socketId_;
+    LocalPortReadiness localAps_;
+    std::bitset<kMaxPorts> unavailableChannels_;
+  };
+
+  void maybeFailoverPort(LocalPortReadiness localAps, uint16_t remoteAps);
+  [[nodiscard]] bool keepOrRestoreRoute(
       LocalPortReadiness localAps,
-      uint16_t remoteAps,
-      bool allowStaleRemote = false);
+      uint16_t remoteAps);
   void applyPortFailover(AlternateRoute route);
 
   // Injected dependency.
