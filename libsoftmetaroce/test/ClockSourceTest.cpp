@@ -17,12 +17,15 @@
 #include <gtest/gtest.h>
 #include <libsoftmetaroce/ClockSource.h>
 
+#include <fcntl.h>
+#include <unistd.h>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <memory>
+#include <string>
 
 namespace libsoftmetaroce {
 // we declare the flag here so we can set it and test getClocSourceInstance()
@@ -141,6 +144,119 @@ TEST(NonZeroWireTimestampTest, ReplacesZeroAndPreservesNonZeroValues) {
       << "a non-zero reading must be preserved unchanged";
   EXPECT_EQ(nonZeroWireTimestamp(kMax), kMax)
       << "the maximum 32-bit reading before wrap must be preserved unchanged";
+}
+
+// Reads the /proc/self/fd target of a descriptor, or "" when unreadable.
+std::string readFdLinkTarget(int fd) {
+  const std::string path = "/proc/self/fd/" + std::to_string(fd);
+  char target[64];
+  const ssize_t len = ::readlink(path.c_str(), target, sizeof(target) - 1);
+  if (len <= 0) {
+    return "";
+  }
+  target[len] = '\0';
+  return std::string(target);
+}
+
+// Parks standard input so descriptor 0 is free and the next new descriptor
+// takes value 0, then restores the original descriptor 0 on destruction.
+class DescriptorZeroGuard {
+ public:
+  DescriptorZeroGuard() {
+    saved_ = ::dup(0);
+    if (saved_ >= 0) {
+      ::close(0);
+    }
+  }
+  ~DescriptorZeroGuard() {
+    if (::fcntl(0, F_GETFD) != -1) {
+      ::close(0);
+    }
+    if (saved_ >= 0) {
+      ::dup2(saved_, 0);
+      ::close(saved_);
+    }
+  }
+
+  DescriptorZeroGuard(const DescriptorZeroGuard&) = delete;
+  DescriptorZeroGuard& operator=(const DescriptorZeroGuard&) = delete;
+
+ private:
+  int saved_{-1};
+};
+
+class TestTimer : public TimerFD {
+ public:
+  using TimerFD::TimerFD;
+  void onTimeout() noexcept override {}
+};
+
+TEST_F(ClockSourceTest, PtpDestroysDescriptorZero) {
+  for (int i = 0; i < 5; ++i) {
+    SCOPED_TRACE(i);
+    DescriptorZeroGuard parked;
+    ASSERT_EQ(::fcntl(0, F_GETFD), -1)
+        << "precondition: descriptor 0 is free, so the opened device takes "
+           "value 0";
+    {
+      PTPClockSource clock(ptpDev);
+      ASSERT_NE(::fcntl(0, F_GETFD), -1)
+          << "precondition: the opened device took descriptor 0";
+      ASSERT_EQ(readFdLinkTarget(0), "/dev/null")
+          << "precondition: descriptor 0 identifies the opened device, so the leak "
+             "check below reads the clock's descriptor";
+    }
+    EXPECT_EQ(::fcntl(0, F_GETFD), -1)
+        << "the destroyed clock must close descriptor 0; a leaked descriptor "
+           "stays open in the process table";
+  }
+}
+
+TEST_F(ClockSourceTest, TimerDestroysDescriptorZero) {
+  folly::EventBase eventBase;
+  for (int i = 0; i < 5; ++i) {
+    SCOPED_TRACE(i);
+    DescriptorZeroGuard parked;
+    ASSERT_EQ(::fcntl(0, F_GETFD), -1)
+        << "precondition: descriptor 0 is free, so the new timer takes "
+           "value 0";
+    {
+      TestTimer timer(&eventBase);
+      ASSERT_NE(::fcntl(0, F_GETFD), -1)
+          << "precondition: the new timer took descriptor 0";
+      ASSERT_EQ(readFdLinkTarget(0), "anon_inode:[timerfd]")
+          << "precondition: descriptor 0 identifies the timer, so the checks below "
+             "read the timer's descriptor";
+      timer.schedule(std::chrono::microseconds(1000));
+      EXPECT_TRUE(timer.isHandlerRegistered())
+          << "a scheduled timer must arm descriptor 0 like any other value";
+    }
+    EXPECT_EQ(::fcntl(0, F_GETFD), -1)
+        << "the destroyed timer must close descriptor 0; a leaked descriptor "
+           "stays open in the process table";
+  }
+}
+
+TEST_F(ClockSourceTest, TimeoutManagerDestroysDescriptorZero) {
+  folly::EventBase eventBase;
+  for (int i = 0; i < 5; ++i) {
+    SCOPED_TRACE(i);
+    DescriptorZeroGuard parked;
+    ASSERT_EQ(::fcntl(0, F_GETFD), -1)
+        << "precondition: descriptor 0 is free, so the new manager takes "
+           "value 0";
+    {
+      TimeoutManager manager(&eventBase);
+      ASSERT_NE(::fcntl(0, F_GETFD), -1)
+          << "precondition: the new manager took descriptor 0";
+      ASSERT_EQ(readFdLinkTarget(0), "anon_inode:[timerfd]")
+          << "precondition: descriptor 0 identifies the manager's timer, so the "
+             "leak check below reads the manager's descriptor";
+    }
+    EXPECT_EQ(::fcntl(0, F_GETFD), -1)
+        << "the destroyed manager must close descriptor 0; a leaked "
+           "descriptor stays open in the process table";
+  }
 }
 
 } // namespace libsoftmetaroce

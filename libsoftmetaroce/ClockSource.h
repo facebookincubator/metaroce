@@ -19,6 +19,7 @@
 #include <libsoftmetaroce/Constants.h>
 
 #include <folly/FileUtil.h>
+#include <folly/ScopeGuard.h>
 #include <folly/String.h>
 #include <folly/Utility.h>
 #include <folly/io/async/EventBase.h>
@@ -81,7 +82,7 @@ class PTPClockSource : public ClockSource {
   PTPClockSource& operator=(PTPClockSource&&) = delete;
 
   virtual ~PTPClockSource() override {
-    if (fd_ > 0) {
+    if (fd_ >= 0) {
       folly::fileops::close(fd_);
       fd_ = -1;
       clockid_ = -1;
@@ -156,6 +157,10 @@ class TimerFD : public folly::EventHandler {
       throw std::runtime_error(
           "failed to create timer fd: " + folly::errnoStr(errno));
     }
+    auto closeFdOnFailure = folly::makeGuard([this] {
+      folly::fileops::close(fd_);
+      fd_ = -1;
+    });
     initHandler(eventBase, folly::NetworkSocket::fromFd(fd_));
     if (isPtpClock()) {
       threadRunning_.store(true);
@@ -165,10 +170,11 @@ class TimerFD : public folly::EventHandler {
             ptpTimerThreadFunc();
           });
     }
+    closeFdOnFailure.dismiss();
   }
 
   ~TimerFD() override {
-    if (fd_ > 0) {
+    if (fd_ >= 0) {
       unregisterHandler();
       stopPtpThread();
       folly::fileops::close(fd_);
@@ -204,7 +210,7 @@ class TimerFD : public folly::EventHandler {
 
  protected:
   void close() {
-    if (fd_ > 0) {
+    if (fd_ >= 0) {
       unregisterHandler();
       stopPtpThread();
       folly::fileops::close(fd_);
@@ -279,7 +285,7 @@ class TimerFD : public folly::EventHandler {
   }
 
   bool setTimer(std::chrono::microseconds useconds) {
-    if (fd_ <= 0) {
+    if (fd_ < 0) {
       return false;
     }
 
