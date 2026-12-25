@@ -3505,6 +3505,79 @@ TEST_F(QpTest, AFailingReadWaitsForAnEarlierWorkRequestBeforeReporting) {
 }
 
 /*
+ * One ack batch can hold the last frame of a send and the request frame of
+ * a failing read posted behind it. The batch must report both once in posting
+ * order and release both from the tag.
+ */
+TEST_F(QpTest, AMixedAckBatchCompletesASendAndAFailingRead) {
+  qp.setCongestionController(std::make_unique<MockCongestionController>());
+  LimitedTestSender mockSender(arbiter, mockUDPSocketMaker);
+  qp.setupFlows(1, 1, mockSender);
+
+  Wqe* const earlierSend = postWqeHelper(
+      &qp,
+      {.workType = Wqe::WorkType::kSend,
+       .msgSizeBytes = mtu,
+       .tagNum = kMetaRoceInitialTag,
+       .workReqId = 84,
+       .address = receiveBuffer.data()});
+  Wqe* const laterRead = postWqeHelper(
+      &qp,
+      {.workType = Wqe::WorkType::kRead,
+       .msgSizeBytes = static_cast<uint32_t>(2 * mtu),
+       .tagNum = kMetaRoceInitialTag,
+       .workReqId = 85,
+       .address = receiveBuffer.data() + mtu,
+       .remote_addr = 0x1000,
+       .rkey = 42});
+  ASSERT_NE(earlierSend, nullptr);
+  ASSERT_NE(laterRead, nullptr);
+
+  // Both still have a frame allocated, so marking alone settles neither.
+  const uint32_t sendPosn = earlierSend->allocateNextPosn();
+  const uint32_t readPosn = laterRead->allocateNextPosn();
+
+  {
+    // The discipline every production failure path uses.
+    auto tagGuard = initialTag->scopedLock();
+    auto retirementGuard = initialTag->lockForWqeRetirement();
+    initialTag->completeWqeThatFailsTheTag(
+        *laterRead, kWrRemAccErr, retirementGuard);
+  }
+
+  ASSERT_EQ(cq.getNumCompletedWqes(), 0u)
+      << "marking the read failing must not report on its own: the send "
+         "still has a frame on the wire, and so does the read";
+
+  // The batch puts the send's frame ACK first. Reporting still follows
+  // posting order once all frame ACKs have been applied.
+  qp.checkForTxMessageCompletion(
+      {PacketId(earlierSend, kMetaRoceInitialTag, sendPosn, mtu),
+       PacketId(laterRead, kMetaRoceInitialTag, readPosn, 0 /*sizeBytes*/)});
+
+  ASSERT_EQ(cq.getNumCompletedWqes(), 2u)
+      << "the batch finishes both work requests, so each must report rather "
+         "than staying pending for good";
+  const auto first = folly::coro::blockingWait(cq.pollCq());
+  EXPECT_EQ(first.workReqId, 84u)
+      << "the earlier posted work request must report first";
+  EXPECT_EQ(first.status, kSuccess)
+      << "the send finished with every frame acked, so the tag must report "
+         "success for it rather than the read's error";
+  const auto second = folly::coro::blockingWait(cq.pollCq());
+  EXPECT_EQ(second.workReqId, 85u)
+      << "the read must report after it, not before";
+  EXPECT_EQ(second.status, kWrRemAccErr)
+      << "the tag must report the error the read failed with rather than a "
+         "success";
+  EXPECT_EQ(initialTag->getNumPendingWqes(), 0)
+      << "a reported work request must be retired, not held until teardown";
+  EXPECT_EQ(initialTag->getNumHeldTxWqes(), 0u)
+      << "the tag must release both entries once their frames and "
+         "completions are accounted for";
+}
+
+/*
  * A read that fails before its request reaches the wire has no frame to wait
  * on, so the marking alone settles it. It must still report behind the work
  * request posted ahead of it, and the sender must not pick it up to send a

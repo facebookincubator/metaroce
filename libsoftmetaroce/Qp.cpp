@@ -1002,28 +1002,39 @@ void Qp::checkForTxMessageCompletion(
         retirementGuard = tag.lockForWqeRetirement();
       }
 
+      // Apply every frame ACK before completing work that can free a WQE.
       std::vector<std::reference_wrapper<Wqe>> wqesToComplete;
+      bool hasRequestFrameAck = false;
+      bool hasLocalCompletion = false;
       for (const auto& packetId : newlyAckedPackets) {
         if (packetId.tagNum == tagNum) {
           Wqe& wqe = *CHECK_NOTNULL(packetId.wqe);
           wqe.onFrameNewlyAcked(packetId.posn);
           if (wqe.hasRequestFrame()) {
-            // The response completes a read, so this ack can settle only a
-            // failing work request, or one held back for the ack
-            // alone.
-            tag.retireAfterRequestFrameSettled(wqe, retirementGuard);
-          } else if (wqe.isCompletedByAcks()) {
-            wqesToComplete.emplace_back(wqe);
+            hasRequestFrameAck = true;
+            if (!wqe.isFailingAndSettled()) {
+              continue;
+            }
+          } else if (!wqe.isCompletedByAcks()) {
+            continue;
           }
+          hasLocalCompletion |= !wqe.isVirtual();
+          wqesToComplete.emplace_back(wqe);
         }
       }
 
-      if (!wqesToComplete.empty()) {
+      if (hasRequestFrameAck || !wqesToComplete.empty()) {
         // Retiring frees WQEs the receive path may still be reading.
         if (!retirementGuard.owns_lock()) {
           retirementGuard = tag.lockForWqeRetirement();
         }
-        if (!tag.handleTxWqesCompletion(wqesToComplete, retirementGuard)) {
+        const bool everyCsnInSequence = wqesToComplete.empty() ||
+            tag.handleTxWqesCompletion(wqesToComplete, retirementGuard);
+        // A reported read or atomic may have been waiting only for this ACK.
+        if (hasRequestFrameAck && !hasLocalCompletion) {
+          tag.retireCompletedTxWqes(retirementGuard);
+        }
+        if (!everyCsnInSequence) {
           tagErrorWake |= enterTagError(tag, tagGuard);
           tag.flushPendingReceiveWqesInError(retirementGuard);
         }
