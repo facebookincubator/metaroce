@@ -59,8 +59,8 @@ int RdmaGenReadRequester::postRequest(const RcBuffer& rcBuf) {
       .wr_id = createWrIdWithSeq(
           getNextSendSeqNum(rcBuf.qp_idx), rcBuf.qp_idx, rcBuf.token),
       .opcode = SendOpcode::RdmaRead,
-      .send_flags =
-          convertVerbsSendFlags(getSendFlags(rcBuf.qp_idx, rcBuf.len)),
+      .send_flags = convertVerbsSendFlags(
+          getSendFlags(rcBuf.qp_idx, rcBuf.len) & ~IBV_SEND_INLINE),
       .local_addr = addr,
       .length = rcBuf.len,
       .lkey = key,
