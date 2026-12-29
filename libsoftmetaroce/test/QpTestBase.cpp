@@ -289,7 +289,8 @@ bool QpTestBase::processWqes(
     std::chrono::milliseconds durationMs) {
   folly::CancellationSource cancellationSource;
   // Task to process WQEs forever. Will be cancelled by waitTask.
-  auto processTask = [postQp, cancellationSource]() -> folly::coro::Task<bool> {
+  auto processTask = [postQp,
+                      cancellationSource]() -> folly::coro::movable_task<bool> {
     try {
       co_await folly::coro::co_withCancellation(
           cancellationSource.getToken(), postQp->processWqes());
@@ -304,7 +305,7 @@ bool QpTestBase::processWqes(
                    expectedNumWqes,
                    expectedNumRWqes,
                    durationMs,
-                   cancellationSource]() -> folly::coro::Task<bool> {
+                   cancellationSource]() -> folly::coro::movable_task<bool> {
     bool foundWqes =
         postQp->waitForWqesToBePosted(expectedNumWqes, durationMs) &&
         postQp->waitForRWqesToBePosted(expectedNumRWqes, durationMs);

@@ -460,8 +460,9 @@ Qp::~Qp() {
   // Closed before the join. Released before it: a coroutine on the scope can
   // spawn onto it again, through processWatchdogExpiry().
   closeScopeAdmission();
-  folly::coro::blockingWait(
-      [this]() -> folly::coro::Task<> { co_await asyncScope_.joinAsync(); }());
+  folly::coro::blockingWait([this]() -> folly::coro::movable_task<> {
+    co_await asyncScope_.joinAsync();
+  }());
   // Keep the readiness handles valid until cancelCallbacks() returns.
   if (ackArbiter_ != nullptr) {
     ackArbiter_->stopServicingQp(localQpNum_);
@@ -1711,7 +1712,7 @@ SenderWake Qp::processRnrRetryExceeded() {
   return tagErrorWake;
 }
 
-folly::coro::Task<void> Qp::co_processWatchdogExpiry() {
+folly::coro::movable_task<void> Qp::co_processWatchdogExpiry() {
   auto token = co_await folly::coro::co_current_cancellation_token;
   if (token.isCancellationRequested()) {
     co_return;

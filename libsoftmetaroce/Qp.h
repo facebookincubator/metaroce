@@ -401,7 +401,7 @@ class Qp {
             cancellationSource_.getToken(), processWqes())));
   }
 
-  folly::coro::Task<void> processWqes() {
+  folly::coro::movable_task<void> processWqes() {
     co_await tagSet_.processWqes(readySignal(), mtu_);
   }
 
@@ -931,7 +931,7 @@ class Qp {
   // absent input; a zero burst takes one send batch of full-size frames.
   void refreshPacerRate();
 
-  folly::coro::Task<void> co_processWatchdogExpiry();
+  folly::coro::movable_task<void> co_processWatchdogExpiry();
 
   // Instrumentation.
   // Accumulate per-QP window-blocked time: open a stall while windowBlocked,

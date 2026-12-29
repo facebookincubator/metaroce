@@ -241,7 +241,7 @@ bool TagSet::postWqe(uint8_t tagNum, std::unique_ptr<Wqe> wqe) {
   return true;
 }
 
-folly::coro::Task<void> TagSet::processWqes(
+folly::coro::movable_task<void> TagSet::processWqes(
     QpArbiterIface::ReadySignal& readySignal,
     uint16_t mtu) {
   while (true) {

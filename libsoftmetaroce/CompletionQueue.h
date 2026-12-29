@@ -47,7 +47,7 @@ class CompletionQueue {
   CompletionQueue(CompletionQueue&&) = delete;
   CompletionQueue& operator=(CompletionQueue&&) = delete;
 
-  folly::coro::Task<Cqe> pollCq();
+  folly::coro::movable_task<Cqe> pollCq();
   [[nodiscard]] int getNumCompletedWqes() const;
 
   // Drops the completion and returns false when the queue is at the depth

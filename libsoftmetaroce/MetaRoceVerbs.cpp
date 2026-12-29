@@ -3129,7 +3129,7 @@ int MetaRoceVerbs::ibv_poll_cq(
   int num_entries_found = std::min(num_entries, queue.getNumCompletedWqes());
   for (int i = 0; i < num_entries_found; i++) {
     struct ibv_wc& slot = wc[i];
-    folly::coro::blockingWait([&]() -> folly::coro::Task<> {
+    folly::coro::blockingWait([&]() -> folly::coro::movable_task<> {
       Cqe cqe = co_await queue.pollCq();
       slot = ibv_wc{
           .wr_id = cqe.workReqId,

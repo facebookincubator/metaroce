@@ -94,7 +94,7 @@ void QpArbiter::removeQp(uint32_t qpNum) {
   });
 }
 
-folly::coro::Task<void> QpArbiter::shutdown() {
+folly::coro::movable_task<void> QpArbiter::shutdown() {
   auto arbiterLock = co_await arbiterMutex_.co_scoped_lock();
   shutdown_ = true;
   arbiterBaton_.post();
@@ -126,7 +126,7 @@ void QpArbiter::drainSignalIntake() {
   signalIntake_.reverseSweep(markReady);
 }
 
-folly::coro::Task<void> QpArbiter::handleFaultOnEgress(
+folly::coro::movable_task<void> QpArbiter::handleFaultOnEgress(
     std::unique_ptr<struct EgressPacket> failed,
     int errnoOnWrite) {
   // if the sender socket buffer is full, we treat this as if it
@@ -154,7 +154,7 @@ bool QpArbiter::isQpnReady(uint32_t qpNum) {
   });
 }
 
-folly::coro::Task<std::unique_ptr<struct EgressPacket>>
+folly::coro::movable_task<std::unique_ptr<struct EgressPacket>>
 QpArbiter::waitForAndGetNextPacketToSend(uint32_t* claimedQpNum) {
   // Loop until we find a Qp with a packet to send or shutdown() is called.
   while (true) {
@@ -254,7 +254,7 @@ QpArbiter::waitForAndGetNextPacketToSend(uint32_t* claimedQpNum) {
   co_return std::unique_ptr<struct EgressPacket>();
 }
 
-folly::coro::Task<QpArbiterIface::ClaimedPacket>
+folly::coro::movable_task<QpArbiterIface::ClaimedPacket>
 QpArbiter::claimNextPacketToSend() {
   // The arbiter writes claimedQpNum only alongside a real packet; on shutdown
   // it returns a null packet and leaves this at its 0 default (never read).

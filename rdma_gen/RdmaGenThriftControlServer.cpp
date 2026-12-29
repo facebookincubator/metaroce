@@ -46,7 +46,7 @@ RdmaGenThriftControlServiceHandler::RdmaGenThriftControlServiceHandler(
       server_(server),
       terminateThreshold_(terminateThreshold) {}
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 RdmaGenThriftControlServiceHandler::co_onStartServing() {
   VLOG(1) << "Service handler co_onStartServing called - server is ready";
   if (server_) {
@@ -55,7 +55,7 @@ RdmaGenThriftControlServiceHandler::co_onStartServing() {
   co_return;
 }
 
-folly::coro::Task<thrift::ExchangeQpInfoResponse>
+folly::coro::movable_task<thrift::ExchangeQpInfoResponse>
 RdmaGenThriftControlServiceHandler::co_exchangeQpInfo(
     const thrift::ExchangeQpInfoRequest& request) {
   LOG(INFO) << "Received exchangeQpInfo request";
@@ -93,7 +93,7 @@ RdmaGenThriftControlServiceHandler::co_exchangeQpInfo(
   co_return response;
 }
 
-folly::coro::Task<thrift::TerminationResponse>
+folly::coro::movable_task<thrift::TerminationResponse>
 RdmaGenThriftControlServiceHandler::co_terminate(
     const thrift::TerminationRequest& request) {
   LOG(INFO) << "Received termination request for QP " << *request.qpn();
@@ -139,7 +139,7 @@ RdmaGenThriftControlServiceHandler::co_terminate(
   co_return response;
 }
 
-folly::coro::Task<thrift::CompletionBarrierResponse>
+folly::coro::movable_task<thrift::CompletionBarrierResponse>
 RdmaGenThriftControlServiceHandler::co_completionBarrier(
     const thrift::CompletionBarrierRequest& request) {
   // `request` dangles once the sleep below suspends: the processor's frame
@@ -200,7 +200,7 @@ RdmaGenThriftControlServiceHandler::co_completionBarrier(
   co_return response;
 }
 
-folly::coro::Task<thrift::WriteResponse>
+folly::coro::movable_task<thrift::WriteResponse>
 RdmaGenThriftControlServiceHandler::co_write(
     const thrift::WriteRequest& request) {
   VLOG(1) << "Received write request with length " << *request.writeLength();
@@ -249,7 +249,7 @@ RdmaGenThriftControlServiceHandler::co_write(
   co_return response;
 }
 
-folly::coro::Task<thrift::ReadResponse>
+folly::coro::movable_task<thrift::ReadResponse>
 RdmaGenThriftControlServiceHandler::co_read(
     const thrift::ReadRequest& request) {
   VLOG(1) << "Received read request with length " << *request.readLength();
@@ -301,7 +301,7 @@ RdmaGenThriftControlServiceHandler::co_read(
   co_return response;
 }
 
-folly::coro::Task<thrift::MetadataExchangeResponse>
+folly::coro::movable_task<thrift::MetadataExchangeResponse>
 RdmaGenThriftControlServiceHandler::co_exchangeMetadata(
     const thrift::MetadataExchangeRequest& request) {
   VLOG(1) << "Received exchangeMetadata request with "

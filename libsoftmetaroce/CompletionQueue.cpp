@@ -30,7 +30,7 @@ CompletionQueue::~CompletionQueue() {
          "a client can still read the queue out of it";
 }
 
-folly::coro::Task<Cqe> CompletionQueue::pollCq() {
+folly::coro::movable_task<Cqe> CompletionQueue::pollCq() {
   co_return co_await completionQueue_.dequeue();
 }
 

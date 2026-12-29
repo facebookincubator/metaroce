@@ -54,25 +54,26 @@ class RdmaGenThriftControlServiceHandler
       int terminateThreshold,
       RdmaGenThriftControlServer* server = nullptr);
 
-  folly::coro::Task<void> co_onStartServing() override;
+  folly::coro::movable_task<void> co_onStartServing() override;
 
-  folly::coro::Task<thrift::ExchangeQpInfoResponse> co_exchangeQpInfo(
+  folly::coro::movable_task<thrift::ExchangeQpInfoResponse> co_exchangeQpInfo(
       const thrift::ExchangeQpInfoRequest& request) override;
 
-  folly::coro::Task<thrift::TerminationResponse> co_terminate(
+  folly::coro::movable_task<thrift::TerminationResponse> co_terminate(
       const thrift::TerminationRequest& request) override;
 
-  folly::coro::Task<thrift::CompletionBarrierResponse> co_completionBarrier(
+  folly::coro::movable_task<thrift::CompletionBarrierResponse>
+  co_completionBarrier(
       const thrift::CompletionBarrierRequest& request) override;
 
-  folly::coro::Task<thrift::WriteResponse> co_write(
+  folly::coro::movable_task<thrift::WriteResponse> co_write(
       const thrift::WriteRequest& request) override;
 
-  folly::coro::Task<thrift::ReadResponse> co_read(
+  folly::coro::movable_task<thrift::ReadResponse> co_read(
       const thrift::ReadRequest& request) override;
 
-  folly::coro::Task<thrift::MetadataExchangeResponse> co_exchangeMetadata(
-      const thrift::MetadataExchangeRequest& request) override;
+  folly::coro::movable_task<thrift::MetadataExchangeResponse>
+  co_exchangeMetadata(const thrift::MetadataExchangeRequest& request) override;
 
   // Helper methods
   bool continueFlag() const;

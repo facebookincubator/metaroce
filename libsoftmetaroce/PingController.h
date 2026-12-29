@@ -87,7 +87,7 @@ class PingController : public folly::NonCopyableNonMovable {
   /**
    * Send a ping and return the result as a coroutine.
    */
-  folly::coro::Task<PingResult> co_sendPing(
+  folly::coro::movable_task<PingResult> co_sendPing(
       folly::IPAddress localAddr,
       folly::IPAddress remoteAddr,
       ibv_gid_entry entry,

@@ -82,7 +82,7 @@ mockUDPSocketMaker(folly::EventBase* evb) {
 // run it under a cancellation token and cancel it once they are adopted.
 void processPostedWqes(Qp* qp, int numWqes) {
   folly::CancellationSource cs;
-  auto procTask = [qp, cs]() -> folly::coro::Task<bool> {
+  auto procTask = [qp, cs]() -> folly::coro::movable_task<bool> {
     try {
       co_await folly::coro::co_withCancellation(
           cs.getToken(), qp->processWqes());
@@ -90,7 +90,7 @@ void processPostedWqes(Qp* qp, int numWqes) {
     }
     co_return true;
   };
-  auto waitTask = [qp, numWqes, cs]() -> folly::coro::Task<bool> {
+  auto waitTask = [qp, numWqes, cs]() -> folly::coro::movable_task<bool> {
     bool found = qp->waitForWqesToBePosted(numWqes, std::chrono::seconds(5));
     cs.requestCancellation();
     co_return found;

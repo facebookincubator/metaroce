@@ -5016,7 +5016,7 @@ TEST_F(QpTest, DestroyingQpFlushesOutstandingWqeInError) {
   }
 
   ibv_wc wc{};
-  auto pollCq = [this, &wc]() -> folly::coro::Task<> {
+  auto pollCq = [this, &wc]() -> folly::coro::movable_task<> {
     Cqe cqe = co_await cq.pollCq();
     wc.status = static_cast<ibv_wc_status>(cqe.status);
     wc.wr_id = cqe.workReqId;
@@ -5055,7 +5055,7 @@ TEST_F(QpTest, MarkedTagFlushesNewWqeWithoutConsumingMsn) {
       << "a rejected WQE must not become outstanding work on the Tag";
 
   ibv_wc wc{};
-  auto pollCq = [this, &wc]() -> folly::coro::Task<> {
+  auto pollCq = [this, &wc]() -> folly::coro::movable_task<> {
     Cqe cqe = co_await cq.pollCq();
     wc.status = static_cast<ibv_wc_status>(cqe.status);
     wc.wr_id = cqe.workReqId;
@@ -5385,7 +5385,7 @@ TEST_F(QpTest, MarkedTagOutstandingSendCompletesViaAck) {
       << "a marked tag's outstanding SEND must still complete when acked";
 
   ibv_wc wc{};
-  auto pollCq = [this, &wc]() -> folly::coro::Task<> {
+  auto pollCq = [this, &wc]() -> folly::coro::movable_task<> {
     Cqe cqe = co_await cq.pollCq();
     wc.status = static_cast<ibv_wc_status>(cqe.status);
     wc.wr_id = cqe.workReqId;
@@ -9826,7 +9826,7 @@ TEST_F(QpTest, OversizeWqeError) {
   EXPECT_EQ(cq.getNumCompletedWqes(), 1);
 
   ibv_wc wc{};
-  auto ibv_poll_cq_lambda = [this, &wc]() -> folly::coro::Task<> {
+  auto ibv_poll_cq_lambda = [this, &wc]() -> folly::coro::movable_task<> {
     Cqe cqe = co_await cq.pollCq();
     wc.status = static_cast<ibv_wc_status>(cqe.status);
     wc.wr_id = cqe.workReqId;
@@ -14722,7 +14722,7 @@ TEST_F(QpTest, AFlowIdErrorAbandonsAServedReadsFrameRatherThanHandingItBack) {
 
 // Takes the counter by value, so the coroutine frame does not outlive a
 // capturing lambda the caller has already destroyed.
-static folly::coro::Task<void> countOneRun(std::atomic<int>* ran) {
+static folly::coro::movable_task<void> countOneRun(std::atomic<int>* ran) {
   ran->fetch_add(1, std::memory_order_relaxed);
   co_return;
 }

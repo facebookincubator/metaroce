@@ -63,7 +63,7 @@ PingController::~PingController() {
   LOG(INFO) << "PingController destroyed";
 }
 
-folly::coro::Task<PingResult> PingController::co_sendPing(
+folly::coro::movable_task<PingResult> PingController::co_sendPing(
     folly::IPAddress localAddr,
     folly::IPAddress remoteAddr,
     ibv_gid_entry entry,
@@ -156,7 +156,7 @@ folly::coro::Task<PingResult> PingController::co_sendPing(
   // natively cancellation-aware.
   try {
     co_await folly::coro::timeout(
-        [&]() -> folly::coro::Task<void> {
+        [&]() -> folly::coro::movable_task<void> {
           auto ct = co_await folly::coro::co_current_cancellation_token;
           folly::CancellationCallback cb(ct, [&]() { pending->baton.post(); });
           co_await pending->baton;

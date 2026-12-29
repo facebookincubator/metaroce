@@ -62,9 +62,9 @@ class ConcurrentQpArbiter : public QpArbiterIface {
   using QpArbiterIface::addQp;
   void stopServicingQp(uint32_t qpNum) override;
   void removeQp(uint32_t qpNum) override;
-  folly::coro::Task<void> shutdown() override;
+  folly::coro::movable_task<void> shutdown() override;
 
-  folly::coro::Task<void> handleFaultOnEgress(
+  folly::coro::movable_task<void> handleFaultOnEgress(
       std::unique_ptr<struct EgressPacket> failed,
       int errnoOnWrite) override;
 
@@ -77,7 +77,7 @@ class ConcurrentQpArbiter : public QpArbiterIface {
     return staleSignalDropCount_.load(std::memory_order_relaxed);
   }
 
-  folly::coro::Task<ClaimedPacket> claimNextPacketToSend() override;
+  folly::coro::movable_task<ClaimedPacket> claimNextPacketToSend() override;
   [[nodiscard]] bool reenqueueQp(uint32_t qpNum) noexcept override;
   std::unique_ptr<struct EgressPacket> nextPacketOrIdle(
       uint32_t qpNum) override;

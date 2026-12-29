@@ -54,10 +54,13 @@ namespace libsoftmetaroce {
 
 class MockQpArbiter {
  public:
-  MOCK_METHOD(folly::coro::Task<void>, co_signalReady, (uint32_t qpNum));
+  MOCK_METHOD(
+      folly::coro::movable_task<void>,
+      co_signalReady,
+      (uint32_t qpNum));
 
   // Simple wrapper to make the method accessible
-  folly::coro::Task<void> signalReady(uint32_t qpNum) {
+  folly::coro::movable_task<void> signalReady(uint32_t qpNum) {
     return co_signalReady(qpNum);
   }
 };
@@ -186,7 +189,7 @@ class TagSetTest : public ::testing::Test {
     admissionLoop_ =
         folly::coro::co_withExecutor(
             &admissionExecutor_,
-            folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+            folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
               try {
                 co_await folly::coro::co_withCancellation(
                     admissionCancellation_.getToken(),
@@ -982,7 +985,7 @@ TEST_F(TagSetTest, ProcessWqesBasic) {
 
   // Start processWqes in a coroutine (it runs indefinitely, so we need to test
   // carefully) We'll use a timeout to prevent infinite waiting
-  auto processTask = [&]() -> folly::coro::Task<void> {
+  auto processTask = [&]() -> folly::coro::movable_task<void> {
     // This will process one WQE and signal the arbiter
     co_await folly::coro::timeout(
         tagSet_->processWqes(*readySignal, kMtu),
@@ -1027,7 +1030,7 @@ TEST_F(TagSetTest, PostingToATagInErrorFlushesWithoutCountingItsPosns) {
   // The completion is what says the post was processed, so the test waits for
   // it and then cancels the loop.
   folly::CancellationSource cancellationSource;
-  auto processTask = [&]() -> folly::coro::Task<void> {
+  auto processTask = [&]() -> folly::coro::movable_task<void> {
     try {
       co_await folly::coro::co_withCancellation(
           cancellationSource.getToken(),
@@ -1035,7 +1038,7 @@ TEST_F(TagSetTest, PostingToATagInErrorFlushesWithoutCountingItsPosns) {
     } catch (const folly::OperationCancelled&) {
     }
   };
-  auto awaitCompletionTask = [&]() -> folly::coro::Task<Cqe> {
+  auto awaitCompletionTask = [&]() -> folly::coro::movable_task<Cqe> {
     // Cancel however this exits: processWqes answers only to this source, and
     // collectAll waits for it before reporting a timeout raised here.
     auto cancelOnExit =

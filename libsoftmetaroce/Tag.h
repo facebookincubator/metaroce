@@ -170,7 +170,7 @@ class Tag {
   // Keep the tag from assigning a nextMsn that would evaluate as before the
   // next msn to retire.
   [[nodiscard]] bool hasMsnSpanRoom() const;
-  folly::coro::Task<void> co_waitForMsnSpanRoom();
+  folly::coro::movable_task<void> co_waitForMsnSpanRoom();
   void signalMsnSpanRoom() {
     msnSpanBaton_.post();
   }
@@ -178,7 +178,7 @@ class Tag {
   // Keep the tag from admitting more reads and atomics than the depth its
   // client negotiated, which is the peer's responder table.
   [[nodiscard]] bool hasReadAtomicRoom() const;
-  folly::coro::Task<void> co_waitForReadAtomicRoom();
+  folly::coro::movable_task<void> co_waitForReadAtomicRoom();
   void signalReadAtomicRoom() {
     readAtomicBaton_.post();
   }
@@ -447,7 +447,7 @@ class Tag {
   void waitForFree();
   // The same acquire for a caller on an executor, which must not block its
   // thread while the tx path holds the Tag to build a packet.
-  folly::coro::Task<void> co_waitForFree();
+  folly::coro::movable_task<void> co_waitForFree();
   void markFree();
 
   // Holds the Tag semaphore until destroyed.
@@ -480,7 +480,7 @@ class Tag {
     waitForFree();
     return ScopedLock(*this);
   }
-  folly::coro::Task<ScopedLock> co_scopedLock();
+  folly::coro::movable_task<ScopedLock> co_scopedLock();
 
   // A WQE with packets to send, and the hold on its Tag that keeps the WQE
   // from being retired until the hold is released.
@@ -620,7 +620,7 @@ class Tag {
 
  private:
   // Called with no datapath locks held; acquires the Tag asynchronously.
-  folly::coro::Task<void> co_reclaimTxCapacity();
+  folly::coro::movable_task<void> co_reclaimTxCapacity();
 
   static uint8_t cappedWeight(uint8_t serviceLevel) {
     return static_cast<uint8_t>(std::min(serviceLevel, kMaxServiceLevel) + 1);

@@ -43,13 +43,13 @@ class RdmaGenThriftControlClient {
   ~RdmaGenThriftControlClient() = default;
 
   // Main signal method matching the original interface
-  folly::coro::Task<bool> signalServer(
+  folly::coro::movable_task<bool> signalServer(
       const std::string& servername,
       int port,
       uint32_t qpIdx,
       ControlMessage controlMsg);
 
-  folly::coro::Task<bool> exchangeMetadata(
+  folly::coro::movable_task<bool> exchangeMetadata(
       const std::string& servername,
       int port,
       const std::map<std::string, std::string>& localMetadata,
@@ -58,7 +58,7 @@ class RdmaGenThriftControlClient {
   // Blocks on the server's completionBarrier RPC until the server confirms it
   // has drained all expected RX completions (or the server times out). Returns
   // the barrier status reported by the server.
-  folly::coro::Task<bool> completionBarrier(
+  folly::coro::movable_task<bool> completionBarrier(
       const std::string& servername,
       int port,
       int qpIdx,
@@ -69,23 +69,24 @@ class RdmaGenThriftControlClient {
 
  private:
   // Individual thrift operations
-  folly::coro::Task<bool>
+  folly::coro::movable_task<bool>
   exchangeQpInfo(const std::string& servername, int port, uint32_t qpIdx);
 
-  folly::coro::Task<bool>
+  folly::coro::movable_task<bool>
   terminate(const std::string& servername, int port, uint32_t qpIdx);
 
-  folly::coro::Task<bool>
+  folly::coro::movable_task<bool>
   write(const std::string& servername, int port, uint32_t qpIdx);
 
-  folly::coro::Task<bool>
+  folly::coro::movable_task<bool>
   read(const std::string& servername, int port, uint32_t qpIdx);
 
   // Helper methods for client creation and conversion
-  folly::coro::Task<apache::thrift::Client<thrift::RdmaGenControlService>*>
+  folly::coro::movable_task<
+      apache::thrift::Client<thrift::RdmaGenControlService>*>
   getClient(const std::string& servername, int port);
 
-  folly::coro::Task<
+  folly::coro::movable_task<
       std::unique_ptr<apache::thrift::Client<thrift::RdmaGenControlService>>>
   createClient(const std::string& servername, int port);
 

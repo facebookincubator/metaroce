@@ -46,7 +46,7 @@ static std::
       std::make_unique<NiceMock<MockUDPSocket>>(evb), nullptr);
 }
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 testRoundRobin(int baseQpNum, int numQps, int numPacketsPerQp) {
   auto remoteAddr = folly::IPAddress("fc00::101");
   auto localAddr = folly::IPAddress("fc00::1");

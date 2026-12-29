@@ -97,7 +97,7 @@ Sender::~Sender() {
 
 void Sender::shutdownAndJoinSendLoops() noexcept {
   cancellationSource_.requestCancellation();
-  folly::coro::blockingWait([this]() -> folly::coro::Task<> {
+  folly::coro::blockingWait([this]() -> folly::coro::movable_task<> {
     co_await arbiter_.shutdown();
     co_await ackArbiter_.shutdown();
     co_await asyncScope_.joinAsync();
@@ -188,7 +188,7 @@ Sender::Sender(
   }
 }
 
-folly::coro::Task<void> Sender::sendLoop(
+folly::coro::movable_task<void> Sender::sendLoop(
     QpArbiterIface& arbiter,
     SendWaiter& waitToSend) {
   const bool useMmsg = !waitToSend && sendmmsgEnabled_;
@@ -232,7 +232,7 @@ folly::coro::Task<void> Sender::sendLoop(
   }
 }
 
-folly::coro::Task<bool> Sender::yieldForAnotherTurn(
+folly::coro::movable_task<bool> Sender::yieldForAnotherTurn(
     QpArbiterIface& arbiter,
     uint32_t qpNum) {
   std::unique_ptr<struct EgressPacket> next;
@@ -245,7 +245,7 @@ folly::coro::Task<bool> Sender::yieldForAnotherTurn(
   co_return false;
 }
 
-folly::coro::Task<bool> Sender::sendClaimedBatch(
+folly::coro::movable_task<bool> Sender::sendClaimedBatch(
     QpArbiterIface& arbiter,
     uint32_t qpNum,
     std::unique_ptr<struct EgressPacket> first,
@@ -265,7 +265,7 @@ folly::coro::Task<bool> Sender::sendClaimedBatch(
   co_return co_await yieldForAnotherTurn(arbiter, qpNum);
 }
 
-folly::coro::Task<bool> Sender::sendClaimedBatchInRuns(
+folly::coro::movable_task<bool> Sender::sendClaimedBatchInRuns(
     QpArbiterIface& arbiter,
     uint32_t qpNum,
     std::unique_ptr<struct EgressPacket> first,
@@ -294,7 +294,7 @@ folly::coro::Task<bool> Sender::sendClaimedBatchInRuns(
   co_return co_await yieldForAnotherTurn(arbiter, qpNum);
 }
 
-folly::coro::Task<bool> Sender::emitInRuns(
+folly::coro::movable_task<bool> Sender::emitInRuns(
     QpArbiterIface& arbiter,
     std::vector<std::unique_ptr<struct EgressPacket>>& batch,
     SameRunFn sameRun,
@@ -317,7 +317,7 @@ folly::coro::Task<bool> Sender::emitInRuns(
   co_return false;
 }
 
-folly::coro::Task<bool> Sender::emitRun(
+folly::coro::movable_task<bool> Sender::emitRun(
     QpArbiterIface& arbiter,
     std::vector<std::unique_ptr<struct EgressPacket>>& batch,
     size_t runStart,
@@ -403,7 +403,7 @@ folly::coro::Task<bool> Sender::emitRun(
   co_return false;
 }
 
-folly::coro::Task<bool> Sender::emitMmsgRun(
+folly::coro::movable_task<bool> Sender::emitMmsgRun(
     QpArbiterIface& arbiter,
     std::vector<std::unique_ptr<struct EgressPacket>>& batch,
     size_t runStart,
@@ -466,7 +466,7 @@ folly::coro::Task<bool> Sender::emitMmsgRun(
   co_return false;
 }
 
-folly::coro::Task<bool> Sender::writeEgress(
+folly::coro::movable_task<bool> Sender::writeEgress(
     QpArbiterIface& arbiter,
     std::unique_ptr<struct EgressPacket> egressPacket) {
   // writeEgress receives only claimed egress packets.

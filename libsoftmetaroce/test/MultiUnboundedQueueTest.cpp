@@ -331,7 +331,7 @@ TEST_F(MultiUnboundedQueueTest, DynamicQueueManagement) {
 
 // Test large number of queues
 TEST_F(MultiUnboundedQueueTest, ManyQueues) {
-  folly::coro::blockingWait([&]() -> folly::coro::Task<void> {
+  folly::coro::blockingWait([&]() -> folly::coro::movable_task<void> {
     const int numQueues = 1000;
     // Enough rounds to see the rotation visit every queue repeatedly; depth
     // beyond that exercises folly's UnboundedQueue, not this one.

@@ -615,7 +615,7 @@ TEST(DirectDriveTest, HrnrProbeSurvivesALocalPortOutage) {
 TEST(DirectDriveTest, RuntimeForwardsSendWaiterToSender) {
   int waiterCalls = 0;
   SimulatedHost senderHost(
-      "fc00::1", [&waiterCalls]() -> folly::coro::Task<bool> {
+      "fc00::1", [&waiterCalls]() -> folly::coro::movable_task<bool> {
         ++waiterCalls;
         co_return false;
       });
@@ -663,15 +663,19 @@ TEST(DirectDriveTest, AckWaiterGatesAcksIndependentlyOfDataWaiter) {
 
   // Sender has its ACK waiter closed while data sends freely.
   SimulatedHost senderHost(
-      "fc00::1", {}, []() -> folly::coro::Task<bool> { co_return false; });
+      "fc00::1", {}, []() -> folly::coro::movable_task<bool> {
+        co_return false;
+      });
   // Receiver has its data waiter closed while ACKs wait on ackGate.
   SimulatedHost receiverHost(
       "fc00::2",
-      [&dataWaiterCalls]() -> folly::coro::Task<bool> {
+      [&dataWaiterCalls]() -> folly::coro::movable_task<bool> {
         ++dataWaiterCalls;
         co_return false;
       },
-      [&ackWaiterCalls, &allowAck, &ackGate]() -> folly::coro::Task<bool> {
+      [&ackWaiterCalls,
+       &allowAck,
+       &ackGate]() -> folly::coro::movable_task<bool> {
         ++ackWaiterCalls;
         while (!allowAck) {
           ackGate.reset();
@@ -727,7 +731,9 @@ TEST(DirectDriveTest, AckWaiterGatesAcksIndependentlyOfDataWaiter) {
 TEST(DirectDriveTest, ReadResponseWakesDataArbiterWithAckWaiterClosed) {
   SimulatedHost requesterHost("fc00::1");
   SimulatedHost responderHost(
-      "fc00::2", {}, []() -> folly::coro::Task<bool> { co_return false; });
+      "fc00::2", {}, []() -> folly::coro::movable_task<bool> {
+        co_return false;
+      });
 
   ASSERT_NO_FATAL_FAILURE(requesterHost.createResources());
   ASSERT_NO_FATAL_FAILURE(responderHost.createResources());

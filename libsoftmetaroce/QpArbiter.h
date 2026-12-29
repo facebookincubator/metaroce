@@ -73,7 +73,7 @@ class QpArbiter : public QpArbiterIface {
   // Shutdown the arbiter. This will cancel a pending wait in
   // waitForAndGetNextPacketToSend() and prevent the arbiter from servicing any
   // Qps.
-  folly::coro::Task<void> shutdown() override;
+  folly::coro::movable_task<void> shutdown() override;
 
   // The intrusive intake holds one slot per registered QP and cannot overflow.
   uint64_t getIntakeFullCount() const noexcept override {
@@ -90,19 +90,19 @@ class QpArbiter : public QpArbiterIface {
   // the Qps that have packets to send, in the order that the Qps were added.
   // When claimedQpNum is non-null it receives the serviced qpNum captured under
   // the arbiter mutex, so it stays consistent with the returned packet.
-  folly::coro::Task<std::unique_ptr<struct EgressPacket>>
+  folly::coro::movable_task<std::unique_ptr<struct EgressPacket>>
   waitForAndGetNextPacketToSend(uint32_t* claimedQpNum = nullptr);
 
   // Consume API: the single consumer claims via
   // waitForAndGetNextPacketToSend(); reenqueueQp() always succeeds (the QP
   // stays in the ready set for the next claim).
-  folly::coro::Task<ClaimedPacket> claimNextPacketToSend() override;
+  folly::coro::movable_task<ClaimedPacket> claimNextPacketToSend() override;
   [[nodiscard]] bool reenqueueQp(uint32_t qpNum) noexcept override;
 
   // If there was a problem sending the frame, a Sender will return the
   // packet here.  Until we handle this by selectively delaying further
   // traffic to the likely unreachable destination, terminate.
-  folly::coro::Task<void> handleFaultOnEgress(
+  folly::coro::movable_task<void> handleFaultOnEgress(
       std::unique_ptr<struct EgressPacket> failed,
       int errnoOnWrite) override;
 

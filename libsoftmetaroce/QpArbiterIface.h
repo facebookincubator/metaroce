@@ -73,14 +73,14 @@ class QpArbiterIface {
   virtual void removeQp(uint32_t qpNum) = 0;
 
   // Stop servicing QPs and release any consumers blocked waiting for work.
-  virtual folly::coro::Task<void> shutdown() = 0;
+  virtual folly::coro::movable_task<void> shutdown() = 0;
 
   // Handle a failed egress attempt for the QP owning `failed` (must be non-
   // null; read failed->qpNum). Called once per fault: it parks the QP (removes
   // it from the ready set) so the sender stops servicing it. Unsent in-flight
   // data is recovered by the QP's retransmit timer, so callers need not report
   // each unsent packet.
-  virtual folly::coro::Task<void> handleFaultOnEgress(
+  virtual folly::coro::movable_task<void> handleFaultOnEgress(
       std::unique_ptr<struct EgressPacket> failed,
       int errnoOnWrite) = 0;
 
@@ -100,7 +100,7 @@ class QpArbiterIface {
   // writes the packet, then reenqueueQp(qpNum), or keeps sending via
   // nextPacketOrIdle(qpNum) if that is
   // full.
-  virtual folly::coro::Task<ClaimedPacket> claimNextPacketToSend() = 0;
+  virtual folly::coro::movable_task<ClaimedPacket> claimNextPacketToSend() = 0;
 
   // Re-enqueue a claimed QP for another turn. Non-blocking and lossy: if the
   // ready queue is full the write is dropped and this returns false, and the

@@ -2983,7 +2983,7 @@ TEST(SenderSendWaiterTest, WaitsBeforeClaimingAndTimestampingFrame) {
       /*numSendingThreads=*/1,
       /*sendBatch=*/4,
       folly::getKeepAliveToken(executor),
-      [&gate, &waitCalls]() -> folly::coro::Task<bool> {
+      [&gate, &waitCalls]() -> folly::coro::movable_task<bool> {
         ++waitCalls;
         if (waitCalls == 1) {
           co_await gate;
@@ -3089,7 +3089,7 @@ TEST(SenderSendWaiterTest, FalseWaiterEndsLoopWithoutClaiming) {
       /*numSendingThreads=*/1,
       /*sendBatch=*/1,
       folly::getKeepAliveToken(executor),
-      []() -> folly::coro::Task<bool> { co_return false; });
+      []() -> folly::coro::movable_task<bool> { co_return false; });
 
   executor.drain();
   EXPECT_EQ(claimCalls, 0)

@@ -42,7 +42,9 @@ namespace {
 // Wait on `baton` until `ready` holds. Armed before the check, so a retirement
 // between the two leaves it posted and the wait returns rather than missing it.
 template <typename Ready>
-folly::coro::Task<void> waitUntil(folly::coro::Baton& baton, Ready ready) {
+folly::coro::movable_task<void> waitUntil(
+    folly::coro::Baton& baton,
+    Ready ready) {
   while (true) {
     baton.reset();
     if (co_await ready()) {
@@ -250,32 +252,34 @@ bool Tag::tryReserveSendQueueEntry() {
   return outstandingReadAtomic_.load(std::memory_order_relaxed) < maxRdAtomic_;
 }
 
-folly::coro::Task<void> Tag::co_reclaimTxCapacity() {
+folly::coro::movable_task<void> Tag::co_reclaimTxCapacity() {
   auto tagGuard = co_await co_scopedLock();
   auto retirementGuard = lockForWqeRetirement();
   retireCompletedTxWqes(retirementGuard);
 }
 
-folly::coro::Task<void> Tag::co_waitForReadAtomicRoom() {
-  co_await waitUntil(readAtomicBaton_, [this]() -> folly::coro::Task<bool> {
-    if (hasReadAtomicRoom() || postWillBeFlushed()) {
-      co_return true;
-    }
-    co_await co_reclaimTxCapacity();
-    co_return hasReadAtomicRoom() || postWillBeFlushed();
-  });
+folly::coro::movable_task<void> Tag::co_waitForReadAtomicRoom() {
+  co_await waitUntil(
+      readAtomicBaton_, [this]() -> folly::coro::movable_task<bool> {
+        if (hasReadAtomicRoom() || postWillBeFlushed()) {
+          co_return true;
+        }
+        co_await co_reclaimTxCapacity();
+        co_return hasReadAtomicRoom() || postWillBeFlushed();
+      });
 }
 
-folly::coro::Task<void> Tag::co_waitForMsnSpanRoom() {
+folly::coro::movable_task<void> Tag::co_waitForMsnSpanRoom() {
   // processTransmitWqe() flushes a deleted tag's post before it takes an msn;
   // an errored tag's post takes one first, so that one waits for real span.
-  co_await waitUntil(msnSpanBaton_, [this]() -> folly::coro::Task<bool> {
-    if (hasMsnSpanRoom() || isMarkedForDeletion()) {
-      co_return true;
-    }
-    co_await co_reclaimTxCapacity();
-    co_return hasMsnSpanRoom() || isMarkedForDeletion();
-  });
+  co_await waitUntil(
+      msnSpanBaton_, [this]() -> folly::coro::movable_task<bool> {
+        if (hasMsnSpanRoom() || isMarkedForDeletion()) {
+          co_return true;
+        }
+        co_await co_reclaimTxCapacity();
+        co_return hasMsnSpanRoom() || isMarkedForDeletion();
+      });
 }
 
 void Tag::releaseSendQueueEntry() {
@@ -1301,11 +1305,11 @@ void Tag::waitForFree() {
   freeSem_.wait();
 }
 
-folly::coro::Task<void> Tag::co_waitForFree() {
+folly::coro::movable_task<void> Tag::co_waitForFree() {
   co_await freeSem_.co_wait();
 }
 
-folly::coro::Task<Tag::ScopedLock> Tag::co_scopedLock() {
+folly::coro::movable_task<Tag::ScopedLock> Tag::co_scopedLock() {
   co_await co_waitForFree();
   co_return ScopedLock(*this);
 }

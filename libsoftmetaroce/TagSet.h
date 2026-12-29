@@ -137,7 +137,7 @@ class TagSet {
   bool postWqe(uint8_t tagNum, std::unique_ptr<Wqe> wqe);
   // Continuously dequeue new WQEs from the WQE queue (in round-robin order) and
   // process them into their Tags.
-  folly::coro::Task<void> processWqes(
+  folly::coro::movable_task<void> processWqes(
       QpArbiterIface::ReadySignal& readySignal,
       uint16_t mtu);
   // Runs on the calling thread. Call only before processWqes() starts.

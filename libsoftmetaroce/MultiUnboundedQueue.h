@@ -49,7 +49,7 @@ class MultiUnboundedQueue {
       folly::UnboundedQueue<T, false, true, false, kLgEntriesPerSegment>;
 
  public:
-  folly::coro::Task<void> co_addQueue(K queueKey) {
+  folly::coro::movable_task<void> co_addQueue(K queueKey) {
     auto lock = co_await mutex_.co_scoped_lock();
     addQueueLocked(queueKey);
   }
@@ -58,7 +58,7 @@ class MultiUnboundedQueue {
     withCoroMutexHeld(mutex_, [&] { addQueueLocked(queueKey); });
   }
 
-  folly::coro::Task<bool> co_containsQueue(K queueKey) {
+  folly::coro::movable_task<bool> co_containsQueue(K queueKey) {
     auto lock = co_await mutex_.co_scoped_lock();
     co_return queueKeyToQueue_.contains(queueKey);
   }
@@ -68,7 +68,7 @@ class MultiUnboundedQueue {
         mutex_, [&] { return queueKeyToQueue_.contains(queueKey); });
   }
 
-  folly::coro::Task<void> co_removeQueue(K queueKey) {
+  folly::coro::movable_task<void> co_removeQueue(K queueKey) {
     size_t numToRemove = 0;
     {
       auto lock = co_await mutex_.co_scoped_lock();
@@ -82,7 +82,7 @@ class MultiUnboundedQueue {
         withCoroMutexHeld(mutex_, [&] { return removeQueueLocked(queueKey); }));
   }
 
-  folly::coro::Task<void> co_enqueue(K queueKey, T&& val) {
+  folly::coro::movable_task<void> co_enqueue(K queueKey, T&& val) {
     auto lock = co_await mutex_.co_scoped_lock();
     enqueueLocked(queueKey, std::move(val));
   }
@@ -95,7 +95,7 @@ class MultiUnboundedQueue {
   // Dequeue round-robin based on the natural ordering of the queue keys.
   // Returns a pair containing the queue key from which a value was chosen and
   // the value itself. Should only be called by one thread at a time.
-  folly::coro::Task<std::pair<K, T>> co_dequeue() {
+  folly::coro::movable_task<std::pair<K, T>> co_dequeue() {
     for (;;) {
       co_await folly::coro::co_safe_point;
       // Each dequeue consumes a token, even when a queue is already ready.
@@ -160,7 +160,7 @@ class MultiUnboundedQueue {
     return folly::coro::blockingWait(co_dequeue());
   }
 
-  folly::coro::Task<size_t> co_size() {
+  folly::coro::movable_task<size_t> co_size() {
     auto lock = co_await mutex_.co_scoped_lock();
     co_return countSem_.getAvailableTokens();
   }
@@ -170,7 +170,7 @@ class MultiUnboundedQueue {
         mutex_, [&] { return countSem_.getAvailableTokens(); });
   }
 
-  folly::coro::Task<bool> co_empty() {
+  folly::coro::movable_task<bool> co_empty() {
     auto lock = co_await mutex_.co_scoped_lock();
     co_return readyQueueKeys_.empty();
   }

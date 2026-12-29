@@ -81,7 +81,7 @@ void ConcurrentQpArbiter::removeQp(uint32_t qpNum) {
   registeredQps_.erase(qpNum);
 }
 
-folly::coro::Task<void> ConcurrentQpArbiter::shutdown() {
+folly::coro::movable_task<void> ConcurrentQpArbiter::shutdown() {
   shutdown_.store(true, std::memory_order_release);
   // Wake one consumer; each re-enqueues a sentinel as it exits, cascading to
   // the rest. Non-blocking is safe: a parked consumer means an empty queue so
@@ -100,7 +100,7 @@ void ConcurrentQpArbiter::RegisteredQp::signal() noexcept {
   }
 }
 
-folly::coro::Task<QpArbiterIface::ClaimedPacket>
+folly::coro::movable_task<QpArbiterIface::ClaimedPacket>
 ConcurrentQpArbiter::claimNextPacketToSend() {
   // Each consumer owns a dedicated single-thread executor, so the blocking
   // queue reads/writes here park only that consumer's thread, starving no
@@ -220,7 +220,7 @@ bool ConcurrentQpArbiter::reenqueueQp(uint32_t qpNum) noexcept {
   return readyQueue_.write(qpNum);
 }
 
-folly::coro::Task<void> ConcurrentQpArbiter::handleFaultOnEgress(
+folly::coro::movable_task<void> ConcurrentQpArbiter::handleFaultOnEgress(
     std::unique_ptr<struct EgressPacket> failed,
     int errnoOnWrite) {
   DCHECK(failed) << "handleFaultOnEgress requires the faulted packet";

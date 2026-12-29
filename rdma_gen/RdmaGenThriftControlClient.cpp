@@ -37,7 +37,7 @@ RdmaGenThriftControlClient::RdmaGenThriftControlClient(
       rkeys_(std::move(rkeys)),
       evbThread_("thrift-ctrl") {}
 
-folly::coro::Task<bool> RdmaGenThriftControlClient::signalServer(
+folly::coro::movable_task<bool> RdmaGenThriftControlClient::signalServer(
     const std::string& servername,
     int port,
     uint32_t qpIdx,
@@ -68,7 +68,7 @@ folly::coro::Task<bool> RdmaGenThriftControlClient::signalServer(
   }
 }
 
-folly::coro::Task<bool> RdmaGenThriftControlClient::exchangeQpInfo(
+folly::coro::movable_task<bool> RdmaGenThriftControlClient::exchangeQpInfo(
     const std::string& servername,
     int port,
     uint32_t qpIdx) {
@@ -100,7 +100,7 @@ folly::coro::Task<bool> RdmaGenThriftControlClient::exchangeQpInfo(
   }
 }
 
-folly::coro::Task<bool> RdmaGenThriftControlClient::terminate(
+folly::coro::movable_task<bool> RdmaGenThriftControlClient::terminate(
     const std::string& servername,
     int port,
     uint32_t qpIdx) {
@@ -127,7 +127,7 @@ folly::coro::Task<bool> RdmaGenThriftControlClient::terminate(
   }
 }
 
-folly::coro::Task<bool> RdmaGenThriftControlClient::write(
+folly::coro::movable_task<bool> RdmaGenThriftControlClient::write(
     const std::string& servername,
     int port,
     uint32_t qpIdx) {
@@ -172,7 +172,7 @@ folly::coro::Task<bool> RdmaGenThriftControlClient::write(
   }
 }
 
-folly::coro::Task<bool> RdmaGenThriftControlClient::read(
+folly::coro::movable_task<bool> RdmaGenThriftControlClient::read(
     const std::string& servername,
     int port,
     uint32_t qpIdx) {
@@ -217,7 +217,7 @@ folly::coro::Task<bool> RdmaGenThriftControlClient::read(
   }
 }
 
-folly::coro::Task<bool> RdmaGenThriftControlClient::exchangeMetadata(
+folly::coro::movable_task<bool> RdmaGenThriftControlClient::exchangeMetadata(
     const std::string& servername,
     int port,
     const std::map<std::string, std::string>& localMetadata,
@@ -248,7 +248,7 @@ folly::coro::Task<bool> RdmaGenThriftControlClient::exchangeMetadata(
   }
 }
 
-folly::coro::Task<bool> RdmaGenThriftControlClient::completionBarrier(
+folly::coro::movable_task<bool> RdmaGenThriftControlClient::completionBarrier(
     const std::string& servername,
     int port,
     int qpIdx,
@@ -297,7 +297,7 @@ class ConnectionCallback : public folly::AsyncSocket::ConnectCallback {
     promise_.setValue(false);
   }
 
-  folly::coro::Task<bool> waitForConnection() {
+  folly::coro::movable_task<bool> waitForConnection() {
     co_return co_await promise_.getFuture();
   }
 
@@ -318,7 +318,7 @@ class ConnectionCallback : public folly::AsyncSocket::ConnectCallback {
 };
 } // namespace
 
-folly::coro::Task<
+folly::coro::movable_task<
     std::unique_ptr<apache::thrift::Client<thrift::RdmaGenControlService>>>
 RdmaGenThriftControlClient::createClient(
     const std::string& servername,
@@ -425,7 +425,8 @@ RdmaGenThriftControlClient::createClient(
   }
 }
 
-folly::coro::Task<apache::thrift::Client<thrift::RdmaGenControlService>*>
+folly::coro::movable_task<
+    apache::thrift::Client<thrift::RdmaGenControlService>*>
 RdmaGenThriftControlClient::getClient(const std::string& servername, int port) {
   std::string key = servername + ":" + std::to_string(port);
 

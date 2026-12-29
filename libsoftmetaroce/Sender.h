@@ -46,7 +46,7 @@ class Sender : public folly::NonCopyableNonMovable {
   constexpr static uint16_t kDefaultSendToPort = 0xace; // will be replaced
 
   // Awaited before each arbiter claim; returning false ends the send loop.
-  using SendWaiter = folly::Function<folly::coro::Task<bool>()>;
+  using SendWaiter = folly::Function<folly::coro::movable_task<bool>()>;
 
   explicit Sender(
       QpArbiterIface& arbiter,
@@ -173,20 +173,20 @@ class Sender : public folly::NonCopyableNonMovable {
       SendWaiter waitToSendAck = {});
 
   // Runs until the arbiter shuts down or the send waiter returns false.
-  folly::coro::Task<void> sendLoop(
+  folly::coro::movable_task<void> sendLoop(
       QpArbiterIface& arbiter,
       SendWaiter& waitToSend);
 
   // Yield the claimed QP for a fair turn; if the ready queue is full, keep
   // sending its packets in place rather than dropping it.
-  folly::coro::Task<bool> yieldForAnotherTurn(
+  folly::coro::movable_task<bool> yieldForAnotherTurn(
       QpArbiterIface& arbiter,
       uint32_t qpNum);
 
   // Send a short batch while we own this QP: fewer ready-queue round-trips and
   // better cache locality, bounded by batchLimit so other QPs still progress
   // and shutdown waits at most one short batch of non-blocking sends.
-  folly::coro::Task<bool> sendClaimedBatch(
+  folly::coro::movable_task<bool> sendClaimedBatch(
       QpArbiterIface& arbiter,
       uint32_t qpNum,
       std::unique_ptr<struct EgressPacket> first,
@@ -197,7 +197,7 @@ class Sender : public folly::NonCopyableNonMovable {
       bool (*)(const struct EgressPacket&, const struct EgressPacket&);
   // Emits one run; the coalescing form (writeGSO or sendmmsg) is the emitter's
   // choice.
-  using EmitRunFn = folly::coro::Task<bool> (Sender::*)(
+  using EmitRunFn = folly::coro::movable_task<bool> (Sender::*)(
       QpArbiterIface&,
       std::vector<std::unique_ptr<struct EgressPacket>>&,
       size_t,
@@ -205,7 +205,7 @@ class Sender : public folly::NonCopyableNonMovable {
 
   // Build the whole batch before locking, so the per-socket write lock covers
   // only the emit.
-  folly::coro::Task<bool> sendClaimedBatchInRuns(
+  folly::coro::movable_task<bool> sendClaimedBatchInRuns(
       QpArbiterIface& arbiter,
       uint32_t qpNum,
       std::unique_ptr<struct EgressPacket> first,
@@ -214,7 +214,7 @@ class Sender : public folly::NonCopyableNonMovable {
 
   // Under sendmmsg the batch is first grouped by socket. Returns true if a run
   // faulted. No run after a faulted one is sent.
-  folly::coro::Task<bool> emitInRuns(
+  folly::coro::movable_task<bool> emitInRuns(
       QpArbiterIface& arbiter,
       std::vector<std::unique_ptr<struct EgressPacket>>& batch,
       SameRunFn sameRun,
@@ -237,7 +237,7 @@ class Sender : public folly::NonCopyableNonMovable {
   // packet, none a retransmit (which carries a per-packet cmsg), and the socket
   // supports GSO -- then as writeGSO calls each capped at kMaxGsoBytes/
   // kGsoMaxSegments so the kernel never sees an over-size datagram (EMSGSIZE).
-  folly::coro::Task<bool> emitRun(
+  folly::coro::movable_task<bool> emitRun(
       QpArbiterIface& arbiter,
       std::vector<std::unique_ptr<struct EgressPacket>>& batch,
       size_t runStart,
@@ -254,7 +254,7 @@ class Sender : public folly::NonCopyableNonMovable {
   // Emit one same-run group: per-packet unless the run holds more than one
   // packet, none a retransmit (which carries a per-packet cmsg), and the socket
   // supports writem -- then as one sendmmsg holding the per-socket write lock.
-  folly::coro::Task<bool> emitMmsgRun(
+  folly::coro::movable_task<bool> emitMmsgRun(
       QpArbiterIface& arbiter,
       std::vector<std::unique_ptr<struct EgressPacket>>& batch,
       size_t runStart,
@@ -264,11 +264,11 @@ class Sender : public folly::NonCopyableNonMovable {
    * Write one built packet to its socket. Returns true if the write faulted
    * (already handed to `arbiter` via handleFaultOnEgress).
    */
-  folly::coro::Task<bool> writeEgress(
+  folly::coro::movable_task<bool> writeEgress(
       std::unique_ptr<struct EgressPacket> egressPacket) {
     return writeEgress(arbiter_, std::move(egressPacket));
   }
-  folly::coro::Task<bool> writeEgress(
+  folly::coro::movable_task<bool> writeEgress(
       QpArbiterIface& arbiter,
       std::unique_ptr<struct EgressPacket> egressPacket);
 
