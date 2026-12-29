@@ -19,6 +19,7 @@
 
 #include <fcntl.h>
 #include <unistd.h>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -26,6 +27,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <system_error>
 
 namespace libsoftmetaroce {
 // we declare the flag here so we can set it and test getClocSourceInstance()
@@ -166,6 +168,9 @@ class DescriptorZeroGuard {
     saved_ = ::dup(0);
     if (saved_ >= 0) {
       ::close(0);
+    } else if (errno != EBADF) {
+      throw std::system_error(
+          errno, std::generic_category(), "save stdin to free descriptor 0");
     }
   }
   ~DescriptorZeroGuard() {
